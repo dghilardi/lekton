@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.44.2] 2026-12-01
+
+### Changed
+
+- Refresh the Rust dependencies used by `lekton-sync`.
+
 ## [0.44.1] 2026-11-25
 
 ### Changed

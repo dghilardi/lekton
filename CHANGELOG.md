@@ -6,6 +6,10 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Refresh npm dev dependencies (Playwright, Tailwind CLI, DaisyUI, Mermaid, AsyncAPI viewer, axe-core); Scalar stays on 1.75 because 1.86 breaks theming and contrast checks.
+
+### Changed
+
 - Bump the bundled PDFium library to release 8125, required by `pdfium-render` 0.9.5+.
 
 ## [0.45.0] 2026-12-05

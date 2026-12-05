@@ -6,6 +6,52 @@ use crate::auth::refresh_client::with_auth_retry;
 use crate::components::MarkdownContent;
 use crate::server::document_upload::archive_document;
 
+const LINK_ICON: &str = "M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1";
+const SPARKLES_ICON: &str = "M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09ZM18.259 8.715 18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456ZM16.894 20.567 16.5 21.75l-.394-1.183a2.25 2.25 0 0 0-1.423-1.423L13.5 18.75l1.183-.394a2.25 2.25 0 0 0 1.423-1.423l.394-1.183.394 1.183a2.25 2.25 0 0 0 1.423 1.423l1.183.394-1.183.394a2.25 2.25 0 0 0-1.423 1.423Z";
+
+/// The page URL as the browser shows it (release pins and anchor included).
+fn page_url() -> String {
+    #[cfg(feature = "hydrate")]
+    {
+        web_sys::window()
+            .and_then(|w| w.location().href().ok())
+            .unwrap_or_default()
+    }
+    #[cfg(not(feature = "hydrate"))]
+    String::new()
+}
+
+/// Icon-only button that copies `text` and confirms in its tooltip.
+#[component]
+fn CopyLinkButton(
+    label: &'static str,
+    icon: &'static str,
+    text: Callback<(), String>,
+) -> impl IntoView {
+    let copied = RwSignal::new(false);
+    view! {
+        <div class="tooltip tooltip-bottom max-sm:tooltip-left" data-tip=move || if copied.get() { "Copied!" } else { label }>
+            <button
+                type="button"
+                aria-label=label
+                class="btn btn-ghost btn-sm btn-square text-base-content/70 hover:text-primary"
+                on:click=move |_| {
+                    let value = text.run(());
+                    #[cfg(feature = "hydrate")]
+                    crate::components::copy_to_clipboard(&value);
+                    let _ = value;
+                    copied.set(true);
+                    set_timeout(move || copied.set(false), std::time::Duration::from_millis(1500));
+                }
+            >
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d=icon></path>
+                </svg>
+            </button>
+        </div>
+    }
+}
+
 /// Data returned for rendering a document page.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DocPageData {
@@ -287,6 +333,9 @@ pub fn DocPage() -> impl IntoView {
                         // when their source repo is registered with a recognized
                         // provider we link out to the file. Shown to all users.
                         let source_view_url = data.source_view_url.clone();
+                        // MCP resource URI, handy as a reference for agentic chats.
+                        let mcp_enabled = crate::app::use_feature(|f| f.mcp);
+                        let lekton_uri = format!("lekton://docs/{current_slug}");
 
                         // Release selector inputs; the component hides itself when
                         // the source has fewer than two releases.
@@ -385,24 +434,44 @@ pub fn DocPage() -> impl IntoView {
                                                 "Archive"
                                             </button>
                                         </Show>
-                                        <Show when={
-                                            let has = source_view_url.is_some();
-                                            move || has
-                                        }>
-                                            <a
-                                                href=source_view_url.clone().unwrap_or_default()
-                                                target="_blank"
-                                                rel="noopener"
-                                                class="btn btn-ghost btn-sm flex-shrink-0 gap-1.5 text-base-content/70 hover:text-primary"
-                                            >
-                                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                                        d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14">
-                                                    </path>
-                                                </svg>
-                                                "View source"
-                                            </a>
-                                        </Show>
+                                        // Icon-only reader actions; the label shows as a tooltip.
+                                        <div class="flex items-center flex-shrink-0">
+                                            <CopyLinkButton
+                                                label="Copy page link"
+                                                icon=LINK_ICON
+                                                text=Callback::new(|()| page_url())
+                                            />
+                                            <Show when=move || mcp_enabled.get()>
+                                                <CopyLinkButton
+                                                    label="Copy lekton:// link for AI agents"
+                                                    icon=SPARKLES_ICON
+                                                    text=Callback::new({
+                                                        let uri = lekton_uri.clone();
+                                                        move |()| uri.clone()
+                                                    })
+                                                />
+                                            </Show>
+                                            <Show when={
+                                                let has = source_view_url.is_some();
+                                                move || has
+                                            }>
+                                                <div class="tooltip tooltip-bottom max-sm:tooltip-left" data-tip="View source">
+                                                    <a
+                                                        href=source_view_url.clone().unwrap_or_default()
+                                                        target="_blank"
+                                                        rel="noopener"
+                                                        aria-label="View source"
+                                                        class="btn btn-ghost btn-sm btn-square text-base-content/70 hover:text-primary"
+                                                    >
+                                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
+                                                                d="M17.25 6.75 22.5 12l-5.25 5.25m-10.5 0L1.5 12l5.25-5.25m7.5-3-4.5 16.5">
+                                                            </path>
+                                                        </svg>
+                                                    </a>
+                                                </div>
+                                            </Show>
+                                        </div>
                                     </div>
                                     {content}
                                     // Generated section listings have no edit date.

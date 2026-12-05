@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Document pages offer icon actions with tooltips: copy the page link, copy the `lekton://` link for AI agents (when MCP is enabled), and view source.
+
 ## [0.44.2] 2026-12-01
 
 ### Changed

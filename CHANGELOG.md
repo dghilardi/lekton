@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Upgrade `jsonwebtoken` to 11 (aws-lc-rs backend), `text-splitter` to 0.33 with `tiktoken-rs` 0.12, and `rand` to 0.10.
+- Refresh npm dev dependencies (Playwright, Tailwind CLI, DaisyUI, Mermaid, AsyncAPI viewer, axe-core); Scalar stays on 1.75 because 1.86 breaks theming and contrast checks.
 - Bump the bundled PDFium library to release 8125, required by `pdfium-render` 0.9.5+.
 - Upgrade to `bson` 3, with the MongoDB driver on the same `bson` version. Stored documents keep their format; an asset prefix containing a NUL byte is now rejected as a bad request.
 

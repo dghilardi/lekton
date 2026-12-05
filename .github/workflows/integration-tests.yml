@@ -57,8 +57,8 @@ jobs:
       # Same libpdfium as the Dockerfile; keep the release and checksum in sync.
       - name: Install libpdfium
         env:
-          PDFIUM_RELEASE: "8076"
-          PDFIUM_SHA256: d9d67bc40af03aef4fe28a60b19b1086f28ace019c8c9caf19cb7fe3d14ceca3
+          PDFIUM_RELEASE: "8125"
+          PDFIUM_SHA256: e1c3ce6e270cb5e0c20816b379ad9f2c1309972697c505f508de92bf5e7d6659
           # gh fetches the asset through the authenticated release-asset API.
           # The anonymous download URL has failed with 504 for every attempt
           # while that API kept serving the same file.

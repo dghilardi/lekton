@@ -290,26 +290,6 @@ fn PromptRow(
     }
 }
 
-/// Copy text to the clipboard. The text is passed as an argument, never
-/// spliced into script source.
-#[cfg(feature = "hydrate")]
-fn copy_to_clipboard(text: &str) {
-    use wasm_bindgen::{JsCast, JsValue};
-    let write = || -> Option<()> {
-        let navigator = js_sys::Reflect::get(&js_sys::global(), &"navigator".into()).ok()?;
-        let clipboard = js_sys::Reflect::get(&navigator, &"clipboard".into()).ok()?;
-        let write_text = js_sys::Reflect::get(&clipboard, &"writeText".into())
-            .ok()?
-            .dyn_into::<js_sys::Function>()
-            .ok()?;
-        write_text
-            .call1(&clipboard, &JsValue::from_str(text))
-            .ok()?;
-        Some(())
-    };
-    let _ = write();
-}
-
 /// Reads a prompt: metadata, variables and its text, with the personal
 /// favorite/hidden switches.
 #[component]
@@ -420,7 +400,7 @@ fn PromptDetailModal(
                                             class="btn btn-xs btn-outline"
                                             on:click=move |_| {
                                                 #[cfg(feature = "hydrate")]
-                                                copy_to_clipboard(&body);
+                                                crate::components::copy_to_clipboard(&body);
                                                 copied.set(true);
                                             }
                                         >

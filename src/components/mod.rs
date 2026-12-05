@@ -33,6 +33,26 @@ pub use state_panel::*;
 pub use theme::*;
 pub use user_menu::*;
 
+/// Copy text to the clipboard. The text is passed as an argument, never
+/// spliced into script source.
+#[cfg(feature = "hydrate")]
+pub fn copy_to_clipboard(text: &str) {
+    use wasm_bindgen::{JsCast, JsValue};
+    let write = || -> Option<()> {
+        let navigator = js_sys::Reflect::get(&js_sys::global(), &"navigator".into()).ok()?;
+        let clipboard = js_sys::Reflect::get(&navigator, &"clipboard".into()).ok()?;
+        let write_text = js_sys::Reflect::get(&clipboard, &"writeText".into())
+            .ok()?
+            .dyn_into::<js_sys::Function>()
+            .ok()?;
+        write_text
+            .call1(&clipboard, &JsValue::from_str(text))
+            .ok()?;
+        Some(())
+    };
+    let _ = write();
+}
+
 /// The URL's release pins, shared by every link renderer.
 ///
 /// Rule for SSR: a `Memo` read by more than one `Suspense` boundary must be

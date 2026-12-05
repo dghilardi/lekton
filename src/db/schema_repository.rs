@@ -176,9 +176,9 @@ impl SchemaRepository for MongoSchemaRepository {
     }
 
     async fn add_version(&self, schema_name: &str, version: SchemaVersion) -> Result<(), AppError> {
-        use mongodb::bson::{doc, to_bson};
+        use mongodb::bson::{doc, serialize_to_bson};
 
-        let version_bson = to_bson(&version)?;
+        let version_bson = serialize_to_bson(&version)?;
         let result = self
             .collection
             .update_one(

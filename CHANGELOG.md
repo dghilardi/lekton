@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - Bump the bundled PDFium library to release 8125, required by `pdfium-render` 0.9.5+.
+- Upgrade to `bson` 3, with the MongoDB driver on the same `bson` version. Stored documents keep their format; an asset prefix containing a NUL byte is now rejected as a bad request.
 
 ## [0.45.0] 2026-12-05
 

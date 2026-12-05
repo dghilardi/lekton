@@ -71,7 +71,7 @@ pub struct Prompt {
     pub access_level: String,
     pub status: PromptStatus,
     pub owner: String,
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub last_updated: DateTime<Utc>,
     #[serde(default)]
     pub tags: Vec<String>,

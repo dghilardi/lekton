@@ -117,7 +117,7 @@ impl LearnRepository for MongoLearnRepository {
         covered_anchors: &[String],
     ) -> Result<(), AppError> {
         let now = mongodb::bson::DateTime::from_chrono(chrono::Utc::now());
-        let anchors = mongodb::bson::to_bson(covered_anchors)
+        let anchors = mongodb::bson::serialize_to_bson(covered_anchors)
             .map_err(|e| AppError::Internal(format!("bson encode covered_anchors: {e}")))?;
         self.paths
             .update_one(

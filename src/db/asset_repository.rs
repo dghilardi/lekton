@@ -163,9 +163,13 @@ impl AssetRepository for MongoAssetRepository {
                 }
             })
             .collect();
+        // A BSON regex pattern cannot hold a NUL byte.
+        let pattern = format!("^{}", escaped_prefix)
+            .try_into()
+            .map_err(|_| AppError::BadRequest("Asset prefix contains a NUL byte".into()))?;
         let regex = Regex {
-            pattern: format!("^{}", escaped_prefix),
-            options: String::new(),
+            pattern,
+            options: mongodb::bson::cstr!("").to_owned(),
         };
 
         let options = FindOptions::builder().sort(doc! { "key": 1 }).build();
@@ -198,9 +202,9 @@ impl AssetRepository for MongoAssetRepository {
     }
 
     async fn update_extraction(&self, key: &str, update: ExtractionUpdate) -> Result<(), AppError> {
-        use mongodb::bson::{doc, to_bson, DateTime as BsonDateTime};
+        use mongodb::bson::{doc, serialize_to_bson, DateTime as BsonDateTime};
 
-        let status = to_bson(&update.status).map_err(|e| {
+        let status = serialize_to_bson(&update.status).map_err(|e| {
             AppError::Internal(format!("failed to serialize extraction status: {e}"))
         })?;
         let extracted_at = update.extracted_at.map(BsonDateTime::from_chrono);
@@ -226,7 +230,7 @@ impl AssetRepository for MongoAssetRepository {
         keys: &[String],
     ) -> Result<Vec<String>, AppError> {
         use futures::TryStreamExt;
-        use mongodb::bson::{doc, to_bson};
+        use mongodb::bson::{doc, serialize_to_bson};
 
         // Matched, pulled and added as a whole subdocument, which in Mongo means
         // *exact* equality including field order. That holds because both the
@@ -234,7 +238,7 @@ impl AssetRepository for MongoAssetRepository {
         // `DocumentReference` itself — but it also means a new field on that
         // struct silently stops matching existing rows. Add one only together
         // with a migration, or move these three queries to `$elemMatch`.
-        let source = to_bson(source).map_err(|e| {
+        let source = serialize_to_bson(source).map_err(|e| {
             AppError::Internal(format!("failed to serialize asset document reference: {e}"))
         })?;
 
@@ -287,10 +291,10 @@ impl AssetRepository for MongoAssetRepository {
 
     async fn list_unfinished_extractions(&self) -> Result<Vec<Asset>, AppError> {
         use futures::TryStreamExt;
-        use mongodb::bson::{doc, to_bson};
+        use mongodb::bson::{doc, serialize_to_bson};
 
         let serialize = |s: &ExtractionStatus| {
-            to_bson(s).map_err(|e| {
+            serialize_to_bson(s).map_err(|e| {
                 AppError::Internal(format!("failed to serialize extraction status: {e}"))
             })
         };

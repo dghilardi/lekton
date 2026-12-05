@@ -23,7 +23,7 @@ pub struct Document {
     /// The team/service that owns this document.
     pub service_owner: String,
     /// Timestamp of the last update.
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub last_updated: DateTime<Utc>,
     /// Tags for categorization and search.
     pub tags: Vec<String>,
@@ -377,7 +377,7 @@ pub struct Asset {
     /// S3 key where the asset content is stored.
     pub s3_key: String,
     /// When the asset was last uploaded or replaced.
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub uploaded_at: DateTime<Utc>,
     /// Identifier of who uploaded the asset.
     pub uploaded_by: String,
@@ -400,10 +400,7 @@ pub struct Asset {
     #[serde(default)]
     pub extracted_content_hash: Option<String>,
     /// When extraction last completed.
-    #[serde(
-        default,
-        with = "bson::serde_helpers::chrono_datetime_as_bson_datetime_optional"
-    )]
+    #[serde(default, with = "crate::db::bson_datetime::optional")]
     pub extracted_at: Option<DateTime<Utc>>,
     /// Number of chunks indexed from this attachment on the last run.
     #[serde(default)]

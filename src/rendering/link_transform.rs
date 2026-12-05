@@ -324,7 +324,7 @@ mod tests {
         for root in ["//?/C:/workspace/repo", "//?/F:/Jenkins/workspace/repo"] {
             let source_path = format!("{root}/doc/README.md");
             let target_path = format!("{root}/doc/guide.md");
-            let document = bson::from_document(bson::doc! {
+            let document = bson::deserialize_from_document(bson::doc! {
                 "slug": "project/guide",
                 "title": "Guide",
                 "s3_key": "docs/guide.md",

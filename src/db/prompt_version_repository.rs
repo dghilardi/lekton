@@ -13,7 +13,7 @@ pub struct PromptVersion {
     pub content_hash: String,
     pub s3_key: String,
     pub updated_by: String,
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub created_at: DateTime<Utc>,
 }
 

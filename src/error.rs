@@ -45,8 +45,8 @@ impl From<mongodb::error::Error> for AppError {
 }
 
 #[cfg(feature = "ssr")]
-impl From<mongodb::bson::ser::Error> for AppError {
-    fn from(err: mongodb::bson::ser::Error) -> Self {
+impl From<mongodb::bson::error::Error> for AppError {
+    fn from(err: mongodb::bson::error::Error) -> Self {
         AppError::Database(err.to_string())
     }
 }

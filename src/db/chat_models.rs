@@ -384,9 +384,9 @@ pub struct MessageFeedback {
     pub rating: FeedbackRating,
     /// Optional free-text comment (typically for negative feedback).
     pub comment: Option<String>,
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub created_at: DateTime<Utc>,
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -399,9 +399,9 @@ pub struct ChatSession {
     pub user_id: String,
     /// Short title (auto-generated from first message, editable).
     pub title: String,
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub created_at: DateTime<Utc>,
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -453,7 +453,7 @@ pub struct ChatMessage {
     /// for messages saved before citations, which show every source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cited_sources: Option<Vec<u32>>,
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub created_at: DateTime<Utc>,
 }
 

@@ -25,7 +25,7 @@ pub struct DocumentRevision {
     /// Who triggered this revision (token name or "legacy").
     pub updated_by: String,
     /// When this revision was created.
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub created_at: DateTime<Utc>,
 }
 

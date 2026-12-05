@@ -18,7 +18,7 @@ pub struct EmbeddingCacheEntry {
     /// The embedding vector.
     pub embedding: Vec<f32>,
     /// When this entry was generated.
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub generated_at: DateTime<Utc>,
     /// Original chunk text, stored only when `embedding_cache_store_text = true`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -124,7 +124,7 @@ impl EmbeddingCacheRepository for MongoEmbeddingCacheRepository {
 
         for entry in entries {
             let filter = doc! { "hash": &entry.hash, "model": &entry.model };
-            let update_doc = bson::to_document(&entry)
+            let update_doc = bson::serialize_to_document(&entry)
                 .map_err(|e| AppError::Internal(format!("embedding cache serialize error: {e}")))?;
             self.collection
                 .update_one(filter, doc! { "$set": update_doc })

@@ -51,8 +51,8 @@ serde-saphyr = { version = "2", default-features = false, features = ["serialize
 openidconnect = { version = "4", optional = true }
 
 # Database
-mongodb = { version = "3", optional = true }
-bson = { version = "2", features = ["chrono-0_4"] }
+mongodb = { version = "3.10", optional = true, default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls", "dns-resolver"] }
+bson = { version = "3", features = ["chrono-0_4", "serde"] }
 
 # Storage (S3)
 # Default features minus the legacy `rustls` client (hyper 0.14 / rustls 0.21)

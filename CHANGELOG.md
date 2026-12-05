@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.45.1] 2026-12-05
+
 ### Changed
 
 - Upgrade to `bson` 3, with the MongoDB driver on the same `bson` version. Stored documents keep their format; an asset prefix containing a NUL byte is now rejected as a bad request.

@@ -6,6 +6,10 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Upgrade `jsonwebtoken` to 11 (aws-lc-rs backend), `text-splitter` to 0.33 with `tiktoken-rs` 0.12, and `rand` to 0.10.
+
+### Changed
+
 - Bump the bundled PDFium library to release 8125, required by `pdfium-render` 0.9.5+.
 
 ## [0.45.0] 2026-12-05

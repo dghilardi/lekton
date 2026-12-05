@@ -6,7 +6,7 @@
 //!   their SHA-256 hash in the database.
 
 use chrono::Utc;
-use rand::{distr::Alphanumeric, Rng};
+use rand::{distr::Alphanumeric, RngExt};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::models::AuthenticatedUser;

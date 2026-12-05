@@ -16,9 +16,7 @@ pub mod option_bson_datetime {
         S: Serializer,
     {
         match date {
-            Some(dt) => {
-                bson::serde_helpers::chrono_datetime_as_bson_datetime::serialize(dt, serializer)
-            }
+            Some(dt) => crate::db::bson_datetime::serialize(dt, serializer),
             None => serializer.serialize_none(),
         }
     }
@@ -28,9 +26,7 @@ pub mod option_bson_datetime {
         D: Deserializer<'de>,
     {
         #[derive(serde::Deserialize)]
-        struct Helper(
-            #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")] DateTime<Utc>,
-        );
+        struct Helper(#[serde(with = "crate::db::bson_datetime")] DateTime<Utc>);
 
         use serde::Deserialize;
         Option::<Helper>::deserialize(deserializer).map(|opt| opt.map(|h| h.0))
@@ -62,7 +58,7 @@ pub struct AccessLevelEntity {
     /// System levels cannot be deleted (protects `"public"` and `"loggeduser"`).
     pub is_system: bool,
     /// Creation timestamp.
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub created_at: DateTime<Utc>,
 }
 
@@ -107,7 +103,7 @@ pub struct User {
     #[serde(default)]
     pub can_write_draft: bool,
     /// When this user record was first created (first login).
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub created_at: DateTime<Utc>,
     /// Updated on every successful authentication.
     #[serde(
@@ -137,7 +133,7 @@ pub struct RefreshToken {
     #[serde(default)]
     pub family_id: String,
     /// Token expiry; after this instant the token is no longer valid.
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub expires_at: DateTime<Utc>,
     /// Set when the token is explicitly revoked via logout.
     #[serde(
@@ -147,7 +143,7 @@ pub struct RefreshToken {
     )]
     pub revoked_at: Option<DateTime<Utc>>,
     /// When the token was issued.
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub created_at: DateTime<Utc>,
 }
 

@@ -33,9 +33,9 @@ pub struct LearningPath {
     /// next lesson (avoid repeating covered ground).
     #[serde(default)]
     pub covered_anchors: Vec<String>,
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub created_at: DateTime<Utc>,
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -109,7 +109,7 @@ pub struct Lesson {
     pub primary_source: Option<LessonSource>,
     #[serde(default)]
     pub quiz: Vec<QuizQuestion>,
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub created_at: DateTime<Utc>,
 }
 
@@ -167,7 +167,7 @@ pub struct LearningRecord {
     /// Denormalised owner, for efficient per-user deletion.
     pub user_id: String,
     pub kind: LearningRecordKind,
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub created_at: DateTime<Utc>,
 }
 

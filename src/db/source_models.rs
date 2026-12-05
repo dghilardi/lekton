@@ -63,9 +63,9 @@ pub struct DocumentSource {
     /// default so enabling the source registry never implies automated changes.
     #[serde(default)]
     pub review_enabled: bool,
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub created_at: DateTime<Utc>,
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub updated_at: DateTime<Utc>,
 }
 

@@ -27,7 +27,7 @@ mod inner {
     struct MigrationEntry {
         change_id: String,
         author: String,
-        #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+        #[serde(with = "crate::db::bson_datetime")]
         timestamp: DateTime<Utc>,
         state: MigrationState,
         execution_millis: u64,

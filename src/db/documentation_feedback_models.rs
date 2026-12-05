@@ -79,7 +79,7 @@ pub struct DocumentationFeedback {
     #[serde(default)]
     pub search_queries: Vec<String>,
     pub created_by: String,
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub duplicate_of: Option<String>,

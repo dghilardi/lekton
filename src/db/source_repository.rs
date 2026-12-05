@@ -40,10 +40,10 @@ impl MongoDocumentSourceRepository {
 #[async_trait]
 impl DocumentSourceRepository for MongoDocumentSourceRepository {
     async fn upsert(&self, source: DocumentSource) -> Result<(), AppError> {
-        use mongodb::bson::{doc, to_bson, DateTime};
+        use mongodb::bson::{doc, serialize_to_bson, DateTime};
         use mongodb::options::UpdateOptions;
 
-        let maintainers = to_bson(&source.maintainers)
+        let maintainers = serialize_to_bson(&source.maintainers)
             .map_err(|e| AppError::Database(format!("serialize maintainers: {e}")))?;
         let created_at = DateTime::from_millis(source.created_at.timestamp_millis());
         let updated_at = DateTime::from_millis(source.updated_at.timestamp_millis());

@@ -48,8 +48,8 @@ async fn migration_014_backfills_is_latest_on_legacy_documents() {
         .expect("legacy doc still present");
 
     assert_eq!(
-        stored.get_bool("is_latest"),
-        Ok(true),
+        stored.get_bool("is_latest").ok(),
+        Some(true),
         "legacy documents must be backfilled as latest so they keep resolving"
     );
     assert!(
@@ -288,7 +288,7 @@ async fn migration_015_renames_the_history_collection_and_its_field() {
         .await
         .expect("query")
         .expect("history must survive the rename");
-    assert_eq!(moved.get_i64("revision"), Ok(3), "got: {moved:?}");
+    assert_eq!(moved.get_i64("revision").ok(), Some(3), "got: {moved:?}");
 
     let indexes = env
         .db

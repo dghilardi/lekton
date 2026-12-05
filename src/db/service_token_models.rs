@@ -38,7 +38,7 @@ pub struct ServiceToken {
     /// The admin user ID who created this token.
     pub created_by: String,
     /// When this token was created.
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub created_at: DateTime<Utc>,
     /// When this token was last used for an API call.
     #[serde(default, with = "crate::db::auth_models::option_bson_datetime")]

@@ -28,20 +28,17 @@ pub struct SourceRelease {
     /// The release tag as passed to `lekton-sync --version` (e.g. `"1.2.0"`).
     pub release: String,
     /// When this release was first synced.
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub first_synced_at: DateTime<Utc>,
     /// When this release was last re-synced.
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub last_synced_at: DateTime<Utc>,
     /// Snapshot declared by the sync that staged this release.
     #[serde(default)]
     pub expected_documents: Vec<ReleaseDocumentExpectation>,
     /// Set only after every expected document has been persisted with matching
     /// hashes. Unfinalized releases are not selectable or promotable.
-    #[serde(
-        default,
-        with = "bson::serde_helpers::chrono_datetime_as_bson_datetime_optional"
-    )]
+    #[serde(default, with = "crate::db::bson_datetime::optional")]
     pub finalized_at: Option<DateTime<Utc>>,
 }
 
@@ -170,7 +167,7 @@ impl ReleaseRepository for MongoReleaseRepository {
         use mongodb::options::UpdateOptions;
 
         let now = DateTime::from_millis(Utc::now().timestamp_millis());
-        let expected_documents = mongodb::bson::to_bson(expected_documents)
+        let expected_documents = mongodb::bson::serialize_to_bson(expected_documents)
             .map_err(|e| AppError::Database(format!("serialize release manifest: {e}")))?;
         let update = doc! {
             "$set": {
@@ -327,7 +324,7 @@ mod tests {
     #[test]
     fn legacy_alias_deserializes_with_an_empty_reindex_backlog() {
         let alias: ReleaseAlias =
-            bson::from_document(bson::doc! { "latest_release": "1.0.0" }).unwrap();
+            bson::deserialize_from_document(bson::doc! { "latest_release": "1.0.0" }).unwrap();
 
         assert_eq!(alias.latest_release, "1.0.0");
         assert!(alias.reindex_pending.is_empty());

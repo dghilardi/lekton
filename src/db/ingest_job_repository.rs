@@ -29,14 +29,11 @@ pub struct IngestJob {
     pub staging_key: String,
     pub worker: Option<String>,
     pub attempts: u32,
-    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    #[serde(with = "crate::db::bson_datetime")]
     pub created_at: DateTime<Utc>,
     pub result: Option<IngestResponse>,
     pub error: Option<String>,
-    #[serde(
-        default,
-        with = "bson::serde_helpers::chrono_datetime_as_bson_datetime_optional"
-    )]
+    #[serde(default, with = "crate::db::bson_datetime::optional")]
     pub expires_at: Option<DateTime<Utc>>,
 }
 
@@ -90,8 +87,8 @@ impl IngestJobRepository for MongoIngestJobRepository {
         job.sequence = counter
             .get_i64("value")
             .map_err(|e| AppError::Internal(e.to_string()))?;
-        let value =
-            mongodb::bson::to_document(&job).map_err(|e| AppError::Internal(e.to_string()))?;
+        let value = mongodb::bson::serialize_to_document(&job)
+            .map_err(|e| AppError::Internal(e.to_string()))?;
         // The partial unique index also protects concurrent upserts on replicas.
         match self
             .jobs

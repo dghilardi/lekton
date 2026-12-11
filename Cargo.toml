@@ -177,7 +177,7 @@ config = { version = "0.15", optional = true }
 
 # Prometheus metrics (usage statistics)
 metrics = { version = "0.24", optional = true }
-metrics-exporter-prometheus = { version = "0.16", default-features = false, optional = true }
+metrics-exporter-prometheus = { version = "0.19", default-features = false, optional = true }
 
 # CLI argument parsing
 clap = { version = "4", features = ["derive"], optional = true }

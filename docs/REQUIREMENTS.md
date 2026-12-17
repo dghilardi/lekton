@@ -60,7 +60,28 @@ publishing it does not deploy the portal backend. See [website.md](website.md).
 *   The Axum middleware must reject requests to restricted paths before fetching content from S3.
 *   **Requirement:** Users must never see a link in the sidebar or search result for a document they cannot access.
 
+#### Administrative permissions
 
+Content access levels continue to govern visibility. Administrative actions
+also require a functional permission for the target. For each action, one
+unexpired grant must cover both the permission and the target. Global grants
+cover every source. Source grants match an exact, case-sensitive source ID
+and never authorize a global action. Source names are independent of slug
+prefixes. Missing grants deny access.
+
+| Built-in role | Scope | Delegated operations |
+| --- | --- | --- |
+| Access Administrator | Global | Read users, manage access levels and user access |
+| Content Manager | Global or source | Edit, publish and archive documents |
+| Source Maintainer | Global or source | Read and manage source metadata, promote releases and manage feedback |
+| Feedback Manager | Global or source | Read, claim, resolve and reopen feedback |
+| Platform Operator | Global | Reindex search, RAG and schemas, inspect and perform maintenance |
+| Auditor | Global or source | Read audit events |
+
+Super Admin remains the existing account flag. Role assignment, document
+reclassification and instance settings stay reserved to Super Admin during
+rollout. This policy defines the delegation rules. Until an endpoint loads
+grants and enforces the policy, its existing admin requirement stays in effect.
 
 ### 4.2. Ingestion Pipeline (The "write" path)
 

@@ -8,6 +8,10 @@ All notable changes to this project will be documented in this file.
 
 - Require an administrator session to save portal CSS through the server function.
 
+### Added
+
+- Define built-in administrative permissions and role scopes for incremental adoption. Existing accounts and endpoint access stay unchanged.
+
 ## [0.45.1] 2026-12-05
 
 ### Changed

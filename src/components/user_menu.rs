@@ -11,8 +11,7 @@ pub fn UserMenu() -> impl IntoView {
     let is_demo_mode = use_context::<IsDemoMode>()
         .expect("UserMenu must be inside App")
         .0;
-    let can_read_audit = expect_context::<crate::app::CanReadAudit>().0;
-    let can_reindex = expect_context::<crate::app::CanReindex>().0;
+    let navigation = expect_context::<crate::app::DelegatedNavigation>().0;
     let has_indexes = crate::app::use_feature(|f| f.search || f.rag || f.schema_registry);
     let login_href = crate::components::use_login_href();
     let prompt_library_enabled = crate::app::use_feature(|f| f.prompt_library);
@@ -72,10 +71,10 @@ pub fn UserMenu() -> impl IntoView {
                                     </a>
                                 </li>
                                 }.into_any() } else { view! { <span></span> }.into_any() }}
-                                <Show when=move || can_read_audit.get()>
+                                <Show when=move || is_admin || navigation.get().is_some_and(|h| h.can_read_audit)>
                                     <li><a href="/admin/audit">"Role History"</a></li>
                                 </Show>
-                                <Show when=move || !is_admin && can_reindex.get() && has_indexes.get()>
+                                <Show when=move || !is_admin && navigation.get().is_some_and(|h| h.can_reindex) && has_indexes.get()>
                                     <li><a href="/admin/rag">"Index Management"</a></li>
                                 </Show>
                                 <li>

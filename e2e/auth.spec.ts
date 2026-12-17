@@ -15,6 +15,33 @@ test.describe('Authentication', () => {
     await expect(page.locator('text=Demo User')).toBeVisible({ timeout: 30_000 });
   });
 
+  test('a slow role lookup does not block the signed-in menu', async ({ page }) => {
+    const login = await page.request.post('/api/auth/login', { data: { username: 'demo', password: 'demo' } });
+    expect(login.ok()).toBeTruthy();
+
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const hints = '**/api/get_navigation_hints*';
+    await page.route(hints, async route => {
+      await pending;
+      await route.fulfill({ json: { can_reindex: true, can_read_audit: true } });
+    });
+    const started = page.waitForRequest(hints);
+    try {
+      const response = await page.goto('/');
+      expect(await response!.text()).toContain('aria-label="Open user menu"');
+      await started;
+      await page.getByRole('button', { name: 'Open user menu' }).click();
+      await expect(page.getByRole('link', { name: 'Profile & Tokens' })).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Index Management' })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'Role History' })).toHaveCount(0);
+    } finally {
+      release();
+    }
+    await expect(page.getByRole('link', { name: 'Index Management' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Role History' })).toBeVisible();
+  });
+
   test('admin login shows admin badge', async ({ page }) => {
     await loginAsAdmin(page);
     // Should show "Admin" badge in user menu area (rendered by WASM LocalResource)

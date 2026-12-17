@@ -326,11 +326,9 @@ pub async fn resolve_user_visibility(
     }
 }
 
+/// None while a signed-in reader's delegated navigation is loading.
 #[derive(Clone, Copy)]
-pub struct CanReindex(pub Signal<bool>);
-
-#[derive(Clone, Copy)]
-pub struct CanReadAudit(pub Signal<bool>);
+pub struct DelegatedNavigation(pub Signal<Option<NavigationHints>>);
 
 /// Root application component.
 #[component]
@@ -343,12 +341,12 @@ pub fn App() -> impl IntoView {
             #[cfg(feature = "hydrate")]
             {
                 send_wrapper::SendWrapper::new(crate::auth::refresh_client::with_auth_bootstrap(
-                    get_portal_session,
+                    get_current_user,
                 ))
             }
             #[cfg(not(feature = "hydrate"))]
             {
-                get_portal_session()
+                get_current_user()
             }
         },
     );
@@ -376,28 +374,36 @@ pub fn App() -> impl IntoView {
     let features_resource = Resource::new_blocking(|| (), |_| get_feature_flags());
 
     let current_user: Signal<Option<crate::auth::models::AuthenticatedUser>> =
-        Signal::derive(move || {
-            user_resource
-                .get()
-                .and_then(Result::ok)
-                .flatten()
-                .map(|session| session.user)
-        });
+        Signal::derive(move || user_resource.get().and_then(Result::ok).flatten());
 
-    provide_context(CanReindex(Signal::derive(move || {
-        user_resource
+    // The header reads identity during SSR, outside Suspense. Waiting for
+    // MongoDB there can render a login link but hydrate a signed-in menu.
+    // Fetch optional navigation only after hydration, once per reader.
+    let reader = Signal::derive(move || {
+        current_user
             .get()
-            .and_then(Result::ok)
-            .flatten()
-            .is_some_and(|session| session.can_reindex)
-    })));
-
-    provide_context(CanReadAudit(Signal::derive(move || {
-        user_resource
+            .filter(|user| !user.is_admin)
+            .map(|user| user.user_id)
+    });
+    let hints = LocalResource::new(move || {
+        let id = reader.get();
+        async move {
+            let id = id?;
+            let result =
+                crate::auth::refresh_client::with_auth_retry(|| get_navigation_hints(id.clone()))
+                    .await;
+            Some((id, result.unwrap_or_default()))
+        }
+    });
+    provide_context(DelegatedNavigation(Signal::derive(move || {
+        let Some(id) = reader.get() else {
+            return Some(NavigationHints::default());
+        };
+        hints
             .get()
-            .and_then(Result::ok)
             .flatten()
-            .is_some_and(|session| session.can_read_audit)
+            .filter(|(owner, _)| *owner == id)
+            .map(|(_, hints)| hints)
     })));
 
     let is_demo_mode: Signal<bool> = Signal::derive(move || {

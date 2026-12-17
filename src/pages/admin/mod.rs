@@ -101,8 +101,7 @@ fn can_open_section(admin: bool, can_reindex: bool, can_read_audit: bool, sectio
 pub fn AdminSettingsPage() -> impl IntoView {
     let current_user = use_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
 
-    let can_read_audit = expect_context::<crate::app::CanReadAudit>().0;
-    let can_reindex = expect_context::<crate::app::CanReindex>().0;
+    let navigation = expect_context::<crate::app::DelegatedNavigation>().0;
     let is_admin = move || {
         current_user
             .and_then(|sig| sig.get())
@@ -121,13 +120,19 @@ pub fn AdminSettingsPage() -> impl IntoView {
 
     view! {
         <Show
-            when=move || can_open_section(is_admin(), can_reindex.get(), can_read_audit.get(), &section())
+            when=move || {
+                let hints = navigation.get().unwrap_or_default();
+                can_open_section(is_admin(), hints.can_reindex, hints.can_read_audit, &section())
+            }
             fallback=move || view! {
                 <leptos_meta::Title text=crate::components::page_title(&["Administration"]) />
-                <crate::components::RequireRole
-                    signed_in=Signal::derive(move || current_user.is_some_and(|user| user.get().is_some()))
-                    action="Administration"
-                />
+                <Show when=move || !matches!(section().as_str(), "rag" | "audit") || navigation.get().is_some()
+                    fallback=|| view! { <p role="status">"Checking permissions…"</p> }>
+                    <crate::components::RequireRole
+                        signed_in=Signal::derive(move || current_user.is_some_and(|user| user.get().is_some()))
+                        action="Administration"
+                    />
+                </Show>
             }
         >
             <div class="animate-in fade-in slide-in-from-bottom-4 duration-500">

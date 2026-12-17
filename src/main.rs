@@ -146,6 +146,10 @@ where
             axum::routing::get(api::admin::get_user_handler),
         )
         .route(
+            "/api/v1/admin/users/{user_id}/roles",
+            axum::routing::get(api::roles::get_roles).put(api::roles::put_roles),
+        )
+        .route(
             "/api/v1/admin/users/{user_id}/access-levels",
             axum::routing::put(api::admin::set_user_access_levels_handler),
         )
@@ -1098,6 +1102,9 @@ async fn main() {
         prompt_version_repo,
         user_prompt_preference_repo,
         demo_mode,
+        audit_repo: Arc::new(lekton::db::audit_repository::MongoAuditRepository::new(
+            &mongo_db,
+        )),
         role_repo: Arc::new(lekton::db::role_repository::MongoRoleRepository::new(
             &mongo_db,
         )),

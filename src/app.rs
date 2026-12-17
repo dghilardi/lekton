@@ -136,6 +136,7 @@ pub struct AppState {
     pub demo_mode: bool,
     pub leptos_options: LeptosOptions,
     // ── Auth (phase 5) ────────────────────────────────────────────────────────
+    pub audit_repo: Arc<dyn crate::db::audit_repository::AuditRepository>,
     pub role_repo: Arc<dyn crate::db::role_repository::RoleRepository>,
     pub user_repo: Arc<dyn crate::db::user_repository::UserRepository>,
     pub access_level_repo: Arc<dyn crate::db::access_level_repository::AccessLevelRepository>,

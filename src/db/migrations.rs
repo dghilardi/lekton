@@ -130,6 +130,27 @@ mod inner {
                 "ghilardi.davide@gmail.com",
                 add_revision_retention_indexes,
             )
+            .register(
+                "025_add_role_audit_indexes",
+                "ghilardi.davide@gmail.com",
+                add_role_audit_indexes,
+            )
+    }
+
+    async fn add_role_audit_indexes(db: Database) -> Result<(), mongodb::error::Error> {
+        use bson::doc;
+        let indexes = [
+            doc! {"action": 1, "timestamp": -1, "_id": -1},
+            doc! {"action": 1, "actor_id": 1, "timestamp": -1, "_id": -1},
+            doc! {"action": 1, "target_user_id": 1, "timestamp": -1, "_id": -1},
+            doc! {"request_id": 1},
+        ]
+        .into_iter()
+        .map(|keys| mongodb::IndexModel::builder().keys(keys).build());
+        db.collection::<bson::Document>("audit_events")
+            .create_indexes(indexes)
+            .await?;
+        Ok(())
     }
 
     /// Retention deletes by logical ID and checks surviving owners by S3 key.

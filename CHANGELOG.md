@@ -10,6 +10,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Allow global Auditors and Super Admins to query paginated role history.
+
 - Edit administrative grants, source scopes and UTC expiries in User Management.
 
 - Super Admins can inspect and replace user roles through the REST API. Role changes and denied attempts are recorded in `audit_events`.

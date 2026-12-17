@@ -329,6 +329,9 @@ pub async fn resolve_user_visibility(
 #[derive(Clone, Copy)]
 pub struct CanReindex(pub Signal<bool>);
 
+#[derive(Clone, Copy)]
+pub struct CanReadAudit(pub Signal<bool>);
+
 /// Root application component.
 #[component]
 pub fn App() -> impl IntoView {
@@ -387,6 +390,14 @@ pub fn App() -> impl IntoView {
             .and_then(Result::ok)
             .flatten()
             .is_some_and(|session| session.can_reindex)
+    })));
+
+    provide_context(CanReadAudit(Signal::derive(move || {
+        user_resource
+            .get()
+            .and_then(Result::ok)
+            .flatten()
+            .is_some_and(|session| session.can_read_audit)
     })));
 
     let is_demo_mode: Signal<bool> = Signal::derive(move || {

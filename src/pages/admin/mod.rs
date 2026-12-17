@@ -6,6 +6,7 @@ use crate::app::CreateTokenResult;
 
 mod access_levels;
 mod ai_usage;
+mod audit;
 mod custom_css;
 mod document_upload;
 mod documentation_feedback;
@@ -58,6 +59,8 @@ fn section_icon_path(section: &str) -> &'static str {
         "maintenance" => "M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 12c0 2.21 3.582 4 8 4s8-1.79 8-4",
         // chart bars
         "ai-usage" => "M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z",
+        // history
+        "audit" => "M3 12a9 9 0 1 1 2.64 6.36M3 5v7h7M12 7v5l3 2",
         // users
         "users" => "M17 20h5v-2a4 4 0 00-3-3.87M9 20H4v-2a4 4 0 013-3.87m9-4a4 4 0 11-8 0 4 4 0 018 0z",
         // upload
@@ -80,6 +83,7 @@ fn section_title(section: &str) -> &'static str {
         "css" => "Visual Customization",
         "rag" => "Index Management",
         "access-levels" => "Access Levels",
+        "audit" => "Role History",
         "users" => "User Management",
         "ai-usage" => "AI Usage",
         "upload" => "Upload Document",
@@ -89,14 +93,15 @@ fn section_title(section: &str) -> &'static str {
     }
 }
 
-fn can_open_section(admin: bool, can_reindex: bool, section: &str) -> bool {
-    admin || (can_reindex && section == "rag")
+fn can_open_section(admin: bool, can_reindex: bool, can_read_audit: bool, section: &str) -> bool {
+    admin || (can_reindex && section == "rag") || (can_read_audit && section == "audit")
 }
 
 #[component]
 pub fn AdminSettingsPage() -> impl IntoView {
     let current_user = use_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
 
+    let can_read_audit = expect_context::<crate::app::CanReadAudit>().0;
     let can_reindex = expect_context::<crate::app::CanReindex>().0;
     let is_admin = move || {
         current_user
@@ -116,7 +121,7 @@ pub fn AdminSettingsPage() -> impl IntoView {
 
     view! {
         <Show
-            when=move || can_open_section(is_admin(), can_reindex.get(), &section())
+            when=move || can_open_section(is_admin(), can_reindex.get(), can_read_audit.get(), &section())
             fallback=move || view! {
                 <leptos_meta::Title text=crate::components::page_title(&["Administration"]) />
                 <crate::components::RequireRole
@@ -163,6 +168,7 @@ fn AdminSettingsContent(section: impl Fn() -> String + Send + Sync + 'static) ->
                            "navigation" => "Arrange the documentation navigation: order, nesting, and visibility.",
                            "css" => "Inject custom CSS to tune the portal's theme and branding at runtime.",
                            "access-levels" => "Manage content access levels and their inheritance hierarchy.",
+                           "audit" => "Review role changes and denied attempts. Match the request ID to confirm the outcome.",
                            "users" => "Assign access levels and permissions to registered users.",
                            "ai-usage" => "Who is spending on AI features, and how much.",
                            "rag" => "Rebuild derived search and retrieval indexes from the canonical document store.",
@@ -208,6 +214,7 @@ fn AdminSettingsContent(section: impl Fn() -> String + Send + Sync + 'static) ->
                     }
                     "access-levels" => view! { <AccessLevelManager /> }.into_any(),
                     "maintenance" => view! { <DataMaintenancePanel /> }.into_any(),
+                    "audit" => view! { <audit::RoleHistory /> }.into_any(),
                     "users" => view! { <UserManager /> }.into_any(),
                     "ai-usage" => {
                         let rag_enabled = crate::app::use_feature(|f| f.rag);
@@ -378,12 +385,21 @@ mod delegated_navigation {
     use super::can_open_section;
 
     #[test]
+    fn auditors_can_only_open_role_history() {
+        assert!(can_open_section(false, false, true, "audit"));
+        assert!(!can_open_section(false, false, false, "audit"));
+        for section in ["rag", "users", "tokens", "unknown"] {
+            assert!(!can_open_section(false, false, true, section));
+        }
+    }
+
+    #[test]
     fn operators_can_only_open_index_management() {
-        assert!(can_open_section(false, true, "rag"));
-        assert!(!can_open_section(false, false, "rag"));
-        for section in ["tokens", "users", "maintenance", "css", "unknown"] {
-            assert!(!can_open_section(false, true, section));
-            assert!(can_open_section(true, false, section));
+        assert!(can_open_section(false, true, false, "rag"));
+        assert!(!can_open_section(false, false, false, "rag"));
+        for section in ["audit", "tokens", "users", "maintenance", "css", "unknown"] {
+            assert!(!can_open_section(false, true, false, section));
+            assert!(can_open_section(true, false, false, section));
         }
     }
 }

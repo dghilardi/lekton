@@ -10,6 +10,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Show role history, request outcomes and proposed changes in the account menu.
+
 - Allow global Auditors and Super Admins to query paginated role history.
 
 - Edit administrative grants, source scopes and UTC expiries in User Management.

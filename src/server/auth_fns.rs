@@ -70,6 +70,7 @@ pub async fn get_current_user(
 pub struct PortalSession {
     pub user: crate::auth::models::AuthenticatedUser,
     pub can_reindex: bool,
+    pub can_read_audit: bool,
 }
 
 #[server(GetPortalSession, "/api")]
@@ -79,27 +80,41 @@ pub async fn get_portal_session() -> Result<Option<PortalSession>, ServerFnError
         return Ok(None);
     };
     let state = expect_context::<AppState>();
-    let can_reindex = if user.is_admin {
-        true
+    let (can_reindex, can_read_audit) = if user.is_admin {
+        (true, true)
     } else {
         match state.role_repo.for_user(&user.user_id).await {
             Ok(roles) => {
                 let now = chrono::Utc::now();
-                [
+                let reindex = [
                     Permission::SearchReindex,
                     Permission::RagReindex,
                     Permission::SchemasReindex,
                 ]
                 .into_iter()
-                .all(|p| allows(false, &roles.grants, p, &Scope::Global, now))
+                .all(|p| allows(false, &roles.grants, p, &Scope::Global, now));
+                (
+                    reindex,
+                    allows(
+                        false,
+                        &roles.grants,
+                        Permission::AuditRead,
+                        &Scope::Global,
+                        now,
+                    ),
+                )
             }
             Err(error) => {
                 tracing::warn!(%error, "Cannot load navigation grants");
-                false
+                (false, false)
             }
         }
     };
-    Ok(Some(PortalSession { user, can_reindex }))
+    Ok(Some(PortalSession {
+        user,
+        can_reindex,
+        can_read_audit,
+    }))
 }
 
 #[server(GetIsDemoMode, "/api")]

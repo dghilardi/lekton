@@ -105,6 +105,10 @@ expose changes spanning other sources. Check the current grants on each
 page. Support exact actor, target user and request ID filters and return up
 to 25 records ordered by descending timestamp and MongoDB document ID.
 
+The account menu links to `/admin/audit` for eligible sessions. The panel
+distinguishes proposals from confirmed changes and lets readers isolate
+the events for a single request.
+
 Authenticated role changes append typed records to `audit_events`. Records
 identify the actor, target user, action, channel, UTC time and request ID.
 Refusals omit the supplied grants. Before replacing roles, persist a requested

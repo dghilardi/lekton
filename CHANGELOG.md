@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Require an administrator session to save portal CSS through the server function.
+
 ## [0.45.1] 2026-12-05
 
 ### Changed

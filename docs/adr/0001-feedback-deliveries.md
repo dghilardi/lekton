@@ -1,6 +1,6 @@
 # ADR-0001: Resolve documentation feedback through deliveries
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-17
 - Related: #125, supersedes the approach of #128
 
@@ -150,7 +150,11 @@ actor are recorded.
   that covers the commits between two syncs.
 - The published `lekton-sync-ci` image installs `git`, and trusts the mounted
   workspace (`safe.directory`), because the workspace is usually owned by
-  another user. Today neither published image contains `git`.
+  another user. The distroless `lekton-sync` image stays without `git`: there
+  the default provider falls back to `none`, and its documentation points to
+  `lekton-sync-ci` for delivery completion. A provider that reads git history
+  in-process, without the `git` binary, can be added later behind the same
+  interface.
 
 ## Alternatives considered
 
@@ -162,13 +166,6 @@ actor are recorded.
 - **Check pull request state through the forge API.** Rejected for now: it
   needs a GitHub and Bitbucket integration with credentials. The pull request
   URL is still recorded for display.
-
-## Open questions
-
-- The distroless `lekton-sync` image cannot install `git` from a package
-  manager. Either it stays without `git` and its documentation points to
-  `lekton-sync-ci` for delivery completion, or the `git` provider reads the
-  repository in-process with a Rust library and needs no `git` binary.
 
 ## Implementation steps
 

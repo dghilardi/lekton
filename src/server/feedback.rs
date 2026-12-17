@@ -46,10 +46,17 @@ pub struct DocumentationFeedbackAdminItem {
     pub proposal: Option<String>,
     pub supporting_resources: Vec<String>,
     pub expected_benefit: Option<String>,
-    pub delivery_source_id: Option<String>,
-    pub delivery_ref: Option<String>,
-    pub claim_nonce: Option<String>,
+    pub claimed_by: Option<String>,
     pub claimed_at: Option<String>,
+    pub deliveries: Vec<DocumentationDeliveryItem>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DocumentationDeliveryItem {
+    pub id: String,
+    pub source_id: String,
+    pub status: String,
+    pub pull_request_url: Option<String>,
 }
 
 /// A feedback item as offered in the "Duplicate of" picker.
@@ -96,12 +103,20 @@ fn map_documentation_feedback_item(
         proposal: item.proposal,
         supporting_resources: item.supporting_resources,
         expected_benefit: item.expected_benefit,
-        delivery_source_id: item.delivery_source_id,
-        delivery_ref: item.delivery_ref,
-        claim_nonce: item.claim_nonce,
+        claimed_by: item.claimed_by,
         claimed_at: item
             .claimed_at
             .map(|d| d.format("%Y-%m-%d %H:%M").to_string()),
+        deliveries: item
+            .deliveries
+            .into_iter()
+            .map(|d| DocumentationDeliveryItem {
+                id: d.id,
+                source_id: d.source_id,
+                status: d.status.as_str().to_string(),
+                pull_request_url: d.pull_request_url,
+            })
+            .collect(),
     }
 }
 

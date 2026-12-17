@@ -66,40 +66,36 @@ pub async fn get_current_user(
 }
 
 /// Navigation hints, never used as credentials by an endpoint.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct PortalSession {
-    pub user: crate::auth::models::AuthenticatedUser,
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct NavigationHints {
     pub can_reindex: bool,
 }
 
-#[server(GetPortalSession, "/api")]
-pub async fn get_portal_session() -> Result<Option<PortalSession>, ServerFnError> {
+#[server(GetNavigationHints, "/api")]
+pub async fn get_navigation_hints(user_id: String) -> Result<NavigationHints, ServerFnError> {
     use crate::auth::authorization::{allows, Permission, Scope};
-    let Some(user) = get_current_user().await? else {
-        return Ok(None);
-    };
     let state = expect_context::<AppState>();
-    let can_reindex = if user.is_admin {
-        true
-    } else {
-        match state.role_repo.for_user(&user.user_id).await {
-            Ok(roles) => {
-                let now = chrono::Utc::now();
-                [
-                    Permission::SearchReindex,
-                    Permission::RagReindex,
-                    Permission::SchemasReindex,
-                ]
-                .into_iter()
-                .all(|p| allows(false, &roles.grants, p, &Scope::Global, now))
-            }
-            Err(error) => {
-                tracing::warn!(%error, "Cannot load navigation grants");
-                false
-            }
-        }
-    };
-    Ok(Some(PortalSession { user, can_reindex }))
+    let user = super::require_any_user(&state).await?;
+    if user.user_id != user_id {
+        return Err(ServerFnError::new("Session changed"));
+    }
+    let roles = state
+        .role_repo
+        .for_user(&user.user_id)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "Cannot load navigation grants");
+            ServerFnError::new("Unable to load navigation grants")
+        })?;
+    let now = chrono::Utc::now();
+    let can_reindex = [
+        Permission::SearchReindex,
+        Permission::RagReindex,
+        Permission::SchemasReindex,
+    ]
+    .into_iter()
+    .all(|p| allows(false, &roles.grants, p, &Scope::Global, now));
+    Ok(NavigationHints { can_reindex })
 }
 
 #[server(GetIsDemoMode, "/api")]

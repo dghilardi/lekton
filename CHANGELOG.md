@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 
 - Allow global Platform Operators to run and inspect search, RAG and schema reindex jobs. Revocations take effect on the next request.
 
+- Show Index Management in the account menu for delegated operators.
 - Define built-in administrative permissions and role scopes for incremental adoption. Existing accounts and endpoint access stay unchanged.
 
 ## [0.45.1] 2026-12-05

@@ -88,10 +88,15 @@ fn section_title(section: &str) -> &'static str {
     }
 }
 
+fn can_open_section(admin: bool, can_reindex: bool, section: &str) -> bool {
+    admin || (can_reindex && section == "rag")
+}
+
 #[component]
 pub fn AdminSettingsPage() -> impl IntoView {
     let current_user = use_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
 
+    let can_reindex = expect_context::<crate::app::CanReindex>().0;
     let is_admin = move || {
         current_user
             .and_then(|sig| sig.get())
@@ -110,7 +115,7 @@ pub fn AdminSettingsPage() -> impl IntoView {
 
     view! {
         <Show
-            when=is_admin
+            when=move || can_open_section(is_admin(), can_reindex.get(), &section())
             fallback=move || view! {
                 <leptos_meta::Title text=crate::components::page_title(&["Administration"]) />
                 <crate::components::RequireRole
@@ -126,7 +131,7 @@ pub fn AdminSettingsPage() -> impl IntoView {
     }
 }
 
-/// Inner content, rendered only for admins.
+/// Only mount a panel after checking access to its section.
 #[component]
 fn AdminSettingsContent(section: impl Fn() -> String + Send + Sync + 'static) -> impl IntoView {
     // Created token (shown once in modal)
@@ -364,5 +369,20 @@ fn CreatedTokenModal(
                         </button>
                     </div>
         </crate::components::ModalDialog>
+    }
+}
+
+#[cfg(test)]
+mod delegated_navigation {
+    use super::can_open_section;
+
+    #[test]
+    fn operators_can_only_open_index_management() {
+        assert!(can_open_section(false, true, "rag"));
+        assert!(!can_open_section(false, false, "rag"));
+        for section in ["tokens", "users", "maintenance", "css", "unknown"] {
+            assert!(!can_open_section(false, true, section));
+            assert!(can_open_section(true, false, section));
+        }
     }
 }

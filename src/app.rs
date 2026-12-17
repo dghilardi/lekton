@@ -325,6 +325,9 @@ pub async fn resolve_user_visibility(
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct CanReindex(pub Signal<bool>);
+
 /// Root application component.
 #[component]
 pub fn App() -> impl IntoView {
@@ -336,12 +339,12 @@ pub fn App() -> impl IntoView {
             #[cfg(feature = "hydrate")]
             {
                 send_wrapper::SendWrapper::new(crate::auth::refresh_client::with_auth_bootstrap(
-                    get_current_user,
+                    get_portal_session,
                 ))
             }
             #[cfg(not(feature = "hydrate"))]
             {
-                get_current_user()
+                get_portal_session()
             }
         },
     );
@@ -369,7 +372,21 @@ pub fn App() -> impl IntoView {
     let features_resource = Resource::new_blocking(|| (), |_| get_feature_flags());
 
     let current_user: Signal<Option<crate::auth::models::AuthenticatedUser>> =
-        Signal::derive(move || user_resource.get().and_then(|res| res.ok()).flatten());
+        Signal::derive(move || {
+            user_resource
+                .get()
+                .and_then(Result::ok)
+                .flatten()
+                .map(|session| session.user)
+        });
+
+    provide_context(CanReindex(Signal::derive(move || {
+        user_resource
+            .get()
+            .and_then(Result::ok)
+            .flatten()
+            .is_some_and(|session| session.can_reindex)
+    })));
 
     let is_demo_mode: Signal<bool> = Signal::derive(move || {
         demo_mode_resource

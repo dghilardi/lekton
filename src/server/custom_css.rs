@@ -17,6 +17,7 @@ pub async fn get_custom_css() -> Result<String, ServerFnError> {
 #[server(SaveCustomCss, "/api")]
 pub async fn save_custom_css(css: String) -> Result<String, ServerFnError> {
     let state = expect_context::<AppState>();
+    crate::server::require_admin_user(&state).await?;
     state
         .settings_repo
         .set_custom_css(&css)

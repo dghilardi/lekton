@@ -716,6 +716,7 @@ mod tests {
                     name: "prompts-ci".into(),
                     token_hash: crate::auth::token_service::TokenService::hash_token("test-token"),
                     allowed_scopes: vec!["prompts/*".into()],
+                    feedback_source_id: None,
                     token_type: "service".into(),
                     user_id: None,
                     can_write: true,

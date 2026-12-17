@@ -18,6 +18,10 @@ pub struct ServiceToken {
     /// - An exact slug (e.g. `"guidelines/protocols"`)
     /// - A prefix pattern ending with `/*` (e.g. `"protocols/*"`)
     pub allowed_scopes: Vec<String>,
+    /// Exact delivery source whose claimed feedback this CI token may resolve.
+    /// Slug scopes never imply source ownership.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback_source_id: Option<String>,
     /// Token type: `"service"` (scope-based CI/CD) or `"pat"` (inherits user permissions).
     #[serde(default = "default_service")]
     pub token_type: String,
@@ -46,6 +50,19 @@ pub struct ServiceToken {
     /// Whether this token is active. Deactivated tokens are rejected.
     #[serde(default = "default_true")]
     pub is_active: bool,
+}
+
+/// Shared by the REST and Leptos issuance paths.
+pub fn feedback_source_id(
+    value: Option<&str>,
+    can_write: bool,
+) -> Result<Option<String>, &'static str> {
+    match value.map(str::trim).filter(|id| !id.is_empty()) {
+        None => Ok(None),
+        Some(_) if !can_write => Err("Feedback resolution requires write access"),
+        Some(id) if id.contains('*') => Err("Feedback requires an exact source ID"),
+        Some(id) => Ok(Some(id.to_owned())),
+    }
 }
 
 fn default_true() -> bool {
@@ -119,12 +136,26 @@ fn pair_overlaps(a: &str, b: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn feedback_requires_writable_tokens_and_an_exact_source() {
+        assert_eq!(feedback_source_id(None, true), Ok(None));
+        assert_eq!(feedback_source_id(Some("  "), false), Ok(None));
+        assert_eq!(
+            feedback_source_id(Some(" repo "), true),
+            Ok(Some("repo".into()))
+        );
+        assert!(feedback_source_id(Some("repo"), false).is_err());
+        assert!(feedback_source_id(Some("*"), true).is_err());
+        assert!(feedback_source_id(Some("docs/*"), true).is_err());
+    }
+
     fn make_token(scopes: Vec<&str>) -> ServiceToken {
         ServiceToken {
             id: "t1".to_string(),
             name: "test".to_string(),
             token_hash: "hash".to_string(),
             allowed_scopes: scopes.into_iter().map(String::from).collect(),
+            feedback_source_id: None,
             token_type: "service".to_string(),
             user_id: None,
             can_write: true,

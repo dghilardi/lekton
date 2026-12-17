@@ -9,10 +9,28 @@ use crate::error::AppError;
 pub struct ResolvedServiceToken {
     /// Scopes this token may act on. The legacy env token resolves to `["*"]`.
     pub scopes: Vec<String>,
+    pub feedback: FeedbackGrant,
     /// Whether the token may create/update content. Read access is implicit.
     pub can_write: bool,
     /// Human-readable token name, for logging. `"legacy"` for the env token.
     pub name: String,
+}
+
+/// Only the configured legacy credential has instance-wide feedback access.
+pub enum FeedbackGrant {
+    Legacy,
+    Source(String),
+    None,
+}
+
+impl FeedbackGrant {
+    pub fn covers(&self, source_id: &str) -> bool {
+        match self {
+            Self::Legacy => true,
+            Self::Source(id) => id == source_id,
+            Self::None => false,
+        }
+    }
 }
 
 /// Resolve a raw service token to its effective grants.
@@ -32,6 +50,7 @@ pub async fn resolve_service_token(
             return Ok(ResolvedServiceToken {
                 scopes: vec!["*".to_string()],
                 can_write: true,
+                feedback: FeedbackGrant::Legacy,
                 name: "legacy".to_string(),
             });
         }
@@ -55,6 +74,10 @@ pub async fn resolve_service_token(
 
     Ok(ResolvedServiceToken {
         scopes: token.allowed_scopes,
+        feedback: match (token.token_type.as_str(), token.feedback_source_id) {
+            ("service", Some(id)) => FeedbackGrant::Source(id),
+            _ => FeedbackGrant::None,
+        },
         can_write: token.can_write,
         name: token.name,
     })

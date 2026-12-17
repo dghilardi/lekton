@@ -244,6 +244,7 @@ pub async fn set_user_access_levels_handler(
 pub struct CreateServiceTokenRequest {
     pub name: String,
     pub allowed_scopes: Vec<String>,
+    pub feedback_source_id: Option<String>,
     #[serde(default)]
     pub can_write: bool,
 }
@@ -255,6 +256,7 @@ pub struct CreateServiceTokenResponse {
     /// The raw token value — returned only once, never stored or retrievable again.
     pub raw_token: String,
     pub allowed_scopes: Vec<String>,
+    pub feedback_source_id: Option<String>,
     pub can_write: bool,
 }
 
@@ -263,6 +265,7 @@ pub struct ServiceTokenSummary {
     pub id: String,
     pub name: String,
     pub allowed_scopes: Vec<String>,
+    pub feedback_source_id: Option<String>,
     pub can_write: bool,
     pub created_by: String,
     pub created_at: chrono::DateTime<Utc>,
@@ -290,6 +293,12 @@ pub async fn create_service_token_handler(
         ));
     }
 
+    let feedback_source_id = crate::db::service_token_models::feedback_source_id(
+        req.feedback_source_id.as_deref(),
+        req.can_write,
+    )
+    .map_err(|message| AppError::BadRequest(message.into()))?;
+
     // Check for scope overlap with existing tokens
     let has_overlap = state
         .service_token_repo
@@ -311,6 +320,7 @@ pub async fn create_service_token_handler(
         name: name.clone(),
         token_hash,
         allowed_scopes: req.allowed_scopes.clone(),
+        feedback_source_id: feedback_source_id.clone(),
         token_type: "service".to_string(),
         user_id: None,
         can_write: req.can_write,
@@ -330,6 +340,7 @@ pub async fn create_service_token_handler(
             name,
             raw_token,
             allowed_scopes: req.allowed_scopes,
+            feedback_source_id,
             can_write: req.can_write,
         }),
     ))
@@ -349,6 +360,7 @@ pub async fn list_service_tokens_handler(
             id: t.id,
             name: t.name,
             allowed_scopes: t.allowed_scopes,
+            feedback_source_id: t.feedback_source_id,
             can_write: t.can_write,
             created_by: t.created_by,
             created_at: t.created_at,

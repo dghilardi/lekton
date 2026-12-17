@@ -58,6 +58,12 @@ pub async fn process_resolve_feedback(
         return Err(AppError::BadRequest("source_id is required".into()));
     }
 
+    if !resolved_token.feedback.covers(source_id) {
+        return Err(AppError::Forbidden(
+            "Token cannot resolve feedback for this source".into(),
+        ));
+    }
+
     let mut resolved = Vec::new();
     let mut skipped = Vec::new();
     for id in &request.feedback_ids {

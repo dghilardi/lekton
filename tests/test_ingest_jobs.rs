@@ -98,6 +98,7 @@ async fn imports_survive_http_timeouts_and_are_polled_with_scope_checks() {
         token_hash: lekton::auth::token_service::TokenService::hash_token("other-token"),
         allowed_scopes: vec!["another/*".into()],
         can_write: true,
+        feedback_source_id: None,
         token_type: "service".into(),
         user_id: None,
         access_levels: None,

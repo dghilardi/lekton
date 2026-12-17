@@ -165,6 +165,9 @@ fn TokenRow(
                         view! { <span></span> }.into_any()
                     }}
                 </div>
+                {token.feedback_source_id.map(|id| view! {
+                    <div class="mt-1 text-xs break-all">"Feedback " <code>{id}</code></div>
+                })}
             </td>
             <td class="text-center">
                 {if can_write {
@@ -223,6 +226,7 @@ fn CreateTokenForm(
     let (scopes, set_scopes) = signal(String::new());
     // Least privilege: publishing is a choice, not the default.
     let (can_write, set_can_write) = signal(false);
+    let source = RwSignal::new(String::new());
     let (error, set_error) = signal(Option::<String>::None);
     let (submitting, set_submitting) = signal(false);
 
@@ -230,11 +234,17 @@ fn CreateTokenForm(
         let name_val = name.get_untracked();
         let scopes_val = scopes.get_untracked();
         let can_write_val = can_write.get_untracked();
+        let source_id = can_write_val.then(|| source.get_untracked());
         async move {
             set_error.set(None);
             set_submitting.set(true);
             let result = with_auth_retry(|| {
-                create_service_token(name_val.clone(), scopes_val.clone(), can_write_val)
+                create_service_token(
+                    name_val.clone(),
+                    scopes_val.clone(),
+                    can_write_val,
+                    source_id.clone(),
+                )
             })
             .await;
             set_submitting.set(false);
@@ -243,6 +253,7 @@ fn CreateTokenForm(
                     set_name.set(String::new());
                     set_scopes.set(String::new());
                     set_can_write.set(false);
+                    source.set(String::new());
                     on_created(token_result);
                 }
                 Err(e) => {
@@ -318,6 +329,20 @@ fn CreateTokenForm(
                     "Enter one path prefix per line."
                 </p>
             </div>
+
+            <Show when=move || can_write.get()>
+                <div>
+                    <label for="feedback-source" class="block font-bold text-xs uppercase tracking-wider mb-1.5">"Feedback source ID (optional)"</label>
+                    <input id="feedback-source" class="input input-bordered w-full font-mono"
+                        prop:value=move || source.get()
+                        on:input=move |ev| source.set(event_target_value(&ev))
+                        aria-describedby="feedback-source-help"
+                    />
+                    <p id="feedback-source-help" class="mt-1.5 text-xs text-base-content/70">
+                        "Enter the exact source ID from .lekton.yml to let CI resolve feedback for that source. Leave blank to disable resolution."
+                    </p>
+                </div>
+            </Show>
 
             <div class="flex justify-end pt-2">
                 <button

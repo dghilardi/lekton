@@ -918,6 +918,7 @@ mod tests {
             name: "test".to_string(),
             token_hash: crate::auth::token_service::TokenService::hash_token("scoped-tok"),
             allowed_scopes: scopes.into_iter().map(String::from).collect(),
+            feedback_source_id: None,
             token_type: "service".to_string(),
             user_id: None,
             can_write,

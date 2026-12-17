@@ -135,6 +135,7 @@ pub async fn create_user_pat_handler(
         name: name.clone(),
         token_hash,
         allowed_scopes: vec![],
+        feedback_source_id: None,
         token_type: "pat".to_string(),
         user_id: Some(user.user_id.clone()),
         can_write: false,

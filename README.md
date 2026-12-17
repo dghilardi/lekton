@@ -509,6 +509,23 @@ Most write endpoints are driven by the [`lekton-sync`](cli/README.md) CLI in CI/
 | `POST` | `/api/v1/rag/sessions/{id}/stop` | Stop the answer being generated in the session; the part already written is saved as `stopped`. Returns `{"stopped": bool}` |
 | `POST`/`DELETE` | `/api/v1/rag/messages/{id}/feedback` | Submit / clear feedback on an answer |
 
+### CI feedback resolution
+
+When creating a writable service token, set **Feedback source ID** in the
+admin form or pass `"feedback_source_id": "device-service"` to
+`POST /api/v1/admin/service-tokens`. Use the exact source ID from
+`.lekton.yml`. This grant is independent of document path scopes.
+
+`POST /api/v1/feedback/resolve` accepts `service_token`, `source_id` and
+`feedback_ids`. Only in-progress claims for that delivery source are resolved.
+Retries return already resolved IDs in `skipped`. Unbound or mismatched tokens
+receive HTTP 403. The legacy environment token retains global access.
+
+**Upgrade:** existing database tokens keep their ingestion scopes. For CI jobs
+that resolve feedback, rotate the token with the source ID set. Pause the job,
+deactivate the old token to release its path scopes, create a replacement with
+a unique name and update the CI secret before resuming the job.
+
 ### Personal Access Tokens (authenticated user)
 
 | Method | Endpoint | Description |

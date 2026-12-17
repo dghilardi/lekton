@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- CI feedback resolution now requires a writable service token bound to the exact delivery source. Rotate existing CI tokens that resolve feedback as described in the README. The legacy environment token retains global access.
+
 ### Fixed
 
 - Require an administrator session to save portal CSS through the server function.

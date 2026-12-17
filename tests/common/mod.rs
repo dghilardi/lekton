@@ -482,6 +482,7 @@ impl TestEnv {
             name: name.to_string(),
             token_hash: TokenService::hash_token(&raw_token),
             allowed_scopes: scopes,
+            feedback_source_id: None,
             token_type: "service".to_string(),
             user_id: None,
             can_write,

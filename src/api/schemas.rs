@@ -871,9 +871,13 @@ pub async fn trigger_schema_endpoint_reindex_handler(
 ) -> Result<(axum::http::StatusCode, axum::Json<serde_json::Value>), AppError> {
     use std::sync::atomic::Ordering;
 
-    if !user.is_admin {
-        return Err(AppError::Forbidden("Admin access required".into()));
-    }
+    crate::auth::guard::require_permission(
+        &state,
+        &user,
+        crate::auth::authorization::Permission::SchemasReindex,
+        &crate::auth::authorization::Scope::Global,
+    )
+    .await?;
 
     let reindex = &state.schema_endpoint_reindex_state;
 
@@ -914,12 +918,17 @@ pub async fn schema_endpoint_reindex_status_handler(
 ) -> Result<axum::Json<serde_json::Value>, AppError> {
     use std::sync::atomic::Ordering;
 
-    if !user.is_admin {
-        return Err(AppError::Forbidden("Admin access required".into()));
-    }
+    let authority = crate::auth::guard::require_permission(
+        &state,
+        &user,
+        crate::auth::authorization::Permission::SchemasReindex,
+        &crate::auth::authorization::Scope::Global,
+    )
+    .await?;
 
     let reindex = &state.schema_endpoint_reindex_state;
     let (failed, skipped, last_error) = reindex.outcome.snapshot();
+    let last_error = authority.reindex_error(last_error);
     Ok(axum::Json(serde_json::json!({
         "is_running": reindex.is_running.load(Ordering::Acquire),
         "progress": reindex.progress.load(Ordering::Relaxed),

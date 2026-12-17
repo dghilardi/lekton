@@ -1,0 +1,89 @@
+//! One assignment set per principal. Mongo's built-in _id index covers the
+//! only lookup. A revision prevents stale edits from restoring revoked roles.
+use crate::auth::authorization::Grant;
+use crate::error::AppError;
+use async_trait::async_trait;
+use mongodb::{bson::doc, Collection};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assignments {
+    pub revision: i64,
+    pub grants: Vec<Grant>,
+}
+
+#[async_trait]
+pub trait RoleRepository: Send + Sync {
+    async fn for_user(&self, user_id: &str) -> Result<Assignments, AppError>;
+
+    /// Returns false if the revision changed. Empty assignment sets retain
+    /// their revision, including after the last grant has been revoked.
+    async fn replace_for_user(
+        &self,
+        user_id: &str,
+        expected_revision: i64,
+        grants: Vec<Grant>,
+    ) -> Result<bool, AppError>;
+}
+
+pub struct MongoRoleRepository {
+    assignments: Collection<Assignments>,
+}
+
+impl MongoRoleRepository {
+    pub fn new(db: &mongodb::Database) -> Self {
+        Self {
+            assignments: db.collection("role_assignments"),
+        }
+    }
+}
+
+#[async_trait]
+impl RoleRepository for MongoRoleRepository {
+    async fn for_user(&self, user_id: &str) -> Result<Assignments, AppError> {
+        Ok(self
+            .assignments
+            .find_one(doc! {"_id": format!("user:{user_id}")})
+            .await?
+            .unwrap_or_default())
+    }
+
+    async fn replace_for_user(
+        &self,
+        user_id: &str,
+        expected_revision: i64,
+        grants: Vec<Grant>,
+    ) -> Result<bool, AppError> {
+        if user_id.trim().is_empty()
+            || expected_revision < 0
+            || grants.iter().any(|g| !g.role.supports(&g.scope))
+        {
+            return Err(AppError::BadRequest("Invalid role assignment".into()));
+        }
+        let revision = expected_revision
+            .checked_add(1)
+            .ok_or_else(|| AppError::BadRequest("Invalid role revision".into()))?;
+        let key = format!("user:{user_id}");
+        let assignments = Assignments { revision, grants };
+        if expected_revision == 0 {
+            // Only insert when the principal does not exist. Matching on _id
+            // alone lets concurrent first writers observe a stale revision.
+            let initial = bson::serialize_to_document(&assignments)
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            let result = self
+                .assignments
+                .update_one(doc! {"_id": key}, doc! {"$setOnInsert": initial})
+                .upsert(true)
+                .await?;
+            return Ok(result.upserted_id.is_some());
+        }
+        let result = self
+            .assignments
+            .replace_one(
+                doc! {"_id": key, "revision": expected_revision},
+                assignments,
+            )
+            .await?;
+        Ok(result.matched_count == 1)
+    }
+}

@@ -83,6 +83,13 @@ reclassification and instance settings stay reserved to Super Admin during
 rollout. This policy defines the delegation rules. Until an endpoint loads
 grants and enforces the policy, its existing admin requirement stays in effect.
 
+Search, RAG and schema reindex operations accept a global Platform Operator
+grant on both REST and Leptos. They reload the account and grants on each
+request. The existing admin UI remains restricted during rollout.
+MongoDB stores a versioned set of grants per user in `role_assignments`,
+keyed by `user:<id>`. Replacements must match the current revision, starting
+at zero for a missing record. Revoking the final grant retains the revision.
+
 ### 4.2. Ingestion Pipeline (The "write" path)
 
 The system supports two methods of ingestion:

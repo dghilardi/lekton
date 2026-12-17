@@ -45,14 +45,18 @@ pub struct ReindexStatusResponse {
 
 // ── Handlers ─────────────────────────────────────────────────────────────────
 
-/// `POST /api/v1/admin/rag/reindex` — trigger a full re-index (admin only).
+/// `POST /api/v1/admin/rag/reindex` — trigger a full re-index (requires a global RAG reindex grant).
 pub async fn trigger_reindex_handler(
     RequiredAuthUser(user): RequiredAuthUser,
     State(state): State<AppState>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), AppError> {
-    if !user.is_admin {
-        return Err(AppError::Forbidden("Admin privileges required".into()));
-    }
+    crate::auth::guard::require_permission(
+        &state,
+        &user,
+        crate::auth::authorization::Permission::RagReindex,
+        &crate::auth::authorization::Scope::Global,
+    )
+    .await?;
 
     let rag = state
         .rag_service
@@ -109,18 +113,23 @@ pub async fn trigger_reindex_handler(
     ))
 }
 
-/// `GET /api/v1/admin/rag/reindex/status` — poll re-index progress (admin only).
+/// `GET /api/v1/admin/rag/reindex/status` — poll re-index progress (requires a global RAG reindex grant).
 pub async fn reindex_status_handler(
     RequiredAuthUser(user): RequiredAuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<ReindexStatusResponse>, AppError> {
-    if !user.is_admin {
-        return Err(AppError::Forbidden("Admin privileges required".into()));
-    }
+    let authority = crate::auth::guard::require_permission(
+        &state,
+        &user,
+        crate::auth::authorization::Permission::RagReindex,
+        &crate::auth::authorization::Scope::Global,
+    )
+    .await?;
 
     let (is_running, progress, failed, skipped, last_error) = match &state.reindex_state {
         Some(reindex) => {
             let (failed, skipped, last_error) = reindex.outcome.snapshot();
+            let last_error = authority.reindex_error(last_error);
             (
                 reindex.is_running.load(Ordering::Acquire),
                 reindex.progress.load(Ordering::Relaxed),

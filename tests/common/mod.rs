@@ -232,6 +232,9 @@ impl TestEnv {
             user_prompt_preference_repo: user_prompt_preference_repo.clone(),
             demo_mode: true,
             leptos_options,
+            role_repo: Arc::new(lekton::db::role_repository::MongoRoleRepository::new(
+                &mongo_db,
+            )),
             user_repo: user_repo.clone(),
             access_level_repo: access_level_repo.clone(),
             navigation_order_repo: navigation_order_repo.clone(),
@@ -578,6 +581,7 @@ pub fn server_without_search(env: &TestEnv) -> axum_test::TestServer {
         user_prompt_preference_repo: env.user_prompt_preference_repo.clone(),
         demo_mode: true,
         leptos_options,
+        role_repo: env.app_state.role_repo.clone(),
         user_repo: env.user_repo.clone(),
         access_level_repo: env.access_level_repo.clone(),
         navigation_order_repo: env.navigation_order_repo.clone(),

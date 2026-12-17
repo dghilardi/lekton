@@ -1098,6 +1098,9 @@ async fn main() {
         prompt_version_repo,
         user_prompt_preference_repo,
         demo_mode,
+        role_repo: Arc::new(lekton::db::role_repository::MongoRoleRepository::new(
+            &mongo_db,
+        )),
         user_repo,
         access_level_repo,
         navigation_order_repo,

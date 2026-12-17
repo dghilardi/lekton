@@ -4,7 +4,24 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ssr")]
 use crate::app::AppState;
 #[cfg(feature = "ssr")]
-use crate::server::require_admin_user;
+use crate::auth::authorization::{Permission, Scope};
+
+#[cfg(feature = "ssr")]
+async fn require_reindex(
+    state: &AppState,
+    permission: Permission,
+) -> Result<crate::auth::guard::Authority, ServerFnError> {
+    let user = crate::server::require_any_user(state).await?;
+    crate::auth::guard::require_permission(state, &user, permission, &Scope::Global)
+        .await
+        .map_err(|err| match err {
+            crate::error::AppError::Forbidden(_) => ServerFnError::new("Insufficient permissions"),
+            _ => {
+                tracing::error!(%err, "Reindex authorization failed");
+                ServerFnError::new("Unable to check reindex permissions")
+            }
+        })
+}
 
 /// Status of a background reindex job reported to the admin UI.
 ///
@@ -25,11 +42,12 @@ pub struct ReindexStatus {
 pub async fn get_rag_reindex_status() -> Result<ReindexStatus, ServerFnError> {
     use std::sync::atomic::Ordering;
     let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
+    let authority = require_reindex(&state, Permission::RagReindex).await?;
     let enabled = state.rag_service.is_some();
     Ok(match &state.reindex_state {
         Some(reindex) => {
             let (failed, skipped, last_error) = reindex.outcome.snapshot();
+            let last_error = authority.reindex_error(last_error);
             ReindexStatus {
                 is_running: reindex.is_running.load(Ordering::Acquire),
                 progress: reindex.progress.load(Ordering::Relaxed),
@@ -50,7 +68,7 @@ pub async fn get_rag_reindex_status() -> Result<ReindexStatus, ServerFnError> {
 pub async fn trigger_rag_reindex() -> Result<String, ServerFnError> {
     use std::sync::atomic::Ordering;
     let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
+    require_reindex(&state, Permission::RagReindex).await?;
 
     let rag = state
         .rag_service
@@ -98,7 +116,7 @@ pub async fn trigger_rag_reindex() -> Result<String, ServerFnError> {
 pub async fn trigger_rag_reindex_failed() -> Result<String, ServerFnError> {
     use std::sync::atomic::Ordering;
     let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
+    require_reindex(&state, Permission::RagReindex).await?;
 
     let rag = state
         .rag_service
@@ -146,11 +164,12 @@ pub async fn trigger_rag_reindex_failed() -> Result<String, ServerFnError> {
 pub async fn get_search_reindex_status() -> Result<ReindexStatus, ServerFnError> {
     use std::sync::atomic::Ordering;
     let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
+    let authority = require_reindex(&state, Permission::SearchReindex).await?;
     let enabled = state.search_service.is_some();
     Ok(match &state.search_reindex_state {
         Some(reindex) => {
             let (failed, skipped, last_error) = reindex.outcome.snapshot();
+            let last_error = authority.reindex_error(last_error);
             ReindexStatus {
                 is_running: reindex.is_running.load(Ordering::Acquire),
                 progress: reindex.progress.load(Ordering::Relaxed),
@@ -171,7 +190,7 @@ pub async fn get_search_reindex_status() -> Result<ReindexStatus, ServerFnError>
 pub async fn trigger_search_reindex() -> Result<String, ServerFnError> {
     use std::sync::atomic::Ordering;
     let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
+    require_reindex(&state, Permission::SearchReindex).await?;
 
     let search = state
         .search_service
@@ -219,9 +238,10 @@ pub async fn trigger_search_reindex() -> Result<String, ServerFnError> {
 pub async fn get_schema_endpoint_reindex_status() -> Result<ReindexStatus, ServerFnError> {
     use std::sync::atomic::Ordering;
     let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
+    let authority = require_reindex(&state, Permission::SchemasReindex).await?;
     let reindex = &state.schema_endpoint_reindex_state;
     let (failed, skipped, last_error) = reindex.outcome.snapshot();
+    let last_error = authority.reindex_error(last_error);
     Ok(ReindexStatus {
         is_running: reindex.is_running.load(Ordering::Acquire),
         progress: reindex.progress.load(Ordering::Relaxed),
@@ -236,7 +256,7 @@ pub async fn get_schema_endpoint_reindex_status() -> Result<ReindexStatus, Serve
 pub async fn trigger_schema_endpoint_reindex() -> Result<String, ServerFnError> {
     use std::sync::atomic::Ordering;
     let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
+    require_reindex(&state, Permission::SchemasReindex).await?;
 
     if state
         .schema_endpoint_reindex_state

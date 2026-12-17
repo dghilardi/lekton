@@ -60,11 +60,13 @@ pub async fn trigger_reindex_handler(
 ) -> Result<(axum::http::StatusCode, axum::Json<serde_json::Value>), crate::error::AppError> {
     use std::sync::atomic::Ordering;
 
-    if !user.is_admin {
-        return Err(crate::error::AppError::Forbidden(
-            "Admin privileges required".into(),
-        ));
-    }
+    crate::auth::guard::require_permission(
+        &state,
+        &user,
+        crate::auth::authorization::Permission::SearchReindex,
+        &crate::auth::authorization::Scope::Global,
+    )
+    .await?;
 
     let search = state
         .search_service
@@ -126,16 +128,19 @@ pub async fn reindex_status_handler(
 ) -> Result<axum::Json<SearchReindexStatusResponse>, crate::error::AppError> {
     use std::sync::atomic::Ordering;
 
-    if !user.is_admin {
-        return Err(crate::error::AppError::Forbidden(
-            "Admin privileges required".into(),
-        ));
-    }
+    let authority = crate::auth::guard::require_permission(
+        &state,
+        &user,
+        crate::auth::authorization::Permission::SearchReindex,
+        &crate::auth::authorization::Scope::Global,
+    )
+    .await?;
 
     let search_enabled = state.search_service.is_some();
     let (is_running, progress, failed, skipped, last_error) = match &state.search_reindex_state {
         Some(reindex) => {
             let (failed, skipped, last_error) = reindex.outcome.snapshot();
+            let last_error = authority.reindex_error(last_error);
             (
                 reindex.is_running.load(Ordering::Acquire),
                 reindex.progress.load(Ordering::Relaxed),

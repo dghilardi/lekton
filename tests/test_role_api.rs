@@ -1,0 +1,135 @@
+mod common;
+
+use axum::http::StatusCode;
+use mongodb::bson::{doc, Document};
+use serde_json::{json, Value};
+
+#[tokio::test]
+async fn role_changes_require_another_admin_and_leave_an_audit_trail() {
+    let env = common::TestEnv::start().await;
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    let user = env.create_test_user("staff", "staff@test.com", false).await;
+    let server = env.server_permissive();
+    let path = "/api/v1/admin/users/staff/roles";
+    let update = json!({"revision": 0, "grants": [{
+        "role": "platform_operator", "scope": {"type": "global"}
+    }]});
+    server
+        .get(path)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    server
+        .put(path)
+        .add_cookie(env.auth_cookie(&user))
+        .json(&update)
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    let put = |path: &str, body: &Value| {
+        server
+            .put(path)
+            .add_cookie(env.auth_cookie(&admin))
+            .json(body)
+    };
+    put("/api/v1/admin/users/admin/roles", &update)
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    put(path, &update)
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    put(path, &update).await.assert_status(StatusCode::CONFLICT);
+    let current: Value = server
+        .get(path)
+        .add_cookie(env.auth_cookie(&admin))
+        .await
+        .json();
+    assert_eq!(current["revision"], 1);
+    assert_eq!(current["grants"][0]["role"], "platform_operator");
+    put(path, &json!({"revision": 1, "grants": []}))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+
+    let events = env.db.collection::<Document>("audit_events");
+    assert_eq!(
+        events
+            .count_documents(doc! {"outcome": "denied"})
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        events
+            .count_documents(doc! {"outcome": "conflict"})
+            .await
+            .unwrap(),
+        1
+    );
+    let request = events
+        .find_one(doc! {
+            "actor_id": "admin", "target_user_id": "staff",
+            "action": "users.assign_roles", "outcome": "requested",
+            "change.before.revision": 1, "change.after.grants": []
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let correlation = request.get_str("request_id").unwrap();
+    assert_eq!(
+        events
+            .count_documents(doc! {
+                "outcome": "applied", "request_id": correlation,
+            })
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(request.get_datetime("timestamp").is_ok());
+    assert!(!request.to_string().contains("@test.com"));
+}
+
+struct BrokenAudit;
+
+#[async_trait::async_trait]
+impl lekton::db::audit_repository::AuditRepository for BrokenAudit {
+    async fn append(
+        &self,
+        _: lekton::db::audit_repository::AuditEvent,
+    ) -> Result<(), lekton::error::AppError> {
+        Err(lekton::error::AppError::Database(
+            "audit unavailable".into(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn role_writes_fail_closed_if_the_audit_request_cannot_be_recorded() {
+    let env = common::TestEnv::start().await;
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    env.create_test_user("staff", "staff@test.com", false).await;
+    let mut state = env.app_state.clone();
+    state.audit_repo = std::sync::Arc::new(BrokenAudit);
+    let server = axum_test::TestServer::new(
+        axum::Router::new()
+            .route(
+                "/roles/{user_id}",
+                axum::routing::put(lekton::api::roles::put_roles),
+            )
+            .with_state(state),
+    );
+    server
+        .put("/roles/staff")
+        .add_cookie(env.auth_cookie(&admin))
+        .json(&json!({"revision": 0, "grants": [{
+            "role": "platform_operator", "scope": {"type": "global"}
+        }]}))
+        .await
+        .assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        env.app_state
+            .role_repo
+            .for_user("staff")
+            .await
+            .unwrap()
+            .revision,
+        0
+    );
+}

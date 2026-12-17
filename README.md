@@ -524,11 +524,32 @@ Most write endpoints are driven by the [`lekton-sync`](cli/README.md) CLI in CI/
 | `PUT`/`DELETE` | `/api/v1/admin/access-levels/{name}` | Update / delete an access level |
 | `GET` | `/api/v1/admin/users`, `/api/v1/admin/users/{id}` | List users / get one |
 | `PUT` | `/api/v1/admin/users/{id}/access-levels` | Set a user's granted access levels |
+| `GET`/`PUT` | `/api/v1/admin/users/{id}/roles` | Inspect or replace another user's administrative roles (Super Admin) |
 | `GET`/`POST` | `/api/v1/admin/service-tokens` | List / create CI/CD service tokens |
 | `DELETE` | `/api/v1/admin/service-tokens/{id}` | Deactivate a service token |
 | `GET` | `/api/v1/admin/pats`, `PATCH /…/pats/{id}` | List all PATs / toggle one |
 | `POST` | `/api/v1/admin/{rag,search}/reindex` | Trigger a RAG / search re-index (poll `…/status`) |
 | `POST` | `/api/v1/admin/schemas/reindex-endpoints` | Re-extract schema operations (poll `…/status`) |
+
+#### Assigning roles
+
+A Super Admin can read `GET /api/v1/admin/users/{id}/roles` and send the
+current revision with the full desired grant list using `PUT` on the same URL.
+This example delegates reindex operations to a user with no prior assignments.
+
+```json
+{"revision": 0, "grants": [{"role": "platform_operator", "scope": {"type": "global"}}]}
+```
+
+A successful write returns 204. On 409, reload and reconcile the changed
+assignments. To revoke all grants, send an empty array with the current
+revision. An optional `expires_at` is an RFC 3339 timestamp in the future.
+A source-specific grant uses `{"type": "source", "id": "device-service"}`.
+The [role matrix](docs/REQUIREMENTS.md#administrative-permissions) describes
+the intended permissions. Only reindex operations currently consume the new
+grants. Other grants become effective as their endpoints migrate.
+Self-assignment and granting Super Admin are forbidden. This endpoint cannot
+change the account's administrator flag or content visibility.
 
 ### Auth & MCP
 

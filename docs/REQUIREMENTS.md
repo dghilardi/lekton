@@ -90,6 +90,19 @@ MongoDB stores a versioned set of grants per user in `role_assignments`,
 keyed by `user:<id>`. Replacements must match the current revision, starting
 at zero for a missing record. Revoking the final grant retains the revision.
 
+#### Audit of administrative role changes
+
+Authenticated role changes append typed records to `audit_events`. Records
+identify the actor, target user, action, channel, UTC time and request ID.
+Refusals omit the supplied grants. Before replacing roles, persist a requested
+event with the expected and proposed revisions and grants. Failure to append
+the request prevents the write. Append the outcome under the same request ID.
+Standalone MongoDB cannot commit both collections atomically. An unmatched
+request or unknown outcome requires reconciliation against the stored
+revision and grants. A missing outcome is never proof of success.
+The application exposes no update or deletion operations for audit events.
+There is no automatic expiration in this first release.
+
 ### 4.2. Ingestion Pipeline (The "write" path)
 
 The system supports two methods of ingestion:

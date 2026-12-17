@@ -18,6 +18,8 @@ pub mod prompts;
 #[cfg(feature = "ssr")]
 pub mod rag;
 pub mod releases;
+#[cfg(feature = "ssr")]
+pub mod roles;
 pub mod schemas;
 #[cfg(feature = "ssr")]
 pub mod search;

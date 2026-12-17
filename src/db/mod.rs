@@ -1,5 +1,7 @@
 pub mod access_level_repository;
 pub mod asset_repository;
+#[cfg(feature = "ssr")]
+pub mod audit_repository;
 pub mod auth_models;
 pub mod bson_datetime;
 pub mod budget_repository;

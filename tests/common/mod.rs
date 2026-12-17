@@ -232,6 +232,9 @@ impl TestEnv {
             user_prompt_preference_repo: user_prompt_preference_repo.clone(),
             demo_mode: true,
             leptos_options,
+            audit_repo: Arc::new(lekton::db::audit_repository::MongoAuditRepository::new(
+                &mongo_db,
+            )),
             role_repo: Arc::new(lekton::db::role_repository::MongoRoleRepository::new(
                 &mongo_db,
             )),
@@ -338,6 +341,11 @@ impl TestEnv {
             .route(
                 "/api/v1/admin/users/{user_id}",
                 get(lekton::api::admin::get_user_handler),
+            )
+            .route(
+                "/api/v1/admin/users/{user_id}/roles",
+                axum::routing::get(lekton::api::roles::get_roles)
+                    .put(lekton::api::roles::put_roles),
             )
             .route(
                 "/api/v1/admin/users/{user_id}/access-levels",
@@ -581,6 +589,7 @@ pub fn server_without_search(env: &TestEnv) -> axum_test::TestServer {
         user_prompt_preference_repo: env.user_prompt_preference_repo.clone(),
         demo_mode: true,
         leptos_options,
+        audit_repo: env.app_state.audit_repo.clone(),
         role_repo: env.app_state.role_repo.clone(),
         user_repo: env.user_repo.clone(),
         access_level_repo: env.access_level_repo.clone(),

@@ -75,6 +75,29 @@ pub enum Scope {
     Source(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeKind {
+    Global,
+    Source,
+}
+
+impl Scope {
+    pub fn kind(&self) -> ScopeKind {
+        match self {
+            Self::Global => ScopeKind::Global,
+            Self::Source(_) => ScopeKind::Source,
+        }
+    }
+
+    /// A source id must be the exact stored identifier: no blank, padding or wildcard.
+    pub fn is_well_formed(&self) -> bool {
+        match self {
+            Self::Global => true,
+            Self::Source(id) => !id.is_empty() && id.trim() == id && id != "*",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {
     pub role: Role,
@@ -112,20 +135,49 @@ impl Role {
         }
     }
 
+    /// Where this role may be granted. No wildcard arm: a new role must decide.
+    /// Every permission of the role must support each kind (tested below).
+    pub fn scope_kinds(self) -> &'static [ScopeKind] {
+        use ScopeKind::*;
+        match self {
+            Self::ContentManager
+            | Self::SourceMaintainer
+            | Self::FeedbackManager
+            | Self::Auditor => &[Global, Source],
+            Self::AccessAdministrator | Self::PlatformOperator => &[Global],
+        }
+    }
+
+    /// Whether a grant of this role on `scope`, or a check of it against
+    /// `scope` as target, is meaningful.
     pub fn supports(self, scope: &Scope) -> bool {
-        match scope {
-            Scope::Global => true,
-            Scope::Source(id) => {
-                !id.trim().is_empty()
-                    && id.trim() == id
-                    && id != "*"
-                    && matches!(
-                        self,
-                        Self::ContentManager
-                            | Self::SourceMaintainer
-                            | Self::FeedbackManager
-                            | Self::Auditor
-                    )
+        scope.is_well_formed() && self.scope_kinds().contains(&scope.kind())
+    }
+}
+
+impl Permission {
+    /// Target kinds this action can apply to. No wildcard arm: a new
+    /// permission must decide.
+    pub fn scope_kinds(self) -> &'static [ScopeKind] {
+        use Permission::*;
+        use ScopeKind::*;
+        match self {
+            DocumentsEdit
+            | DocumentsPublish
+            | DocumentsArchive
+            | DocumentsChangeAccessLevel
+            | SourcesRead
+            | SourcesManage
+            | SourcesPromoteRelease
+            | FeedbackRead
+            | FeedbackClaim
+            | FeedbackResolve
+            | FeedbackReopen
+            | AuditRead => &[Global, Source],
+            UsersRead | UsersManageAccess | UsersAssignRoles | AccessLevelsManage
+            | SearchReindex | RagReindex | SchemasReindex | MaintenanceInspect
+            | MaintenancePurge | MaintenancePrune | SettingsAppearance | SettingsNavigation => {
+                &[Global]
             }
         }
     }
@@ -184,6 +236,49 @@ mod tests {
         assert!(!can(DocumentsEdit, &a));
         assert!(!can(DocumentsChangeAccessLevel, &b));
         assert!(!can(FeedbackClaim, &Scope::Source("a/docs".into())));
+    }
+
+    const ROLES: [Role; 6] = [
+        AccessAdministrator,
+        ContentManager,
+        SourceMaintainer,
+        FeedbackManager,
+        PlatformOperator,
+        Auditor,
+    ];
+
+    // Stops compiling when a role is added: add it to ROLES too.
+    fn _every_role_is_in_roles(role: Role) {
+        match role {
+            AccessAdministrator | ContentManager | SourceMaintainer | FeedbackManager
+            | PlatformOperator | Auditor => {}
+        }
+    }
+
+    #[test]
+    fn every_permission_of_a_role_supports_the_scopes_the_role_is_granted_on() {
+        for role in ROLES {
+            for kind in role.scope_kinds() {
+                for permission in role.permissions() {
+                    assert!(
+                        permission.scope_kinds().contains(kind),
+                        "{role:?} can be granted on {kind:?} but {permission:?} cannot apply there"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn source_scope_rejects_malformed_ids_for_every_role() {
+        for role in ROLES {
+            assert!(role.supports(&Scope::Global));
+            for id in ["", " ", " padded", "padded ", "*"] {
+                assert!(!role.supports(&Scope::Source(id.into())), "{role:?} {id:?}");
+            }
+        }
+        assert!(!PlatformOperator.supports(&Scope::Source("a".into())));
+        assert!(FeedbackManager.supports(&Scope::Source("a".into())));
     }
 
     #[test]

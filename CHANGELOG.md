@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Keep the signed-in menu available while delegated navigation permissions load.
+
 - Require an administrator session to save portal CSS through the server function.
 
 ### Added

@@ -10,6 +10,7 @@ use axum::{
 };
 use lekton::app::AppState;
 use lekton::auth::authorization::{Grant, Role, Scope};
+use lekton::server::auth_fns::{GetNavigationHints, NavigationHints};
 use lekton::server::reindex::GetSchemaEndpointReindexStatus;
 use leptos::{prelude::provide_context, server_fn::ServerFn};
 
@@ -34,6 +35,7 @@ async fn role_changes_take_effect_on_both_transports_with_the_same_session() {
                 get(lekton::api::schemas::schema_endpoint_reindex_status_handler),
             )
             .route(GetSchemaEndpointReindexStatus::PATH, post(server_fn))
+            .route(GetNavigationHints::PATH, post(server_fn))
             .with_state(env.app_state.clone()),
     );
     let rest = || server.get(status_path).add_cookie(cookie.clone());
@@ -44,6 +46,18 @@ async fn role_changes_take_effect_on_both_transports_with_the_same_session() {
             .add_cookie(cookie.clone())
     };
 
+    let hints = |id: &str| {
+        server
+            .post(GetNavigationHints::PATH)
+            .form(&GetNavigationHints { user_id: id.into() })
+            .add_cookie(cookie.clone())
+    };
+    assert!(
+        !hints("operator")
+            .await
+            .json::<NavigationHints>()
+            .can_reindex
+    );
     rest().await.assert_status(StatusCode::FORBIDDEN);
     assert!(!web().await.status_code().is_success());
     let grant = Grant {
@@ -59,6 +73,13 @@ async fn role_changes_take_effect_on_both_transports_with_the_same_session() {
         .schema_endpoint_reindex_state
         .outcome
         .record_failure("restricted-schema".to_string());
+    assert!(
+        hints("operator")
+            .await
+            .json::<NavigationHints>()
+            .can_reindex
+    );
+    assert!(!hints("other").await.status_code().is_success());
     let response = rest().await;
     response.assert_status_ok();
     assert!(response.json::<serde_json::Value>()["last_error"].is_null());
@@ -79,6 +100,12 @@ async fn role_changes_take_effect_on_both_transports_with_the_same_session() {
         .await
         .unwrap());
     rest().await.assert_status(StatusCode::FORBIDDEN);
+    assert!(
+        !hints("operator")
+            .await
+            .json::<NavigationHints>()
+            .can_reindex
+    );
     assert!(!web().await.status_code().is_success());
 }
 

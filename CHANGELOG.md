@@ -10,6 +10,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Edit administrative grants, source scopes and UTC expiries in User Management.
+
 - Super Admins can inspect and replace user roles through the REST API. Role changes and denied attempts are recorded in `audit_events`.
 
 - Allow global Platform Operators to run and inspect search, RAG and schema reindex jobs. Revocations take effect on the next request.

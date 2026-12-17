@@ -1,0 +1,264 @@
+use crate::auth::authorization::{Grant, Role, Scope, ScopeKind};
+use crate::db::role_repository::Assignments;
+use chrono::{NaiveDateTime, Utc};
+use leptos::prelude::*;
+
+const ROLES: [(Role, &str); 6] = [
+    (Role::AccessAdministrator, "Access Administrator"),
+    (Role::ContentManager, "Content Manager"),
+    (Role::SourceMaintainer, "Source Maintainer"),
+    (Role::FeedbackManager, "Feedback Manager"),
+    (Role::PlatformOperator, "Platform Operator"),
+    (Role::Auditor, "Auditor"),
+];
+
+pub(super) fn describe(grant: &Grant) -> String {
+    let name = ROLES
+        .iter()
+        .find(|r| r.0 == grant.role)
+        .map_or("Unknown role", |r| r.1);
+    let scope = match &grant.scope {
+        Scope::Global => "Global".to_owned(),
+        Scope::Source(id) => format!("Source {id}"),
+    };
+    let expiry = grant
+        .expires_at
+        .map(|t| format!(" · until {}", t.format("%Y-%m-%d %H:%M:%S UTC")))
+        .unwrap_or_default();
+    format!("{name} · {scope}{expiry}")
+}
+
+fn new_grant(
+    role: Role,
+    scope: Scope,
+    end: &str,
+    existing: &[Grant],
+) -> Result<Grant, &'static str> {
+    if !role.supports(&scope) {
+        return Err("Enter an exact source ID without padding or wildcards.");
+    }
+    if existing.iter().any(|g| g.role == role && g.scope == scope) {
+        return Err("Remove the existing grant before replacing it.");
+    }
+    let expires_at = if end.is_empty() {
+        None
+    } else {
+        let expiry = NaiveDateTime::parse_from_str(end, "%Y-%m-%dT%H:%M")
+            .map_err(|_| "Enter a date and time in UTC.")?
+            .and_utc();
+        if expiry <= Utc::now() {
+            return Err("Choose a future expiry.");
+        }
+        Some(expiry)
+    };
+    Ok(Grant {
+        role,
+        scope,
+        expires_at,
+    })
+}
+
+#[derive(Clone)]
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))] // Constructed only by the browser.
+enum Reply {
+    Loaded(Assignments),
+    Saved(Assignments),
+    Conflict,
+    Failed(&'static str),
+}
+
+// Use the same versioned, audited REST endpoint as external administrators.
+#[cfg(feature = "hydrate")]
+async fn request(id: &str, next: Option<&Assignments>) -> Result<Reply, ServerFnError> {
+    use gloo_net::http::Request;
+    if matches!(id, "" | "." | "..") {
+        return Ok(Reply::Failed("Invalid user ID."));
+    }
+    let id = String::from(js_sys::encode_uri_component(id));
+    let url = format!("/api/v1/admin/users/{id}/roles");
+    let err = |e: gloo_net::Error| -> ServerFnError { ServerFnError::Request(e.to_string()) };
+    let req = match next {
+        None => Request::get(&url).build(),
+        Some(data) => Request::put(&url).json(data),
+    }
+    .map_err(err)?;
+    let response = req.send().await.map_err(err)?;
+    Ok(match (response.status(), next) {
+        (200, None) => Reply::Loaded(response.json().await.map_err(err)?),
+        (204, Some(data)) => Reply::Saved(Assignments {
+            revision: data.revision + 1,
+            grants: data.grants.clone(),
+        }),
+        (401, _) => {
+            return Err(ServerFnError::ServerError(
+                crate::auth::models::UNAUTHORIZED_SENTINEL.into(),
+            ))
+        }
+        (403, _) => Reply::Failed("You cannot manage roles for this account."),
+        (409, _) => Reply::Conflict,
+        (400, _) => Reply::Failed("Check scopes and remove duplicate or expired grants."),
+        _ => Reply::Failed("Could not confirm roles. Reload before trying again."),
+    })
+}
+
+#[component]
+pub fn RoleEditor(user_id: String) -> impl IntoView {
+    let saved = RwSignal::new(None::<Assignments>);
+    let draft = RwSignal::new(Vec::<Grant>::new());
+    let error = RwSignal::new(None::<&'static str>);
+    let conflict = RwSignal::new(false);
+    let success = RwSignal::new(false);
+    let action = crate::components::browser_action(move |next: &Option<Assignments>| {
+        let (id, next) = (user_id.clone(), next.clone());
+        async move {
+            #[cfg(feature = "hydrate")]
+            return crate::auth::refresh_client::with_auth_retry(|| request(&id, next.as_ref()))
+                .await
+                .unwrap_or(Reply::Failed(
+                    "Could not confirm roles. Reload before trying again.",
+                ));
+            #[cfg(not(feature = "hydrate"))]
+            {
+                let _ = (id, next);
+                std::future::pending::<Reply>().await
+            }
+        }
+    });
+    Effect::new(move |_| {
+        action.dispatch(None);
+    });
+    Effect::new(move |_| {
+        let Some(reply) = action.value().get() else {
+            return;
+        };
+        success.set(matches!(reply, Reply::Saved(_)));
+        match reply {
+            Reply::Saved(data) | Reply::Loaded(data) => {
+                error.set(None);
+                conflict.set(false);
+                draft.set(data.grants.clone());
+                saved.set(Some(data));
+            }
+            Reply::Conflict => conflict.set(true),
+            Reply::Failed(message) => error.set(Some(message)),
+        }
+    });
+
+    let role = RwSignal::new(None::<Role>);
+    let scoped = RwSignal::new(false);
+    let source = RwSignal::new(String::new());
+    let expiry = RwSignal::new(String::new());
+    let add = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let Some(role) = role.get() else { return };
+        let scope = if scoped.get() {
+            Scope::Source(source.get())
+        } else {
+            Scope::Global
+        };
+        success.set(false);
+        match draft.with(|current| new_grant(role, scope, &expiry.get(), current)) {
+            Ok(grant) => {
+                draft.update(|v| v.push(grant));
+                error.set(None);
+                source.set(String::new());
+                expiry.set(String::new());
+            }
+            Err(msg) => error.set(Some(msg)),
+        }
+    };
+    let pending = action.pending();
+    let unchanged =
+        move || saved.with(|s| s.as_ref().is_none_or(|a| draft.with(|g| g == &a.grants)));
+    view! {
+        <section class="border-t border-base-200 p-4 space-y-3 text-sm" aria-label="Administrative roles">
+            <h4 class="font-medium">"Administrative roles"</h4>
+            <p class="text-xs text-base-content/75">"Roles do not change document visibility. Permissions take effect as features adopt them."</p>
+            <Show when=move || saved.with(Option::is_some)>
+                <fieldset disabled=move || pending.get() || conflict.get() class="space-y-3 min-w-0">
+                    <ul class="divide-y divide-base-200">
+                        {move || draft.get().into_iter().enumerate().map(|(i,g)| view! {
+                            <li class="flex items-center justify-between gap-2 py-2">
+                                <span class="break-all">{describe(&g)}
+                                    {g.expires_at.is_some_and(|end| end <= Utc::now()).then_some(" (expired, remove before saving)")}
+                                </span>
+                                <button class="btn btn-ghost btn-xs" on:click=move |_| {
+                                    draft.update(|v| { v.remove(i); });
+                                    success.set(false);
+                                    error.set(None);
+                                }>"Remove"</button>
+                            </li>
+                        }).collect_view()}
+                    </ul>
+                    {move || draft.with(Vec::is_empty).then_some("No roles assigned.")}
+                    <form class="flex flex-wrap gap-2 items-end" on:submit=add>
+                        <label class="grid gap-1 text-xs min-w-0">"Role"
+                            <select class="select select-sm" required on:change=move |ev| {
+                                let index = event_target_value(&ev).parse::<usize>().ok();
+                                role.set(index.and_then(|i| ROLES.get(i)).map(|r| r.0));
+                                scoped.set(false);
+                            }>
+                                <option value="">"Choose role"</option>
+                                {ROLES.into_iter().enumerate().map(|(i,(_,name))| view! {
+                                    <option value=i.to_string()>{name}</option>
+                                }).collect_view()}
+                            </select>
+                        </label>
+                        <label class="grid gap-1 text-xs">"Scope"
+                            <select class="select select-sm w-auto"
+                                disabled=move || !role.get().is_some_and(|r| r.scope_kinds().contains(&ScopeKind::Source))
+                                prop:value=move || if scoped.get() { "source" } else { "global" }
+                                on:change=move |ev| scoped.set(event_target_value(&ev) == "source")>
+                                <option value="global">"Global"</option>
+                                <option value="source">"Source"</option>
+                            </select>
+                        </label>
+                        <Show when=move || scoped.get()>
+                            <label class="grid gap-1 text-xs min-w-0">"Source ID"
+                                <input class="input input-sm" required bind:value=source />
+                            </label>
+                        </Show>
+                        <label class="grid gap-1 text-xs min-w-0">"Expires (UTC, optional)"
+                            <input class="input input-sm" type="datetime-local" bind:value=expiry />
+                        </label>
+                        <button class="btn btn-sm" type="submit">"Add role"</button>
+                    </form>
+                    <button class="btn btn-primary btn-sm" disabled=unchanged on:click=move |_| {
+                        if let Some(mut data) = saved.get() {
+                            data.grants = draft.get();
+                            action.dispatch(Some(data));
+                        }
+                    }>"Save roles"</button>
+                </fieldset>
+            </Show>
+            <div role="status">
+                {move || if pending.get() { "Updating roles…" } else if success.get() { "Roles saved." } else { "" }}
+            </div>
+            {move || error.get().map(|msg| view! { <p role="alert">{msg}</p> })}
+            <Show when=move || conflict.get()>
+                <p role="alert">"Roles changed elsewhere. Reload to discard this draft and review the current roles."</p>
+            </Show>
+            <Show when=move || conflict.get() || error.with(Option::is_some)>
+                <button class="btn btn-sm" disabled=pending on:click=move |_| { action.dispatch(None); }>"Reload roles"</button>
+            </Show>
+        </section>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn editor_preserves_exact_scopes_and_checks_expiry() {
+        let source = Scope::Source("alpha".into());
+        let grant = new_grant(Role::Auditor, source.clone(), "2099-12-01T22:30", &[]).unwrap();
+        assert_eq!(
+            grant.expires_at.unwrap().to_rfc3339(),
+            "2099-12-01T22:30:00+00:00"
+        );
+        assert!(new_grant(Role::Auditor, source.clone(), "", &[grant]).is_err());
+        assert!(new_grant(Role::PlatformOperator, source, "", &[]).is_err());
+        assert!(new_grant(Role::Auditor, Scope::Source("".into()), "", &[]).is_err());
+        assert!(new_grant(Role::Auditor, Scope::Global, "2000-01-01T00:00", &[]).is_err());
+    }
+}

@@ -533,7 +533,13 @@ Most write endpoints are driven by the [`lekton-sync`](cli/README.md) CLI in CI/
 
 #### Assigning roles
 
-A Super Admin can read `GET /api/v1/admin/users/{id}/roles` and send the
+In **User Management**, open **Roles** for another account. Choose a role
+and its scope. For a single source, enter the exact source ID. Optionally
+set an expiry in UTC. **Add role** and **Remove** edit a local draft.
+**Save roles** applies the whole draft. Remove expired entries before saving.
+If another administrator saved first, reload and reconcile the changes.
+
+A Super Admin can also read `GET /api/v1/admin/users/{id}/roles` and send the
 current revision with the full desired grant list using `PUT` on the same URL.
 This example delegates reindex operations to a user with no prior assignments.
 

@@ -130,6 +130,76 @@ mod inner {
                 "ghilardi.davide@gmail.com",
                 add_revision_retention_indexes,
             )
+            .register(
+                "025_migrate_feedback_claims_to_deliveries",
+                "ghilardi.davide@gmail.com",
+                migrate_feedback_claims_to_deliveries,
+            )
+    }
+
+    /// ADR-0001: each in-progress claim becomes one pending delivery with the
+    /// same source and reference. Old claims recorded no claimant, so only an
+    /// administrator can cancel those deliveries, or stale handling reopens
+    /// the item. Every item gets the `deliveries` array (array updates need
+    /// it) and a `revision` for guarded writes.
+    async fn migrate_feedback_claims_to_deliveries(
+        db: Database,
+    ) -> Result<(), mongodb::error::Error> {
+        use crate::db::documentation_feedback_models::{DeliveryStatus, FeedbackDelivery};
+
+        let col = db.collection::<bson::Document>("documentation_feedback");
+        let mut claims = col
+            .find(bson::doc! {
+                "status": "in_progress",
+                "delivery_source_id": { "$type": "string" },
+                "deliveries": { "$exists": false },
+            })
+            .await?;
+        while let Some(item) = claims.try_next().await? {
+            let delivery = FeedbackDelivery {
+                id: format!("lkd_{}", uuid::Uuid::new_v4().simple()),
+                source_id: item
+                    .get_str("delivery_source_id")
+                    .unwrap_or_default()
+                    .into(),
+                status: DeliveryStatus::Pending,
+                pull_request_url: item.get_str("delivery_ref").ok().map(str::to_string),
+                created_by: "migration".into(),
+                created_at: item
+                    .get_datetime("claimed_at")
+                    .map(|d| d.to_chrono())
+                    .unwrap_or_else(|_| chrono::Utc::now()),
+            };
+            let delivery = bson::serialize_to_bson(&delivery)
+                .map_err(|e| mongodb::error::Error::custom(e.to_string()))?;
+            col.update_one(
+                bson::doc! { "_id": item.get("_id") },
+                bson::doc! { "$set": { "deliveries": [delivery] } },
+            )
+            .await?;
+        }
+        col.update_many(
+            bson::doc! { "deliveries": { "$exists": false } },
+            bson::doc! { "$set": { "deliveries": [] } },
+        )
+        .await?;
+        col.update_many(
+            bson::doc! { "revision": { "$exists": false } },
+            bson::doc! { "$set": { "revision": 0_i64 } },
+        )
+        .await?;
+        col.update_many(
+            bson::doc! {},
+            bson::doc! { "$unset": { "delivery_source_id": "", "delivery_ref": "", "claim_nonce": "" } },
+        )
+        .await?;
+        col.create_index(
+            mongodb::IndexModel::builder()
+                .keys(bson::doc! { "deliveries.id": 1 })
+                .build(),
+        )
+        .await?;
+        Ok(())
     }
 
     /// Retention deletes by logical ID and checks surviving owners by S3 key.

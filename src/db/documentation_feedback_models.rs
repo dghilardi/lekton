@@ -1,6 +1,11 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::error::AppError;
+
+/// Commit trailer key that carries a delivery id (ADR-0001).
+pub const DELIVERY_TRAILER: &str = "Lekton-Delivery";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DocumentationFeedbackKind {
@@ -35,10 +40,11 @@ impl std::str::FromStr for DocumentationFeedbackKind {
 #[serde(rename_all = "snake_case")]
 pub enum DocumentationFeedbackStatus {
     Open,
-    /// Taken in charge (typically by the documentation agent): a fix is being
-    /// delivered via the recorded `delivery_ref`. Excluded from the open queue
-    /// so it is not re-worked.
+    /// Taken in charge by `claimed_by`, who plans its deliveries. Excluded from
+    /// the open queue so it is not re-worked.
     InProgress,
+    /// Every delivery is planned; resolved once all of them are completed.
+    InReview,
     Resolved,
 }
 
@@ -47,6 +53,7 @@ impl DocumentationFeedbackStatus {
         match self {
             Self::Open => "open",
             Self::InProgress => "in_progress",
+            Self::InReview => "in_review",
             Self::Resolved => "resolved",
         }
     }
@@ -59,12 +66,46 @@ impl std::str::FromStr for DocumentationFeedbackStatus {
         match value.trim() {
             "open" => Ok(Self::Open),
             "in_progress" => Ok(Self::InProgress),
+            "in_review" => Ok(Self::InReview),
             "resolved" => Ok(Self::Resolved),
             other => Err(format!(
-                "Unsupported feedback status '{other}'. Expected 'open', 'in_progress', or 'resolved'"
+                "Unsupported feedback status '{other}'. Expected 'open', 'in_progress', 'in_review', or 'resolved'"
             )),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryStatus {
+    Pending,
+    Completed,
+    Cancelled,
+}
+
+impl DeliveryStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// One planned change in one repository, normally one pull request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeedbackDelivery {
+    /// `lkd_` + 32 hex characters, carried by the [`DELIVERY_TRAILER`] commit trailer.
+    pub id: String,
+    /// Source the change lands in. Recorded, not enforced at completion.
+    pub source_id: String,
+    pub status: DeliveryStatus,
+    #[serde(default)]
+    pub pull_request_url: Option<String>,
+    pub created_by: String,
+    #[serde(with = "crate::db::bson_datetime")]
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,18 +146,14 @@ pub struct DocumentationFeedback {
     pub supporting_resources: Vec<String>,
     #[serde(default)]
     pub expected_benefit: Option<String>,
-    // ── Claim / delivery metadata (set when status is `in_progress`) ──────────
-    /// The `source_id` where the fix is being delivered (may differ from where
-    /// the feedback was originally filed). Used to authorize resolution.
+    /// Bumped on every change; delivery workflow writes only apply to the
+    /// revision they read.
     #[serde(default)]
-    pub delivery_source_id: Option<String>,
-    /// Human/audit reference to the delivery (e.g. the pull request URL).
+    pub revision: i64,
+    // ── Claim / deliveries (ADR-0001) ─────────────────────────────────────────
+    /// User id of the claimant, set while `in_progress` or `in_review`.
     #[serde(default)]
-    pub delivery_ref: Option<String>,
-    /// Per-claim nonce echoed in the resolving commit trailer, so a stale
-    /// marker from a previous claim cycle cannot auto-resolve a re-opened item.
-    #[serde(default)]
-    pub claim_nonce: Option<String>,
+    pub claimed_by: Option<String>,
     /// When the item was taken in charge.
     #[serde(
         default,
@@ -124,6 +161,153 @@ pub struct DocumentationFeedback {
         with = "crate::db::auth_models::option_bson_datetime"
     )]
     pub claimed_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub deliveries: Vec<FeedbackDelivery>,
+}
+
+impl DocumentationFeedback {
+    /// Take an open item in charge. Claiming again as the same claimant is a
+    /// no-op, so an agent can retry.
+    pub fn claim(&mut self, user_id: &str, now: DateTime<Utc>) -> Result<(), AppError> {
+        match self.status {
+            DocumentationFeedbackStatus::Open => {
+                self.status = DocumentationFeedbackStatus::InProgress;
+                self.claimed_by = Some(user_id.to_string());
+                self.claimed_at = Some(now);
+                Ok(())
+            }
+            DocumentationFeedbackStatus::InProgress
+                if self.claimed_by.as_deref() == Some(user_id) =>
+            {
+                Ok(())
+            }
+            status => Err(AppError::BadRequest(format!(
+                "Documentation feedback '{}' is {} and cannot be claimed",
+                self.id,
+                status.as_str()
+            ))),
+        }
+    }
+
+    pub fn add_delivery(
+        &mut self,
+        user_id: &str,
+        delivery: FeedbackDelivery,
+    ) -> Result<(), AppError> {
+        self.require_claimant(user_id)?;
+        self.deliveries.push(delivery);
+        Ok(())
+    }
+
+    pub fn attach_pull_request(
+        &mut self,
+        user_id: &str,
+        delivery_id: &str,
+        url: &str,
+    ) -> Result<(), AppError> {
+        self.require_claimant(user_id)?;
+        self.pending_delivery(delivery_id)?.pull_request_url = Some(url.to_string());
+        Ok(())
+    }
+
+    /// Cancel a pending delivery, e.g. a declined pull request. The claimant
+    /// or an administrator may cancel.
+    pub fn cancel_delivery(
+        &mut self,
+        user_id: &str,
+        is_admin: bool,
+        delivery_id: &str,
+    ) -> Result<(), AppError> {
+        if is_admin {
+            self.require_active()?;
+        } else {
+            self.require_claimant(user_id)?;
+        }
+        self.pending_delivery(delivery_id)?.status = DeliveryStatus::Cancelled;
+        self.settle();
+        Ok(())
+    }
+
+    /// Declare every delivery planned. Needs at least one that is not cancelled.
+    pub fn submit_for_review(&mut self, user_id: &str) -> Result<(), AppError> {
+        self.require_claimant(user_id)?;
+        if self.status != DocumentationFeedbackStatus::InProgress {
+            return Err(AppError::BadRequest(format!(
+                "Documentation feedback '{}' is already in review",
+                self.id
+            )));
+        }
+        if self
+            .deliveries
+            .iter()
+            .all(|d| d.status == DeliveryStatus::Cancelled)
+        {
+            return Err(AppError::BadRequest(
+                "Create a delivery before submitting for review".into(),
+            ));
+        }
+        self.status = DocumentationFeedbackStatus::InReview;
+        self.settle();
+        Ok(())
+    }
+
+    /// An item in review is resolved when every remaining delivery is
+    /// completed, and goes back to `in_progress` when none remains.
+    fn settle(&mut self) {
+        if self.status != DocumentationFeedbackStatus::InReview {
+            return;
+        }
+        let mut active = self
+            .deliveries
+            .iter()
+            .filter(|d| d.status != DeliveryStatus::Cancelled)
+            .peekable();
+        if active.peek().is_none() {
+            self.status = DocumentationFeedbackStatus::InProgress;
+        } else if active.all(|d| d.status == DeliveryStatus::Completed) {
+            self.status = DocumentationFeedbackStatus::Resolved;
+        }
+    }
+
+    fn require_active(&self) -> Result<(), AppError> {
+        match self.status {
+            DocumentationFeedbackStatus::InProgress | DocumentationFeedbackStatus::InReview => {
+                Ok(())
+            }
+            status => Err(AppError::BadRequest(format!(
+                "Documentation feedback '{}' is {}",
+                self.id,
+                status.as_str()
+            ))),
+        }
+    }
+
+    fn require_claimant(&self, user_id: &str) -> Result<(), AppError> {
+        self.require_active()?;
+        if self.claimed_by.as_deref() == Some(user_id) {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden(format!(
+                "Documentation feedback '{}' is claimed by someone else",
+                self.id
+            )))
+        }
+    }
+
+    fn pending_delivery(&mut self, delivery_id: &str) -> Result<&mut FeedbackDelivery, AppError> {
+        let delivery = self
+            .deliveries
+            .iter_mut()
+            .find(|d| d.id == delivery_id)
+            .ok_or_else(|| AppError::NotFound(format!("Delivery '{delivery_id}' not found")))?;
+        if delivery.status != DeliveryStatus::Pending {
+            return Err(AppError::BadRequest(format!(
+                "Delivery '{delivery_id}' is {}",
+                delivery.status.as_str()
+            )));
+        }
+        Ok(delivery)
+    }
 }
 
 #[cfg(test)]
@@ -162,5 +346,138 @@ mod tests {
             DocumentationFeedbackStatus::InProgress.as_str(),
             "in_progress"
         );
+        assert_eq!(
+            "in_review".parse::<DocumentationFeedbackStatus>().unwrap(),
+            DocumentationFeedbackStatus::InReview
+        );
+    }
+
+    fn item() -> DocumentationFeedback {
+        DocumentationFeedback {
+            id: "df_1".into(),
+            kind: DocumentationFeedbackKind::MissingInfo,
+            status: DocumentationFeedbackStatus::Open,
+            title: "t".into(),
+            summary: "s".into(),
+            related_resources: vec![],
+            search_queries: vec![],
+            created_by: "reporter".into(),
+            created_at: Utc::now(),
+            duplicate_of: None,
+            resolution_note: None,
+            related_feedback_ids: vec![],
+            user_goal: None,
+            missing_information: None,
+            impact: None,
+            suggested_target_resource: None,
+            target_resource_uri: None,
+            problem_summary: None,
+            proposal: None,
+            supporting_resources: vec![],
+            expected_benefit: None,
+            revision: 0,
+            claimed_by: None,
+            claimed_at: None,
+            deliveries: vec![],
+        }
+    }
+
+    fn delivery(id: &str) -> FeedbackDelivery {
+        FeedbackDelivery {
+            id: id.into(),
+            source_id: "docs".into(),
+            status: DeliveryStatus::Pending,
+            pull_request_url: None,
+            created_by: "agent".into(),
+            created_at: Utc::now(),
+        }
+    }
+
+    fn claimed() -> DocumentationFeedback {
+        let mut item = item();
+        item.claim("agent", Utc::now()).unwrap();
+        item
+    }
+
+    #[test]
+    fn claim_is_exclusive_and_idempotent_for_the_claimant() {
+        let mut item = claimed();
+        assert_eq!(item.status, DocumentationFeedbackStatus::InProgress);
+        item.claim("agent", Utc::now()).unwrap();
+        assert!(item.claim("other", Utc::now()).is_err());
+        item.add_delivery("agent", delivery("lkd_a")).unwrap();
+        item.submit_for_review("agent").unwrap();
+        assert!(item.claim("agent", Utc::now()).is_err());
+    }
+
+    #[test]
+    fn only_the_claimant_changes_deliveries() {
+        let mut item = claimed();
+        assert!(item.add_delivery("other", delivery("lkd_a")).is_err());
+        assert!(item.add_delivery("agent", delivery("lkd_a")).is_ok());
+        assert!(item
+            .attach_pull_request("other", "lkd_a", "https://x/pr/1")
+            .is_err());
+        assert!(item.cancel_delivery("other", false, "lkd_a").is_err());
+        assert!(item.submit_for_review("other").is_err());
+        item.attach_pull_request("agent", "lkd_a", "https://x/pr/1")
+            .unwrap();
+        assert_eq!(
+            item.deliveries[0].pull_request_url.as_deref(),
+            Some("https://x/pr/1")
+        );
+    }
+
+    #[test]
+    fn an_open_item_has_no_claimant_to_act() {
+        let mut item = item();
+        assert!(item.add_delivery("agent", delivery("lkd_a")).is_err());
+        assert!(item.cancel_delivery("admin", true, "lkd_a").is_err());
+    }
+
+    #[test]
+    fn submit_needs_a_delivery_that_is_not_cancelled() {
+        let mut item = claimed();
+        assert!(item.submit_for_review("agent").is_err());
+        item.add_delivery("agent", delivery("lkd_a")).unwrap();
+        item.cancel_delivery("agent", false, "lkd_a").unwrap();
+        assert!(item.submit_for_review("agent").is_err());
+        item.add_delivery("agent", delivery("lkd_b")).unwrap();
+        item.submit_for_review("agent").unwrap();
+        assert_eq!(item.status, DocumentationFeedbackStatus::InReview);
+        assert!(item.submit_for_review("agent").is_err());
+    }
+
+    #[test]
+    fn submitting_with_every_delivery_completed_resolves() {
+        let mut item = claimed();
+        let mut done = delivery("lkd_a");
+        done.status = DeliveryStatus::Completed;
+        item.add_delivery("agent", done).unwrap();
+        item.add_delivery("agent", delivery("lkd_b")).unwrap();
+        item.cancel_delivery("agent", false, "lkd_b").unwrap();
+        item.submit_for_review("agent").unwrap();
+        assert_eq!(item.status, DocumentationFeedbackStatus::Resolved);
+    }
+
+    #[test]
+    fn cancelling_settles_an_item_in_review() {
+        let mut item = claimed();
+        let mut done = delivery("lkd_a");
+        done.status = DeliveryStatus::Completed;
+        item.add_delivery("agent", done).unwrap();
+        item.add_delivery("agent", delivery("lkd_b")).unwrap();
+        item.submit_for_review("agent").unwrap();
+        assert_eq!(item.status, DocumentationFeedbackStatus::InReview);
+        assert!(item.cancel_delivery("agent", false, "lkd_a").is_err());
+        item.cancel_delivery("admin", true, "lkd_b").unwrap();
+        assert_eq!(item.status, DocumentationFeedbackStatus::Resolved);
+
+        let mut item = claimed();
+        item.add_delivery("agent", delivery("lkd_c")).unwrap();
+        item.submit_for_review("agent").unwrap();
+        item.cancel_delivery("agent", false, "lkd_c").unwrap();
+        assert_eq!(item.status, DocumentationFeedbackStatus::InProgress);
+        assert_eq!(item.claimed_by.as_deref(), Some("agent"));
     }
 }

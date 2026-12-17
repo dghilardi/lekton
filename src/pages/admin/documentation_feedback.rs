@@ -108,6 +108,7 @@ pub fn DocumentationFeedbackAdminPanel() -> impl IntoView {
                             >
                                 <option value="open">"Open"</option>
                                 <option value="in_progress">"In progress"</option>
+                                <option value="in_review">"In review"</option>
                                 <option value="resolved">"Resolved"</option>
                                 <option value="">"All statuses"</option>
                             </select>
@@ -160,9 +161,16 @@ pub fn feedback_status_label(status: &str) -> String {
     match status {
         "open" => "Open".to_string(),
         "in_progress" => "In progress".to_string(),
+        "in_review" => "In review".to_string(),
         "resolved" => "Resolved".to_string(),
         other => other.replace('_', " "),
     }
+}
+
+/// Pull request URLs are stored as given; migrated claims may hold any text,
+/// so only web URLs become links.
+pub fn web_link(url: &str) -> Option<&str> {
+    (url.starts_with("https://") || url.starts_with("http://")).then_some(url)
 }
 
 /// In-app link for a `lekton://docs/<slug>` resource URI, if it is one.
@@ -265,7 +273,7 @@ fn DocumentationFeedbackRow(
     });
     let status_badge_class = match item.status.as_str() {
         "open" => "badge badge-sm badge-outline badge-primary",
-        "in_progress" => "badge badge-sm badge-outline badge-info",
+        "in_progress" | "in_review" => "badge badge-sm badge-outline badge-info",
         _ => "badge badge-sm badge-outline badge-ghost",
     };
     let kind_badge_class = if item.kind == "missing_info" {
@@ -325,28 +333,36 @@ fn DocumentationFeedbackDetail(
 ) -> impl IntoView {
     // Both open and in-progress items can be resolved/duplicated by an admin.
     let status_is_actionable = item.status != "resolved";
-    // Delivery box shown when the item has been claimed (agent took it in charge).
-    let delivery_box = item.delivery_source_id.clone().map(|source_id| {
+    // Delivery box shown once the item has a claimant or deliveries.
+    let delivery_box = (item.claimed_by.is_some() || !item.deliveries.is_empty()).then(|| {
+        let claimed_by = item.claimed_by.clone();
         let claimed_at = item.claimed_at.clone();
-        let delivery_ref = item.delivery_ref.clone();
+        let deliveries = item.deliveries.clone();
         view! {
             <div class="rounded-xl border border-info/30 bg-info/10 px-4 py-3 text-sm">
                 <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-base-content/70">
-                    <span class="inline-flex items-center gap-1.5">
-                        <span class="font-semibold text-base-content/80">"Delivering to"</span>
-                        <span class="font-mono">{source_id}</span>
-                    </span>
-                    {delivery_ref.map(|r| {
-                        let href = r.clone();
-                        view! {
-                            <a class="link link-primary inline-flex items-center gap-1" href=href target="_blank" rel="noopener">
-                                <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
-                                "delivery"
-                            </a>
-                        }
+                    {claimed_by.map(|c| view! {
+                        <span><span class="font-semibold text-base-content/80">"Claimed by "</span>{c}</span>
                     })}
-                    {claimed_at.map(|c| view! { <span>"claimed "{c}</span> })}
+                    {claimed_at.map(|c| view! { <span>{c}</span> })}
                 </div>
+                <ul class="mt-2 space-y-1 text-xs">
+                    {deliveries.into_iter().map(|d| {
+                        let link = d.pull_request_url.as_deref().and_then(web_link).map(str::to_string);
+                        let text = d.pull_request_url.clone().filter(|_| link.is_none());
+                        view! {
+                            <li class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                <span class="badge badge-xs badge-outline">{d.status}</span>
+                                <span class="font-mono">{d.source_id}</span>
+                                <span class="font-mono text-base-content/60">{d.id}</span>
+                                {link.map(|href| view! {
+                                    <a class="link link-primary" href=href target="_blank" rel="noopener">"pull request"</a>
+                                })}
+                                {text.map(|t| view! { <span class="break-all">{t}</span> })}
+                            </li>
+                        }
+                    }).collect_view()}
+                </ul>
             </div>
         }
     });
@@ -642,6 +658,9 @@ mod tests {
         assert_eq!(feedback_kind_label("missing_info"), "Missing information");
         assert_eq!(feedback_kind_label("improvement"), "Improvement");
         assert_eq!(feedback_status_label("in_progress"), "In progress");
+        assert_eq!(feedback_status_label("in_review"), "In review");
+        assert_eq!(web_link("https://x/pr/1"), Some("https://x/pr/1"));
+        assert_eq!(web_link("javascript:alert(1)"), None);
         assert_eq!(feedback_kind_label("new_kind"), "new kind");
     }
 }

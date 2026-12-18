@@ -136,6 +136,10 @@ async fn role_writes_fail_closed_if_the_audit_request_cannot_be_recorded() {
                 "/levels",
                 axum::routing::post(lekton::api::admin::create_access_level_handler),
             )
+            .route(
+                "/access/{id}",
+                axum::routing::put(lekton::api::admin::set_user_access_levels_handler),
+            )
             .with_state(state),
     );
     server
@@ -145,6 +149,21 @@ async fn role_writes_fail_closed_if_the_audit_request_cannot_be_recorded() {
         .await
         .assert_status(StatusCode::INTERNAL_SERVER_ERROR);
     assert!(!env.access_level_repo.exists("blocked").await.unwrap());
+    server
+        .put("/access/staff")
+        .add_cookie(env.auth_cookie(&admin))
+        .json(&json!({"assigned_access_levels":[], "can_write":true}))
+        .await
+        .assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        !env.app_state
+            .user_repo
+            .find_user_by_id("staff")
+            .await
+            .unwrap()
+            .unwrap()
+            .can_write
+    );
     server
         .put("/roles/staff")
         .add_cookie(env.auth_cookie(&admin))

@@ -4,7 +4,7 @@ use async_trait::async_trait;
 #[cfg(feature = "ssr")]
 use chrono::Utc;
 
-use crate::db::auth_models::{RefreshToken, User};
+use crate::db::auth_models::{RefreshToken, User, UserAccess};
 use crate::error::AppError;
 
 /// Operations for users and refresh tokens.
@@ -34,20 +34,14 @@ pub trait UserRepository: Send + Sync {
     /// List all users (admin endpoint).
     async fn list_users(&self) -> Result<Vec<User>, AppError>;
 
-    /// Set the access levels for a user and update the pre-computed effective set.
-    ///
-    /// `assigned` is the set of levels explicitly assigned by an admin.
-    /// `effective` is the transitive closure through the inheritance DAG,
-    /// computed by [`AccessLevelRepository::compute_effective_levels`].
+    /// Atomically replace access only if the flags, administrator status and
+    /// assignments still match the account on which authorization was based.
     async fn set_user_access_levels(
         &self,
-        user_id: &str,
-        assigned: Vec<String>,
+        expected: &User,
+        next: &UserAccess,
         effective: Vec<String>,
-        can_write: bool,
-        can_read_draft: bool,
-        can_write_draft: bool,
-    ) -> Result<(), AppError>;
+    ) -> Result<User, AppError>;
 
     /// Assign (or clear, with `None`) a user's AI spending plan.
     ///
@@ -172,37 +166,40 @@ impl UserRepository for MongoUserRepository {
 
     async fn set_user_access_levels(
         &self,
-        user_id: &str,
-        assigned: Vec<String>,
+        expected: &User,
+        next: &UserAccess,
         effective: Vec<String>,
-        can_write: bool,
-        can_read_draft: bool,
-        can_write_draft: bool,
-    ) -> Result<(), AppError> {
-        use mongodb::bson::doc;
-
-        let assigned_bson: Vec<bson::Bson> = assigned.into_iter().map(bson::Bson::String).collect();
-        let effective_bson: Vec<bson::Bson> =
-            effective.into_iter().map(bson::Bson::String).collect();
-
-        let result = self
-            .users
-            .update_one(
-                doc! { "id": user_id },
-                doc! { "$set": {
-                    "assigned_access_levels": assigned_bson,
-                    "effective_access_levels": effective_bson,
-                    "can_write": can_write,
-                    "can_read_draft": can_read_draft,
-                    "can_write_draft": can_write_draft,
-                }},
-            )
-            .await?;
-
-        if result.matched_count == 0 {
-            return Err(AppError::NotFound(format!("User '{user_id}' not found")));
+    ) -> Result<User, AppError> {
+        use mongodb::{bson::doc, options::ReturnDocument};
+        // Legacy records may omit fields that deserialize to false or [].
+        let mut filter = doc! { "id": &expected.id, "is_admin": expected.is_admin };
+        for (key, value) in [
+            ("can_write", expected.can_write),
+            ("can_read_draft", expected.can_read_draft),
+            ("can_write_draft", expected.can_write_draft),
+        ] {
+            if value {
+                filter.insert(key, true);
+            } else {
+                filter.insert(key, doc! {"$in":[false,null]});
+            }
         }
-        Ok(())
+        if expected.assigned_access_levels.is_empty() {
+            filter.insert("assigned_access_levels", doc! {"$in":[[],null]});
+        } else {
+            filter.insert(
+                "assigned_access_levels",
+                expected.assigned_access_levels.clone(),
+            );
+        }
+        let mut fields =
+            bson::serialize_to_document(next).map_err(|e| AppError::Database(e.to_string()))?;
+        fields.insert("effective_access_levels", effective);
+        self.users
+            .find_one_and_update(filter, doc! {"$set":fields})
+            .return_document(ReturnDocument::After)
+            .await?
+            .ok_or_else(|| AppError::Conflict("Account changed. Reload before saving.".into()))
     }
 
     async fn set_user_budget_plan(
@@ -443,16 +440,16 @@ mod tests {
             .await
             .unwrap();
 
-        repo.set_user_access_levels(
-            "u1",
-            vec!["developer".to_string()],
-            vec!["developer".to_string(), "internal".to_string()],
-            false,
-            false,
-            false,
-        )
-        .await
-        .unwrap();
+        let current = repo.find_user_by_id("u1").await.unwrap().unwrap();
+        let mut next = UserAccess::from(&current);
+        next.assigned_access_levels = vec!["developer".into()];
+        repo.set_user_access_levels(&current, &next, vec!["developer".into(), "internal".into()])
+            .await
+            .unwrap();
+        assert!(matches!(
+            repo.set_user_access_levels(&current, &next, vec![]).await,
+            Err(AppError::Conflict(_))
+        ));
 
         let user = repo.find_user_by_id("u1").await.unwrap().unwrap();
         assert_eq!(user.assigned_access_levels, vec!["developer"]);

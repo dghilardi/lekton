@@ -104,6 +104,18 @@ independently of access levels. Save the whole set through the audited REST
 API. On revision conflict, keep the draft visible until explicit reload and
 never retry it against a newer revision.
 
+#### Delegated user access
+
+Reload the current account and active grants on each REST or Leptos request.
+An Access Administrator may list non-admin users and the level catalog.
+Exclude provider identifiers, spending plans and login times. Forbid changes
+to self, Super Admins, writing and draft privileges. Require explicit grants
+for each added or removed direct level and all of its transitive parents.
+Preserve unrelated assignments. Compare the observed account state at write
+time and report concurrent edits as conflicts. Audit `users.manage_access`
+with assigned levels and flags before and after each requested change.
+Refusals omit the submitted changes.
+
 #### Audit of administrative role changes
 
 Super Admins and global Auditors may read role events. A source grant cannot

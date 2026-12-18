@@ -1,10 +1,11 @@
 //! Shared policy and audit boundary for REST and Leptos access changes.
 use super::admin::UpdateAccessLevelRequest;
 use crate::app::AppState;
-use crate::auth::authorization::{Permission, Scope};
+use crate::auth::authorization::{Grant, Permission, Role, Scope};
 use crate::auth::models::AuthenticatedUser;
 use crate::db::audit_repository::{
-    AccessChange, AccessEvent, AccessTarget, CatalogChange, CatalogOperation, Channel, Outcome,
+    AccessChange, AccessEvent, AccessTarget, AuditEvent, CatalogChange, CatalogOperation, Channel,
+    Outcome,
 };
 use crate::db::auth_models::AccessLevelEntity;
 use crate::error::AppError;
@@ -78,10 +79,47 @@ pub(crate) async fn change_level(
         outcome: Outcome::Requested,
         change: None,
     };
+    let mut creator = None;
     let result = async {
         let policy = AccessPolicy::load(state, actor, Permission::AccessLevelsDelegate).await?;
-        if !policy.admin && !matches!(edit, LevelEdit::Update(_)) {
-            return Err(denied());
+        if !policy.admin {
+            match &edit {
+                // Only an unused level can be deleted, see below.
+                LevelEdit::Delete if !policy.controls(&name) => return Err(denied()),
+                LevelEdit::Delete | LevelEdit::Update(_) => {}
+                LevelEdit::Create(req) => {
+                    if !req.inherits_from.is_empty() {
+                        return Err(denied());
+                    }
+                    if name.is_empty()
+                        || name.len() > 64
+                        || !name
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+                    {
+                        return Err(AppError::BadRequest(
+                            "Use 1–64 letters, digits, hyphens or underscores".into(),
+                        ));
+                    }
+                    if policy.levels.iter().any(|l| l.name == name) {
+                        return Err(AppError::BadRequest("Access level already exists".into()));
+                    }
+                    // Records left by a deletion before levels had to be unused
+                    // can still name it. A delegate must never reclaim them.
+                    let mut used = state.access_level_repo.references(&name).await?;
+                    let scope = Scope::AccessLevel(name.clone());
+                    if !state.role_repo.holders(&scope).await?.is_empty() {
+                        used.push("role grants");
+                    }
+                    if !used.is_empty() {
+                        return Err(AppError::Conflict(format!(
+                            "'{name}' is still referenced by {}. Ask a Super Admin to create it.",
+                            used.join(", ")
+                        )));
+                    }
+                    creator = Some(policy.creator_roles(&name)?);
+                }
+            }
         }
         let repo = &state.access_level_repo;
         let existing = if matches!(edit, LevelEdit::Create(_)) {
@@ -113,6 +151,15 @@ pub(crate) async fn change_level(
                         "Cannot delete system access level '{name}'"
                     )));
                 }
+                // shortcut: a write landing between this check and the delete can
+                // still leave a dangling reference; only Super Admins can reclaim it.
+                let used = repo.references(&name).await?;
+                if !used.is_empty() {
+                    return Err(AppError::Conflict(format!(
+                        "Access level '{name}' is still used by {}",
+                        used.join(", ")
+                    )));
+                }
                 event
                     .record(
                         state,
@@ -125,6 +172,7 @@ pub(crate) async fn change_level(
                         })),
                     )
                     .await?;
+                revoke_grants(state, actor, channel, &event.request_id, &name).await?;
                 repo.delete(&name).await?;
                 return Ok(level);
             }
@@ -178,7 +226,28 @@ pub(crate) async fn change_level(
         Ok(level)
     }
     .await;
-    event.finish(state, result).await
+    let level = event.finish(state, result).await?;
+    if let Some((before, next)) = creator {
+        let audit = AuditEvent {
+            timestamp: Utc::now(),
+            request_id: event.request_id,
+            actor_id: actor.user_id.clone(),
+            channel: channel_name(channel).into(),
+            action: Permission::UsersAssignRoles,
+            target_user_id: actor.user_id.clone(),
+            outcome: Outcome::Requested,
+            change: None,
+        };
+        // The level already exists and is empty. Never roll back by deleting
+        // a level someone else may have started using, or retry a stale grant.
+        if !super::roles::persist_roles(state, audit, before, next).await? {
+            return Err(AppError::Conflict(format!(
+                "Created empty level '{}'. Roles changed. Ask a Super Admin to review its grant.",
+                level.name
+            )));
+        }
+    }
+    Ok(level)
 }
 
 use super::admin::SetUserAccessLevelsRequest;
@@ -186,6 +255,46 @@ use crate::auth::authorization::allows;
 use crate::db::auth_models::{User, UserAccess};
 use crate::db::role_repository::Assignments;
 use std::collections::HashSet;
+
+fn channel_name(channel: Channel) -> &'static str {
+    match channel {
+        Channel::Web => "web",
+        Channel::Rest => "rest",
+    }
+}
+
+/// Drop every grant on a level being deleted, so a later level with the same
+/// name starts without delegates. Each role change is audited separately.
+async fn revoke_grants(
+    state: &AppState,
+    actor: &AuthenticatedUser,
+    channel: Channel,
+    request_id: &str,
+    name: &str,
+) -> Result<(), AppError> {
+    let scope = Scope::AccessLevel(name.into());
+    for user in state.role_repo.holders(&scope).await? {
+        let before = state.role_repo.for_user(&user).await?;
+        let mut next = before.clone();
+        next.grants.retain(|grant| grant.scope != scope);
+        let audit = AuditEvent {
+            timestamp: Utc::now(),
+            request_id: request_id.into(),
+            actor_id: actor.user_id.clone(),
+            channel: channel_name(channel).into(),
+            action: Permission::UsersAssignRoles,
+            target_user_id: user,
+            outcome: Outcome::Requested,
+            change: None,
+        };
+        if !super::roles::persist_roles(state, audit, before, next).await? {
+            return Err(AppError::Conflict(format!(
+                "Roles changed while deleting '{name}'. Try again."
+            )));
+        }
+    }
+    Ok(())
+}
 
 fn denied() -> AppError {
     AppError::Forbidden("Cannot manage these access levels".into())
@@ -198,6 +307,7 @@ pub(crate) struct AccessPolicy {
     pub levels: Vec<AccessLevelEntity>,
     controlled: HashSet<String>,
     own_levels: HashSet<String>,
+    roles: Assignments,
 }
 
 impl AccessPolicy {
@@ -257,7 +367,30 @@ impl AccessPolicy {
             levels,
             controlled,
             own_levels,
+            roles,
         })
+    }
+
+    fn creator_roles(&self, name: &str) -> Result<(Assignments, Assignments), AppError> {
+        let now = Utc::now();
+        // Inherit the longest remaining active delegation. None means permanent.
+        let source = self.roles.grants.iter().filter(|grant| {
+            grant.role == Role::AccessAdministrator
+                && grant.expires_at.is_none_or(|end| now < end)
+                && matches!(&grant.scope, Scope::AccessLevel(id) if self.controlled.contains(id))
+        }).max_by_key(|g| (g.expires_at.is_none(), g.expires_at)).ok_or_else(denied)?;
+        let mut next = self.roles.clone();
+        next.grants.push(Grant {
+            role: Role::AccessAdministrator,
+            scope: Scope::AccessLevel(name.into()),
+            expires_at: source.expires_at,
+        });
+        Ok((self.roles.clone(), next))
+    }
+
+    /// Whether the actor holds a delegation on this exact level.
+    pub fn controls(&self, name: &str) -> bool {
+        self.admin || self.controlled.contains(name)
     }
 
     pub fn can_receive(&self, level: &AccessLevelEntity) -> bool {

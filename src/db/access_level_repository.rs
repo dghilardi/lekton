@@ -70,6 +70,10 @@ pub trait AccessLevelRepository: Send + Sync {
     /// Return `true` if a level with the given name exists.
     async fn exists(&self, name: &str) -> Result<bool, AppError>;
 
+    /// Name each kind of record that still refers to `name`. Role grants are
+    /// checked through `RoleRepository::holders`.
+    async fn references(&self, name: &str) -> Result<Vec<&'static str>, AppError>;
+
     /// Seed the default access levels if the collection is empty.
     async fn seed_defaults(&self) -> Result<(), AppError>;
 
@@ -119,6 +123,7 @@ fn would_introduce_cycle(
 #[cfg(feature = "ssr")]
 pub struct MongoAccessLevelRepository {
     collection: mongodb::Collection<AccessLevelEntity>,
+    db: mongodb::Database,
 }
 
 #[cfg(feature = "ssr")]
@@ -126,6 +131,7 @@ impl MongoAccessLevelRepository {
     pub fn new(db: &mongodb::Database) -> Self {
         Self {
             collection: db.collection("access_levels"),
+            db: db.clone(),
         }
     }
 }
@@ -259,6 +265,43 @@ impl AccessLevelRepository for MongoAccessLevelRepository {
             .count_documents(doc! { "name": name })
             .await?;
         Ok(count > 0)
+    }
+
+    async fn references(&self, name: &str) -> Result<Vec<&'static str>, AppError> {
+        use mongodb::bson::{doc, Document};
+        let checks = [
+            ("documents", "documents", doc! {"access_level": name}),
+            ("prompts", "prompts", doc! {"access_level": name}),
+            ("schemas", "schemas", doc! {"versions.access_level": name}),
+            (
+                "users",
+                "users",
+                doc! {"$or": [{"assigned_access_levels": name}, {"effective_access_levels": name}]},
+            ),
+            (
+                "access levels",
+                "access_levels",
+                doc! {"inherits_from": name},
+            ),
+            (
+                "service tokens",
+                "service_tokens",
+                doc! {"access_levels": name},
+            ),
+        ];
+        let mut found = Vec::new();
+        for (label, collection, filter) in checks {
+            let hit = self
+                .db
+                .collection::<Document>(collection)
+                .find_one(filter)
+                .projection(doc! {"_id": 1})
+                .await?;
+            if hit.is_some() {
+                found.push(label);
+            }
+        }
+        Ok(found)
     }
 
     async fn seed_defaults(&self) -> Result<(), AppError> {

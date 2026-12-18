@@ -1,6 +1,6 @@
 //! One assignment set per principal. Mongo's built-in _id index covers the
 //! only lookup. A revision prevents stale edits from restoring revoked roles.
-use crate::auth::authorization::Grant;
+use crate::auth::authorization::{Grant, Scope};
 use crate::error::AppError;
 use async_trait::async_trait;
 #[cfg(feature = "ssr")]
@@ -25,6 +25,9 @@ pub trait RoleRepository: Send + Sync {
         expected_revision: i64,
         grants: Vec<Grant>,
     ) -> Result<bool, AppError>;
+
+    /// IDs of the users holding any grant, active or expired, on `scope`.
+    async fn holders(&self, scope: &Scope) -> Result<Vec<String>, AppError>;
 }
 
 #[cfg(feature = "ssr")]
@@ -89,5 +92,28 @@ impl RoleRepository for MongoRoleRepository {
             )
             .await?;
         Ok(result.matched_count == 1)
+    }
+
+    async fn holders(&self, scope: &Scope) -> Result<Vec<String>, AppError> {
+        use futures::TryStreamExt;
+        let fields =
+            bson::serialize_to_document(scope).map_err(|e| AppError::Database(e.to_string()))?;
+        let mut matcher = bson::Document::new();
+        for (key, value) in fields {
+            matcher.insert(format!("scope.{key}"), value);
+        }
+        let ids: Vec<bson::Document> = self
+            .assignments
+            .clone_with_type::<bson::Document>()
+            .find(doc! {"grants": {"$elemMatch": matcher}})
+            .projection(doc! {"_id": 1})
+            .await?
+            .try_collect()
+            .await?;
+        Ok(ids
+            .iter()
+            .filter_map(|d| d.get_str("_id").ok()?.strip_prefix("user:"))
+            .map(str::to_owned)
+            .collect())
     }
 }

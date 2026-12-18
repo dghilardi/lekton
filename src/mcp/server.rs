@@ -27,9 +27,12 @@ use rmcp::{
 };
 
 use crate::app::FeatureFlags;
+use crate::auth::authorization::{Permission, Scope};
+use crate::auth::guard::{Authority, PermissionGuard};
 use crate::auth::models::UserContext;
 use crate::db::documentation_feedback_models::{
-    DocumentationFeedback, DocumentationFeedbackKind, DocumentationFeedbackStatus,
+    DeliveryStatus, DocumentationFeedback, DocumentationFeedbackKind, DocumentationFeedbackStatus,
+    FeedbackDelivery, DELIVERY_TRAILER,
 };
 use crate::db::documentation_feedback_repository::DocumentationFeedbackRepository;
 use crate::db::models::{Document, Schema, SchemaVersion};
@@ -126,14 +129,13 @@ pub struct ProposeDocumentationImprovementParams {
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct ListDocumentationFeedbackParams {
-    /// Which items to return: `open` (default), `in_progress`, `resolved`, or `all`.
+    /// Which items to return: `open` (default), `in_progress`, `in_review`, `resolved`, or `all`.
     #[serde(default)]
     pub status: Option<String>,
     /// Optional kind filter: `missing_info` or `improvement`.
     #[serde(default)]
     pub kind: Option<String>,
-    /// Optional filter to items claimed for delivery to this source id — the
-    /// candidate set for a repo's CI reconciliation.
+    /// Optional filter to items with a delivery to this source id.
     #[serde(default)]
     pub delivery_source_id: Option<String>,
     /// Maximum items to return (default: 20, max: 50).
@@ -149,20 +151,39 @@ fn default_feedback_limit() -> u64 {
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
-pub struct ClaimDocumentationFeedbackParams {
-    /// The feedback item to take in charge.
+pub struct FeedbackIdParams {
+    /// The documentation-feedback item.
     pub feedback_id: String,
-    /// The `source_id` where the fix will be delivered (the repo the PR lands
-    /// in) — may differ from where the item was originally filed.
-    pub delivery_source_id: String,
-    /// Optional human/audit reference to the delivery, e.g. the pull request URL.
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct CreateDeliveryParams {
+    /// The claimed documentation-feedback item.
+    pub feedback_id: String,
+    /// The `source_id` of the repository the change lands in (see `list_sources`).
+    pub source_id: String,
+    /// Optional pull request URL, if the pull request already exists.
     #[serde(default)]
-    pub delivery_ref: Option<String>,
+    pub pull_request_url: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct DeliveryPullRequestParams {
+    /// The delivery id (`lkd_…`).
+    pub delivery_id: String,
+    /// The pull request URL (`https://…`).
+    pub pull_request_url: String,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct DeliveryIdParams {
+    /// The delivery id (`lkd_…`).
+    pub delivery_id: String,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct ReopenStaleClaimsParams {
-    /// Reopen in-progress items claimed more than this many hours ago
+    /// Reopen in-progress and in-review items claimed more than this many hours ago
     /// (abandoned deliveries). Default: 336 (14 days).
     #[serde(default = "default_stale_claim_hours")]
     pub older_than_hours: u64,
@@ -327,6 +348,7 @@ pub struct LektonMcpServer {
     documentation_feedback_repo: Arc<dyn DocumentationFeedbackRepository>,
     document_source_repo: Arc<dyn DocumentSourceRepository>,
     storage_client: Arc<dyn StorageClient>,
+    permissions: PermissionGuard,
     /// Present only when the RAG feature is enabled — the `search_documents`
     /// tool requires it and is hidden otherwise.
     embedding_service: Option<Arc<dyn EmbeddingService>>,
@@ -347,6 +369,7 @@ impl LektonMcpServer {
         documentation_feedback_repo: Arc<dyn DocumentationFeedbackRepository>,
         document_source_repo: Arc<dyn DocumentSourceRepository>,
         storage_client: Arc<dyn StorageClient>,
+        permissions: PermissionGuard,
         embedding_service: Option<Arc<dyn EmbeddingService>>,
         vector_store: Option<Arc<dyn VectorStore>>,
         features: FeatureFlags,
@@ -359,6 +382,7 @@ impl LektonMcpServer {
             documentation_feedback_repo,
             document_source_repo,
             storage_client,
+            permissions,
             embedding_service,
             vector_store,
             features,
@@ -387,6 +411,10 @@ impl LektonMcpServer {
             | "propose_documentation_improvement"
             | "list_documentation_feedback"
             | "claim_documentation_feedback"
+            | "create_documentation_delivery"
+            | "attach_delivery_pull_request"
+            | "cancel_documentation_delivery"
+            | "submit_documentation_feedback_for_review"
             | "reopen_stale_documentation_claims" => self.features.documentation_feedback,
             "list_sources" => self.features.sources,
             _ => true,
@@ -590,6 +618,51 @@ fn feedback_summary_entry(feedback: &DocumentationFeedback) -> serde_json::Value
         "created_by": feedback.created_by,
         "created_at": feedback.created_at,
     })
+}
+
+fn delivery_entry(delivery: &FeedbackDelivery) -> serde_json::Value {
+    serde_json::json!({
+        "id": delivery.id,
+        "source_id": delivery.source_id,
+        "status": delivery.status.as_str(),
+        "pull_request_url": delivery.pull_request_url,
+        "completed_at": delivery.completion.as_ref().map(|c| c.completed_at.to_rfc3339()),
+        "commit_trailer": format!("{DELIVERY_TRAILER}: {}", delivery.id),
+    })
+}
+
+fn feedback_workflow_entry(item: &DocumentationFeedback) -> serde_json::Value {
+    serde_json::json!({
+        "id": item.id,
+        "status": item.status.as_str(),
+        "claimed_by": item.claimed_by,
+        "claimed_at": item.claimed_at.map(|d| d.to_rfc3339()),
+        "deliveries": item.deliveries.iter().map(delivery_entry).collect::<Vec<_>>(),
+    })
+}
+
+/// Workflow rule violations are the caller's to fix, not server faults.
+fn feedback_err(err: AppError) -> McpError {
+    match err {
+        AppError::BadRequest(msg) | AppError::Forbidden(msg) | AppError::NotFound(msg) => {
+            McpError::invalid_request(msg, None)
+        }
+        other => app_err(other),
+    }
+}
+
+/// Shown as a link to administrators, so only web URLs are accepted.
+fn pull_request_url(raw: &str) -> Result<String, McpError> {
+    let valid = url::Url::parse(raw)
+        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host());
+    if valid {
+        Ok(raw.to_string())
+    } else {
+        Err(McpError::invalid_params(
+            "pull_request_url must be an http(s) URL",
+            None,
+        ))
+    }
 }
 
 fn estimate_context_cost(prompts: &[&Prompt]) -> (&'static str, Vec<String>) {
@@ -1169,10 +1242,10 @@ impl LektonMcpServer {
             proposal: None,
             supporting_resources: vec![],
             expected_benefit: None,
-            delivery_source_id: None,
-            delivery_ref: None,
-            claim_nonce: None,
+            revision: 0,
+            claimed_by: None,
             claimed_at: None,
+            deliveries: vec![],
         };
 
         if feedback.title.is_empty()
@@ -1261,10 +1334,10 @@ impl LektonMcpServer {
             proposal: Some(params.proposal.trim().to_string()),
             supporting_resources: params.supporting_resources,
             expected_benefit: Some(params.expected_benefit.trim().to_string()),
-            delivery_source_id: None,
-            delivery_ref: None,
-            claim_nonce: None,
+            revision: 0,
+            claimed_by: None,
             claimed_at: None,
+            deliveries: vec![],
         };
 
         if feedback.title.is_empty()
@@ -1538,7 +1611,7 @@ impl LektonMcpServer {
 
     #[tool(
         name = "list_documentation_feedback",
-        description = "Lists documentation feedback (missing-info reports and improvement proposals), by default the open queue. Each item carries resolved repository targets (repo URL, mainline branch, source file path) for the documents it references, so an agent knows exactly which repository and file to act on. Admin only."
+        description = "Lists documentation feedback (missing-info reports and improvement proposals), by default the open queue. Each item carries resolved repository targets (repo URL, mainline branch, source file path) for the documents it references, so an agent knows exactly which repository and file to act on, plus its claimant and deliveries. Requires `feedback.read` globally."
     )]
     async fn list_documentation_feedback(
         &self,
@@ -1548,26 +1621,17 @@ impl LektonMcpServer {
         use std::collections::{HashMap, HashSet};
 
         let user_ctx = user_context(&ctx)?;
-        if !user_ctx.user.is_admin {
-            return Err(McpError::invalid_request(
-                "Admin privileges required for list_documentation_feedback",
-                None,
-            ));
-        }
+        self.require(&user_ctx, Permission::FeedbackRead, &Scope::Global)
+            .await?;
 
         let status = match params.status.as_deref().map(str::trim) {
-            None | Some("") | Some("open") => Some(DocumentationFeedbackStatus::Open),
-            Some("in_progress") => Some(DocumentationFeedbackStatus::InProgress),
-            Some("resolved") => Some(DocumentationFeedbackStatus::Resolved),
+            None | Some("") => Some(DocumentationFeedbackStatus::Open),
             Some("all") => None,
-            Some(other) => {
-                return Err(McpError::invalid_params(
-                    format!(
-                        "Unsupported status '{other}'. Expected 'open', 'in_progress', 'resolved', or 'all'"
-                    ),
-                    None,
-                ))
-            }
+            Some(other) => Some(
+                other
+                    .parse::<DocumentationFeedbackStatus>()
+                    .map_err(|err| McpError::invalid_params(format!("{err}, or 'all'"), None))?,
+            ),
         };
         let kind = parse_feedback_kind(params.kind.as_deref())?;
         let delivery_source_id = params
@@ -1670,6 +1734,8 @@ impl LektonMcpServer {
                     "suggested_target_resource": item.suggested_target_resource,
                     "related_resources": item.related_resources,
                     "targets": targets,
+                    "claimed_by": item.claimed_by,
+                    "deliveries": item.deliveries.iter().map(delivery_entry).collect::<Vec<_>>(),
                 })
             })
             .collect::<Vec<_>>();
@@ -1687,60 +1753,127 @@ impl LektonMcpServer {
 
     #[tool(
         name = "claim_documentation_feedback",
-        description = "Take a documentation-feedback item in charge before opening a change: moves it to `in_progress`, records the delivery source (the repo the fix will land in) and an optional delivery reference, and returns a per-claim nonce plus the ready-to-use commit trailer. Excludes the item from the open queue so it is not re-worked. Admin only."
+        description = "Take an open documentation-feedback item in charge before changing any repository: moves it to `in_progress` with you as the only claimant, so it leaves the open queue. Then call `create_documentation_delivery` once per repository you change, and `submit_documentation_feedback_for_review` when every pull request is open. Requires `feedback.claim` globally or on the source of the item's target document."
     )]
     async fn claim_documentation_feedback(
         &self,
-        Parameters(params): Parameters<ClaimDocumentationFeedbackParams>,
+        Parameters(params): Parameters<FeedbackIdParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let user_ctx = user_context(&ctx)?;
-        if !user_ctx.user.is_admin {
-            return Err(McpError::invalid_request(
-                "Admin privileges required for claim_documentation_feedback",
-                None,
-            ));
-        }
+        let mut item = self.load_feedback(&params.feedback_id).await?;
+        let scope = self.feedback_scope(&item).await?;
+        self.require(&user_ctx, Permission::FeedbackClaim, &scope)
+            .await?;
+        item.claim(&user_ctx.user.user_id, chrono::Utc::now())
+            .map_err(feedback_err)?;
+        self.save_feedback(item).await
+    }
 
-        let feedback_id = params.feedback_id.trim();
-        let delivery_source_id = params.delivery_source_id.trim();
-        if feedback_id.is_empty() || delivery_source_id.is_empty() {
-            return Err(McpError::invalid_params(
-                "feedback_id and delivery_source_id are required",
-                None,
-            ));
+    #[tool(
+        name = "create_documentation_delivery",
+        description = "Plan one change of a claimed documentation-feedback item in one repository. Returns a delivery id and the `Lekton-Delivery: lkd_…` commit trailer: put it on its own line in the commit message. When `lekton-sync` uploads that commit the delivery is completed. Only the claimant can call it. Requires `feedback.claim` globally or on `source_id`."
+    )]
+    async fn create_documentation_delivery(
+        &self,
+        Parameters(params): Parameters<CreateDeliveryParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        let user_ctx = user_context(&ctx)?;
+        let source = Scope::Source(params.source_id.trim().to_string());
+        if !source.is_well_formed() {
+            return Err(McpError::invalid_params("source_id is required", None));
         }
-        let delivery_ref = params
-            .delivery_ref
+        let pull_request_url = params
+            .pull_request_url
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty());
+            .filter(|url| !url.is_empty())
+            .map(pull_request_url)
+            .transpose()?;
+        self.require(&user_ctx, Permission::FeedbackClaim, &source)
+            .await?;
+        let Scope::Source(source_id) = source else {
+            unreachable!("built as a source scope above")
+        };
+        let mut item = self.load_feedback(&params.feedback_id).await?;
+        item.add_delivery(
+            &user_ctx.user.user_id,
+            FeedbackDelivery {
+                id: format!("lkd_{}", uuid::Uuid::new_v4().simple()),
+                source_id,
+                status: DeliveryStatus::Pending,
+                pull_request_url,
+                created_by: user_ctx.user.user_id.clone(),
+                created_at: chrono::Utc::now(),
+                completion: None,
+            },
+        )
+        .map_err(feedback_err)?;
+        self.save_feedback(item).await
+    }
 
-        // Short per-claim nonce: unique enough to guard a re-open cycle, short
-        // enough to sit comfortably in a commit trailer.
-        let nonce: String = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+    #[tool(
+        name = "attach_delivery_pull_request",
+        description = "Record the pull request URL of a pending delivery, for reviewers and audit. Only the claimant can call it."
+    )]
+    async fn attach_delivery_pull_request(
+        &self,
+        Parameters(params): Parameters<DeliveryPullRequestParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        let user_ctx = user_context(&ctx)?;
+        let url = pull_request_url(params.pull_request_url.trim())?;
+        let delivery_id = params.delivery_id.trim();
+        let mut item = self.load_delivery_feedback(&user_ctx, delivery_id).await?.0;
+        item.attach_pull_request(&user_ctx.user.user_id, delivery_id, &url)
+            .map_err(feedback_err)?;
+        self.save_feedback(item).await
+    }
 
-        self.documentation_feedback_repo
-            .claim(feedback_id, delivery_source_id, delivery_ref, &nonce)
-            .await
-            .map_err(app_err)?;
+    #[tool(
+        name = "cancel_documentation_delivery",
+        description = "Cancel a pending delivery whose pull request was declined or abandoned. The claimant or an administrator can call it. An item in review is resolved when its remaining deliveries are completed, and goes back to `in_progress` when none remains."
+    )]
+    async fn cancel_documentation_delivery(
+        &self,
+        Parameters(params): Parameters<DeliveryIdParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        let user_ctx = user_context(&ctx)?;
+        let delivery_id = params.delivery_id.trim();
+        let (mut item, authority) = self.load_delivery_feedback(&user_ctx, delivery_id).await?;
+        item.cancel_delivery(
+            &user_ctx.user.user_id,
+            authority == Authority::Administrator,
+            delivery_id,
+        )
+        .map_err(feedback_err)?;
+        self.save_feedback(item).await
+    }
 
-        let trailer = format!("Resolves-Lekton-Feedback: {feedback_id} (claim={nonce})");
-        let json = serde_json::to_string_pretty(&serde_json::json!({
-            "id": feedback_id,
-            "status": "in_progress",
-            "delivery_source_id": delivery_source_id,
-            "delivery_ref": delivery_ref,
-            "claim_nonce": nonce,
-            "commit_trailer": trailer,
-        }))
-        .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+    #[tool(
+        name = "submit_documentation_feedback_for_review",
+        description = "Declare that every delivery of a claimed documentation-feedback item is planned: moves it to `in_review`. It is resolved once every delivery that is not cancelled is completed. Needs at least one delivery. Only the claimant can call it."
+    )]
+    async fn submit_documentation_feedback_for_review(
+        &self,
+        Parameters(params): Parameters<FeedbackIdParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        let user_ctx = user_context(&ctx)?;
+        let mut item = self.load_feedback(&params.feedback_id).await?;
+        let scope = self.feedback_scope(&item).await?;
+        self.require(&user_ctx, Permission::FeedbackClaim, &scope)
+            .await?;
+        item.submit_for_review(&user_ctx.user.user_id)
+            .map_err(feedback_err)?;
+        self.save_feedback(item).await
     }
 
     #[tool(
         name = "reopen_stale_documentation_claims",
-        description = "Reopen documentation-feedback items that have been in_progress (claimed) longer than the given number of hours without being resolved — abandoned deliveries. Clears the stale claim so the item returns to the open queue. Intended to be called at the start of an agent run. Admin only."
+        description = "Reopen documentation-feedback items claimed (in_progress or in_review) longer than the given number of hours without being resolved — abandoned deliveries. Clears the claim and cancels pending deliveries so the item returns to the open queue. Intended to be called at the start of an agent run. Admin only."
     )]
     async fn reopen_stale_documentation_claims(
         &self,
@@ -1774,6 +1907,101 @@ impl LektonMcpServer {
 }
 
 impl LektonMcpServer {
+    async fn require(
+        &self,
+        user_ctx: &UserContext,
+        permission: Permission,
+        target: &Scope,
+    ) -> Result<Authority, McpError> {
+        self.permissions
+            .require(&user_ctx.user, permission, target)
+            .await
+            .map_err(|err| match err {
+                AppError::Forbidden(_) => McpError::invalid_request(
+                    format!("Requires {permission:?} on {target:?}"),
+                    None,
+                ),
+                other => app_err(other),
+            })
+    }
+
+    async fn load_feedback(&self, id: &str) -> Result<DocumentationFeedback, McpError> {
+        let id = id.trim();
+        self.documentation_feedback_repo
+            .find_by_id(id)
+            .await
+            .map_err(app_err)?
+            .ok_or_else(|| {
+                McpError::invalid_params(format!("Documentation feedback '{id}' not found"), None)
+            })
+    }
+
+    /// The item and the caller's authority over the delivery's source.
+    async fn load_delivery_feedback(
+        &self,
+        user_ctx: &UserContext,
+        delivery_id: &str,
+    ) -> Result<(DocumentationFeedback, Authority), McpError> {
+        let item = self
+            .documentation_feedback_repo
+            .find_by_delivery_id(delivery_id)
+            .await
+            .map_err(app_err)?
+            .ok_or_else(|| {
+                McpError::invalid_params(format!("Delivery '{delivery_id}' not found"), None)
+            })?;
+        let source_id = item
+            .deliveries
+            .iter()
+            .find(|d| d.id == delivery_id)
+            .map(|d| d.source_id.clone())
+            .unwrap_or_default();
+        let authority = self
+            .require(
+                user_ctx,
+                Permission::FeedbackClaim,
+                &Scope::Source(source_id),
+            )
+            .await?;
+        Ok((item, authority))
+    }
+
+    /// The source of the item's target document, or global when it has none.
+    async fn feedback_scope(&self, item: &DocumentationFeedback) -> Result<Scope, McpError> {
+        let Some(slug) = item
+            .target_resource_uri
+            .as_deref()
+            .and_then(|uri| slug_from_docs_uri(uri).ok())
+        else {
+            return Ok(Scope::Global);
+        };
+        let source_id = self
+            .document_repo
+            .find_by_slug(slug)
+            .await
+            .map_err(app_err)?
+            .and_then(|doc| doc.source_id);
+        Ok(source_id.map_or(Scope::Global, Scope::Source))
+    }
+
+    async fn save_feedback(&self, item: DocumentationFeedback) -> Result<CallToolResult, McpError> {
+        let entry = feedback_workflow_entry(&item);
+        if !self
+            .documentation_feedback_repo
+            .save_if_unchanged(item)
+            .await
+            .map_err(app_err)?
+        {
+            return Err(McpError::invalid_request(
+                "The feedback item changed in the meantime; retry",
+                None,
+            ));
+        }
+        let json = serde_json::to_string_pretty(&entry)
+            .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
     async fn load_document_markdown(&self, doc: &Document) -> Result<String, McpError> {
         let content_bytes = self
             .storage_client

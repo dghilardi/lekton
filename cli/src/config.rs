@@ -40,6 +40,30 @@ pub struct LektonConfig {
     /// Archive schema versions not found locally.
     #[serde(default)]
     pub archive_missing_schemas: Option<bool>,
+    /// Where documentation feedback deliveries are read from.
+    #[serde(default)]
+    pub history: HistoryConfig,
+}
+
+/// `history` section of `.lekton.yml`.
+#[derive(Deserialize, Default)]
+pub struct HistoryConfig {
+    /// `git` or `none`. Omitted: git when available, otherwise none.
+    #[serde(default)]
+    pub provider: Option<HistoryProviderKind>,
+    /// Commits read when the last sync reference is not in the history
+    /// (default 100).
+    #[serde(default)]
+    pub max_scan: Option<usize>,
+}
+
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryProviderKind {
+    #[serde(rename = "git")]
+    Git,
+    /// Read no history: no delivery is completed.
+    #[serde(rename = "none")]
+    Off,
 }
 
 /// YAML front matter parsed from the top of each `.md` file.

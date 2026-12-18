@@ -71,12 +71,16 @@ prefixes. Missing grants deny access.
 
 | Built-in role | Scope | Delegated operations |
 | --- | --- | --- |
-| Access Administrator | Global | Read users, manage access levels and user access |
+| Access Administrator | One existing non-system access level | Delegate that level to users and other levels |
 | Content Manager | Global or source | Edit, publish and archive documents |
 | Source Maintainer | Global or source | Read and manage source metadata, promote releases and manage feedback |
 | Feedback Manager | Global or source | Read, claim, resolve and reopen feedback |
 | Platform Operator | Global | Reindex search, RAG and schemas, inspect and perform maintenance |
 | Auditor | Global or source | Read audit events |
+
+Access Administrator grants require an exact `access_level` scope. Existing
+global grants for this role confer no authority. A Super Admin must replace
+them with explicit grants. Managing a level does not grant content access.
 
 Super Admin remains the existing account flag. Role assignment, document
 reclassification and instance settings stay reserved to Super Admin during

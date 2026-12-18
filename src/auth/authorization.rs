@@ -26,6 +26,8 @@ pub enum Permission {
     UsersAssignRoles,
     #[serde(rename = "access_levels.manage")]
     AccessLevelsManage,
+    #[serde(rename = "access_levels.delegate")]
+    AccessLevelsDelegate,
     #[serde(rename = "documents.edit")]
     DocumentsEdit,
     #[serde(rename = "documents.publish")]
@@ -73,12 +75,14 @@ pub enum Permission {
 pub enum Scope {
     Global,
     Source(String),
+    AccessLevel(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScopeKind {
     Global,
     Source,
+    AccessLevel,
 }
 
 impl Scope {
@@ -86,14 +90,17 @@ impl Scope {
         match self {
             Self::Global => ScopeKind::Global,
             Self::Source(_) => ScopeKind::Source,
+            Self::AccessLevel(_) => ScopeKind::AccessLevel,
         }
     }
 
-    /// A source id must be the exact stored identifier: no blank, padding or wildcard.
+    /// A scoped id must be the exact stored identifier: no blank, padding or wildcard.
     pub fn is_well_formed(&self) -> bool {
         match self {
             Self::Global => true,
-            Self::Source(id) => !id.is_empty() && id.trim() == id && id != "*",
+            Self::Source(id) | Self::AccessLevel(id) => {
+                !id.is_empty() && id.trim() == id && id != "*"
+            }
         }
     }
 }
@@ -109,7 +116,7 @@ impl Role {
     fn permissions(self) -> &'static [Permission] {
         use Permission::*;
         match self {
-            Self::AccessAdministrator => &[UsersRead, UsersManageAccess, AccessLevelsManage],
+            Self::AccessAdministrator => &[UsersRead, UsersManageAccess, AccessLevelsDelegate],
             Self::ContentManager => &[DocumentsEdit, DocumentsPublish, DocumentsArchive],
             Self::SourceMaintainer => &[
                 SourcesRead,
@@ -144,7 +151,8 @@ impl Role {
             | Self::SourceMaintainer
             | Self::FeedbackManager
             | Self::Auditor => &[Global, Source],
-            Self::AccessAdministrator | Self::PlatformOperator => &[Global],
+            Self::AccessAdministrator => &[AccessLevel],
+            Self::PlatformOperator => &[Global],
         }
     }
 
@@ -174,11 +182,10 @@ impl Permission {
             | FeedbackResolve
             | FeedbackReopen
             | AuditRead => &[Global, Source],
-            UsersRead | UsersManageAccess | UsersAssignRoles | AccessLevelsManage
-            | SearchReindex | RagReindex | SchemasReindex | MaintenanceInspect
-            | MaintenancePurge | MaintenancePrune | SettingsAppearance | SettingsNavigation => {
-                &[Global]
-            }
+            UsersRead | UsersManageAccess | AccessLevelsDelegate => &[AccessLevel],
+            UsersAssignRoles | AccessLevelsManage | SearchReindex | RagReindex | SchemasReindex
+            | MaintenanceInspect | MaintenancePurge | MaintenancePrune | SettingsAppearance
+            | SettingsNavigation => &[Global],
         }
     }
 }
@@ -272,7 +279,7 @@ mod tests {
     #[test]
     fn source_scope_rejects_malformed_ids_for_every_role() {
         for role in ROLES {
-            assert!(role.supports(&Scope::Global));
+            assert_eq!(role.supports(&Scope::Global), role != AccessAdministrator);
             for id in ["", " ", " padded", "padded ", "*"] {
                 assert!(!role.supports(&Scope::Source(id.into())), "{role:?} {id:?}");
             }
@@ -286,14 +293,22 @@ mod tests {
         let now = Utc::now();
         assert!(!allows(false, &[], FeedbackRead, &Scope::Global, now));
         assert!(allows(true, &[], SettingsAppearance, &Scope::Global, now));
-        let grants = [grant(AccessAdministrator, Scope::Global)];
-        assert!(allows(
-            false,
-            &grants,
-            UsersManageAccess,
-            &Scope::Global,
-            now
-        ));
+        let target = Scope::AccessLevel("infra-docs".into());
+        let grants = [grant(AccessAdministrator, target.clone())];
+        assert!(allows(false, &grants, UsersManageAccess, &target, now));
+        assert!(allows(false, &grants, AccessLevelsDelegate, &target, now));
+        for other in [
+            Scope::Global,
+            Scope::AccessLevel("infra".into()),
+            Scope::Source("infra-docs".into()),
+        ] {
+            assert!(!allows(false, &grants, UsersManageAccess, &other, now));
+        }
+        // Old global grants were never active. Do not silently activate them.
+        let legacy = [grant(AccessAdministrator, Scope::Global)];
+        assert!(!allows(false, &legacy, UsersManageAccess, &target, now));
+        assert!(!allows(false, &grants, AccessLevelsManage, &target, now));
+        assert!(!allows(false, &grants, UsersAssignRoles, &target, now));
         assert!(!allows(
             false,
             &grants,

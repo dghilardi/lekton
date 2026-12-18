@@ -58,6 +58,26 @@ fn validate(next: &Assignments) -> Result<(), AppError> {
     Ok(())
 }
 
+async fn validate_targets(state: &AppState, id: &str, next: &Assignments) -> Result<(), AppError> {
+    ensure_user(state, id).await?;
+    validate(next)?;
+    for grant in &next.grants {
+        if let Scope::AccessLevel(name) = &grant.scope {
+            if state
+                .access_level_repo
+                .find_by_name(name)
+                .await?
+                .is_none_or(|level| level.is_system)
+            {
+                return Err(AppError::BadRequest(
+                    "Choose an existing non-system access level".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn put_roles(
     State(state): State<AppState>,
     RequiredAuthUser(actor): RequiredAuthUser,
@@ -86,7 +106,7 @@ pub async fn put_roles(
         return Err(AppError::Forbidden("Cannot manage these roles".into()));
     }
     authorization?;
-    if let Err(error) = ensure_user(&state, &id).await.and_then(|_| validate(&next)) {
+    if let Err(error) = validate_targets(&state, &id, &next).await {
         state
             .audit_repo
             .append(event(Outcome::Rejected, None))

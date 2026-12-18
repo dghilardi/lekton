@@ -1,10 +1,11 @@
 //! Shared policy and audit boundary for REST and Leptos access changes.
 use super::admin::UpdateAccessLevelRequest;
 use crate::app::AppState;
-use crate::auth::authorization::{Permission, Scope};
+use crate::auth::authorization::{Grant, Permission, Role, Scope};
 use crate::auth::models::AuthenticatedUser;
 use crate::db::audit_repository::{
-    AccessChange, AccessEvent, AccessTarget, CatalogChange, CatalogOperation, Channel, Outcome,
+    AccessChange, AccessEvent, AccessTarget, AuditEvent, CatalogChange, CatalogOperation, Channel,
+    Outcome,
 };
 use crate::db::auth_models::AccessLevelEntity;
 use crate::error::AppError;
@@ -61,7 +62,7 @@ pub(crate) async fn change_level(
     name: String,
     edit: LevelEdit,
 ) -> Result<AccessLevelEntity, AppError> {
-    let event = AccessEvent {
+    let mut event = AccessEvent {
         timestamp: Utc::now(),
         request_id: uuid::Uuid::new_v4().to_string(),
         actor_id: actor.user_id.clone(),
@@ -78,10 +79,41 @@ pub(crate) async fn change_level(
         outcome: Outcome::Requested,
         change: None,
     };
+    let mut creator = None;
     let result = async {
         let policy = AccessPolicy::load(state, actor, Permission::AccessLevelsDelegate).await?;
-        if !policy.admin && !matches!(edit, LevelEdit::Update(_)) {
-            return Err(denied());
+        let mut name = name;
+        if !policy.admin {
+            match &edit {
+                LevelEdit::Delete => return Err(denied()),
+                LevelEdit::Update(_) => {}
+                LevelEdit::Create(req) => {
+                    if !req.inherits_from.is_empty() {
+                        return Err(denied());
+                    }
+                    if name.is_empty()
+                        || name.len() > 64
+                        || !name
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+                    {
+                        return Err(AppError::BadRequest(
+                            "Use 1–64 letters, digits, hyphens or underscores".into(),
+                        ));
+                    }
+                    if policy.levels.iter().any(|l| l.name == name) {
+                        return Err(AppError::BadRequest("Access level already exists".into()));
+                    }
+                    // Old documents, assignments and graph edges can reference
+                    // deleted slugs. A delegate must never reclaim one of them.
+                    name = format!("{name}-{}", uuid::Uuid::new_v4().simple());
+                    event.target = AccessTarget::Catalog {
+                        target_level: name.clone(),
+                        operation: CatalogOperation::Create,
+                    };
+                    creator = Some(policy.creator_roles(&name)?);
+                }
+            }
         }
         let repo = &state.access_level_repo;
         let existing = if matches!(edit, LevelEdit::Create(_)) {
@@ -178,7 +210,32 @@ pub(crate) async fn change_level(
         Ok(level)
     }
     .await;
-    event.finish(state, result).await
+    let level = event.finish(state, result).await?;
+    if let Some((before, next)) = creator {
+        let audit = AuditEvent {
+            timestamp: Utc::now(),
+            request_id: event.request_id,
+            actor_id: actor.user_id.clone(),
+            channel: match channel {
+                Channel::Web => "web",
+                Channel::Rest => "rest",
+            }
+            .into(),
+            action: Permission::UsersAssignRoles,
+            target_user_id: actor.user_id.clone(),
+            outcome: Outcome::Requested,
+            change: None,
+        };
+        // The level already exists and is empty. Never roll back by deleting
+        // a level someone else may have started using, or retry a stale grant.
+        if !super::roles::persist_roles(state, audit, before, next).await? {
+            return Err(AppError::Conflict(format!(
+                "Created empty level '{}'. Roles changed. Ask a Super Admin to review its grant.",
+                level.name
+            )));
+        }
+    }
+    Ok(level)
 }
 
 use super::admin::SetUserAccessLevelsRequest;
@@ -198,6 +255,7 @@ pub(crate) struct AccessPolicy {
     pub levels: Vec<AccessLevelEntity>,
     controlled: HashSet<String>,
     own_levels: HashSet<String>,
+    roles: Assignments,
 }
 
 impl AccessPolicy {
@@ -257,7 +315,25 @@ impl AccessPolicy {
             levels,
             controlled,
             own_levels,
+            roles,
         })
+    }
+
+    fn creator_roles(&self, name: &str) -> Result<(Assignments, Assignments), AppError> {
+        let now = Utc::now();
+        // Inherit the longest remaining active delegation. None means permanent.
+        let source = self.roles.grants.iter().filter(|grant| {
+            grant.role == Role::AccessAdministrator
+                && grant.expires_at.is_none_or(|end| now < end)
+                && matches!(&grant.scope, Scope::AccessLevel(id) if self.controlled.contains(id))
+        }).max_by_key(|g| (g.expires_at.is_none(), g.expires_at)).ok_or_else(denied)?;
+        let mut next = self.roles.clone();
+        next.grants.push(Grant {
+            role: Role::AccessAdministrator,
+            scope: Scope::AccessLevel(name.into()),
+            expires_at: source.expires_at,
+        });
+        Ok((self.roles.clone(), next))
     }
 
     pub fn can_receive(&self, level: &AccessLevelEntity) -> bool {

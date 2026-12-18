@@ -577,6 +577,13 @@ another level's `inherits_from` list. Keep the receiving level's label,
 description and unrelated parents unchanged. Recipients that confer access
 to the caller and system levels are protected.
 
+Access Administrators can create empty levels. Supply a slug prefix of
+1–64 ASCII letters, digits, hyphens or underscores. Use the full returned
+name, which includes a unique suffix to avoid reclaiming old assignments.
+The creator receives an explicit grant lasting at most as long as their
+longest active access delegation. A Super Admin can remove or share it
+through **Roles**. This grant alone gives no access to documents.
+
 #### Reviewing role changes
 
 Open **Role History** in the account menu as a Super Admin or global Auditor.

@@ -69,7 +69,7 @@ impl crate::storage::client::StorageClient for MockStorage {
 
 // ── MockUserRepository ─────────────────────────────────────────────────────
 
-use crate::db::auth_models::RefreshToken;
+use crate::db::auth_models::{RefreshToken, User, UserAccess};
 use crate::db::user_repository::UserRepository;
 use chrono::Utc;
 
@@ -149,26 +149,27 @@ impl UserRepository for MockUserRepository {
 
     async fn set_user_access_levels(
         &self,
-        user_id: &str,
-        assigned: Vec<String>,
+        expected: &User,
+        next: &UserAccess,
         effective: Vec<String>,
-        can_write: bool,
-        can_read_draft: bool,
-        can_write_draft: bool,
-    ) -> Result<(), AppError> {
+    ) -> Result<User, AppError> {
         let mut users = self.users.lock().unwrap();
-        let user = users
+        let u = users
             .iter_mut()
-            .find(|u| u.id == user_id)
-            .ok_or_else(|| AppError::NotFound(format!("User '{user_id}' not found")))?;
-        user.assigned_access_levels = assigned;
-        user.effective_access_levels = effective;
-        user.can_write = can_write;
-        user.can_read_draft = can_read_draft;
-        user.can_write_draft = can_write_draft;
-        Ok(())
+            .find(|u| {
+                u.id == expected.id
+                    && u.is_admin == expected.is_admin
+                    && UserAccess::from(*u) == UserAccess::from(expected)
+            })
+            .ok_or_else(|| AppError::Conflict("Account changed".into()))?;
+        u.assigned_access_levels
+            .clone_from(&next.assigned_access_levels);
+        u.effective_access_levels = effective;
+        u.can_write = next.can_write;
+        u.can_read_draft = next.can_read_draft;
+        u.can_write_draft = next.can_write_draft;
+        Ok(u.clone())
     }
-
     async fn update_user_effective_levels(
         &self,
         user_id: &str,

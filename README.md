@@ -566,6 +566,12 @@ Other grants become effective as their endpoints migrate.
 Self-assignment and granting Super Admin are forbidden. This endpoint cannot
 change the account's administrator flag or content visibility.
 
+An Access Administrator can replace an ordinary user's assigned levels
+with `PUT /api/v1/admin/users/{id}/access-levels`. Send the full
+`assigned_access_levels` array, retaining unrelated assignments. Omit
+write and draft flags. Every added or removed level and all its inherited
+levels require separate grants. Reload on HTTP 409.
+
 #### Reviewing role changes
 
 Open **Role History** in the account menu as a Super Admin or global Auditor.

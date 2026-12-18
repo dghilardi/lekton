@@ -114,6 +114,26 @@ pub struct User {
     pub last_login_at: Option<DateTime<Utc>>,
 }
 
+/// The editable part of a user's access, also used for audit snapshots.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UserAccess {
+    pub assigned_access_levels: Vec<String>,
+    pub can_write: bool,
+    pub can_read_draft: bool,
+    pub can_write_draft: bool,
+}
+
+impl From<&User> for UserAccess {
+    fn from(user: &User) -> Self {
+        Self {
+            assigned_access_levels: user.assigned_access_levels.clone(),
+            can_write: user.can_write,
+            can_read_draft: user.can_read_draft,
+            can_write_draft: user.can_write_draft,
+        }
+    }
+}
+
 /// A long-lived opaque token used to obtain new JWT access tokens.
 ///
 /// The raw token is only returned once at issuance and is never stored.

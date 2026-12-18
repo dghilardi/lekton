@@ -4,7 +4,15 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ssr")]
 use crate::app::AppState;
 #[cfg(feature = "ssr")]
-use crate::server::require_admin_user;
+use crate::{
+    api::{
+        access::{change_user, AccessPolicy},
+        admin::SetUserAccessLevelsRequest,
+    },
+    auth::authorization::Permission,
+    db::audit_repository::Channel,
+    server::{require_admin_user, require_any_user},
+};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdminUserInfo {
@@ -58,10 +66,35 @@ impl AdminUserFilter {
     }
 }
 
+#[cfg(feature = "ssr")]
+impl AdminUserInfo {
+    pub(crate) fn new(u: crate::db::auth_models::User, admin: bool) -> Self {
+        AdminUserInfo {
+            id: u.id,
+            email: u.email,
+            name: u.name,
+            is_admin: u.is_admin,
+            assigned_access_levels: normalize_levels(u.assigned_access_levels),
+            effective_access_levels: normalize_levels(u.effective_access_levels),
+            budget_plan: u.budget_plan.filter(|_| admin),
+            can_write: u.can_write,
+            can_read_draft: u.can_read_draft,
+            can_write_draft: u.can_write_draft,
+            last_login_at: u
+                .last_login_at
+                .filter(|_| admin)
+                .map(|d| d.format("%Y-%m-%d %H:%M").to_string()),
+        }
+    }
+}
+
 #[server(ListAdminUsers, "/api")]
 pub async fn list_admin_users() -> Result<Vec<AdminUserInfo>, ServerFnError> {
     let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
+    let actor = require_any_user(&state).await?;
+    let policy = AccessPolicy::load(&state, &actor, Permission::UsersRead)
+        .await
+        .map_err(ServerFnError::new)?;
 
     let users = state
         .user_repo
@@ -71,21 +104,8 @@ pub async fn list_admin_users() -> Result<Vec<AdminUserInfo>, ServerFnError> {
 
     let mut users: Vec<AdminUserInfo> = users
         .into_iter()
-        .map(|u| AdminUserInfo {
-            id: u.id,
-            email: u.email,
-            name: u.name,
-            is_admin: u.is_admin,
-            assigned_access_levels: normalize_levels(u.assigned_access_levels),
-            effective_access_levels: normalize_levels(u.effective_access_levels),
-            budget_plan: u.budget_plan,
-            can_write: u.can_write,
-            can_read_draft: u.can_read_draft,
-            can_write_draft: u.can_write_draft,
-            last_login_at: u
-                .last_login_at
-                .map(|d| d.format("%Y-%m-%d %H:%M").to_string()),
-        })
+        .filter(|u| policy.admin || !u.is_admin)
+        .map(|u| AdminUserInfo::new(u, policy.admin))
         .collect();
     users.sort_by_key(|u| u.email.to_lowercase());
     Ok(users)
@@ -117,45 +137,28 @@ pub async fn set_admin_user_budget_plan(
 #[server(SetAdminUserAccessLevels, "/api")]
 pub async fn set_admin_user_access_levels(
     user_id: String,
-    assigned: Vec<String>,
+    #[server(default)] assigned: Vec<String>,
     can_write: bool,
     can_read_draft: bool,
     can_write_draft: bool,
 ) -> Result<(), ServerFnError> {
     let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
-
-    for level in &assigned {
-        if !state
-            .access_level_repo
-            .exists(level)
-            .await
-            .map_err(|e| ServerFnError::new(e.to_string()))?
-        {
-            return Err(ServerFnError::new(format!(
-                "Access level '{level}' does not exist"
-            )));
-        }
-    }
-
-    let effective = state
-        .access_level_repo
-        .compute_effective_levels(&assigned)
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?;
-
-    state
-        .user_repo
-        .set_user_access_levels(
-            &user_id,
-            assigned,
-            effective,
-            can_write,
-            can_read_draft,
-            can_write_draft,
-        )
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))
+    let actor = require_any_user(&state).await?;
+    change_user(
+        &state,
+        &actor,
+        Channel::Web,
+        user_id,
+        SetUserAccessLevelsRequest {
+            assigned_access_levels: assigned,
+            can_write: Some(can_write),
+            can_read_draft: Some(can_read_draft),
+            can_write_draft: Some(can_write_draft),
+        },
+    )
+    .await
+    .map(|_| ())
+    .map_err(ServerFnError::new)
 }
 
 #[cfg(test)]

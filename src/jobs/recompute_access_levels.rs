@@ -95,7 +95,7 @@ fn levels_inheriting(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::auth_models::{AccessLevelEntity, User};
+    use crate::db::auth_models::{AccessLevelEntity, User, UserAccess};
     use crate::error::AppError;
     use async_trait::async_trait;
     use chrono::Utc;
@@ -236,22 +236,26 @@ mod tests {
         }
         async fn set_user_access_levels(
             &self,
-            user_id: &str,
-            assigned: Vec<String>,
+            expected: &User,
+            next: &UserAccess,
             effective: Vec<String>,
-            can_write: bool,
-            can_read_draft: bool,
-            can_write_draft: bool,
-        ) -> Result<(), AppError> {
+        ) -> Result<User, AppError> {
             let mut users = self.users.lock().unwrap();
-            if let Some(u) = users.iter_mut().find(|u| u.id == user_id) {
-                u.assigned_access_levels = assigned;
-                u.effective_access_levels = effective;
-                u.can_write = can_write;
-                u.can_read_draft = can_read_draft;
-                u.can_write_draft = can_write_draft;
-            }
-            Ok(())
+            let u = users
+                .iter_mut()
+                .find(|u| {
+                    u.id == expected.id
+                        && u.is_admin == expected.is_admin
+                        && UserAccess::from(*u) == UserAccess::from(expected)
+                })
+                .ok_or_else(|| AppError::Conflict("Account changed".into()))?;
+            u.assigned_access_levels
+                .clone_from(&next.assigned_access_levels);
+            u.effective_access_levels = effective;
+            u.can_write = next.can_write;
+            u.can_read_draft = next.can_read_draft;
+            u.can_write_draft = next.can_write_draft;
+            Ok(u.clone())
         }
         async fn update_user_effective_levels(
             &self,

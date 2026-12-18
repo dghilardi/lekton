@@ -6,11 +6,12 @@ use crate::app::AppState;
 #[cfg(feature = "ssr")]
 use crate::{
     api::{
-        access::{change_level, LevelEdit},
+        access::{change_level, AccessPolicy, LevelEdit},
         admin::UpdateAccessLevelRequest,
     },
+    auth::authorization::Permission,
     db::audit_repository::Channel,
-    server::{require_admin_user, require_any_user},
+    server::require_any_user,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -20,26 +21,26 @@ pub struct AccessLevelInfo {
     pub description: String,
     pub inherits_from: Vec<String>,
     pub is_system: bool,
+    #[serde(default)]
+    pub can_delegate: bool,
 }
 
 #[server(ListAdminAccessLevels, "/api")]
 pub async fn list_admin_access_levels() -> Result<Vec<AccessLevelInfo>, ServerFnError> {
     let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
-
-    let levels = state
-        .access_level_repo
-        .list_all()
+    let actor = require_any_user(&state).await?;
+    let policy = AccessPolicy::load(&state, &actor, Permission::UsersRead)
         .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?;
-
-    Ok(levels
-        .into_iter()
+        .map_err(ServerFnError::new)?;
+    Ok(policy
+        .levels
+        .iter()
         .map(|l| AccessLevelInfo {
-            name: l.name,
-            label: l.label,
-            description: l.description,
-            inherits_from: l.inherits_from,
+            can_delegate: policy.can_delegate(&l.name),
+            name: l.name.clone(),
+            label: l.label.clone(),
+            description: l.description.clone(),
+            inherits_from: l.inherits_from.clone(),
             is_system: l.is_system,
         })
         .collect())

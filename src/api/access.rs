@@ -4,7 +4,9 @@ use crate::app::AppState;
 use crate::auth::authorization::{Permission, Scope};
 use crate::auth::guard::{require_permission, Authority};
 use crate::auth::models::AuthenticatedUser;
-use crate::db::audit_repository::{AccessEvent, CatalogChange, CatalogOperation, Channel, Outcome};
+use crate::db::audit_repository::{
+    AccessChange, AccessEvent, AccessTarget, CatalogChange, CatalogOperation, Channel, Outcome,
+};
 use crate::db::auth_models::AccessLevelEntity;
 use crate::error::AppError;
 use chrono::Utc;
@@ -20,7 +22,7 @@ impl AccessEvent {
         &self,
         state: &AppState,
         outcome: Outcome,
-        change: Option<CatalogChange>,
+        change: Option<AccessChange>,
     ) -> Result<(), AppError> {
         state
             .audit_repo
@@ -40,6 +42,7 @@ impl AccessEvent {
     ) -> Result<T, AppError> {
         let outcome = match &result {
             Ok(_) => Outcome::Applied,
+            Err(AppError::Conflict(_)) => Outcome::Conflict,
             Err(AppError::Forbidden(_)) => Outcome::Denied,
             Err(AppError::BadRequest(_) | AppError::NotFound(_)) => Outcome::Rejected,
             Err(_) => Outcome::Unknown,
@@ -65,11 +68,13 @@ pub(crate) async fn change_level(
         actor_id: actor.user_id.clone(),
         channel,
         action: Permission::AccessLevelsManage,
-        target_level: name.clone(),
-        operation: match edit {
-            LevelEdit::Create(_) => CatalogOperation::Create,
-            LevelEdit::Update(_) => CatalogOperation::Update,
-            LevelEdit::Delete => CatalogOperation::Delete,
+        target: AccessTarget::Catalog {
+            target_level: name.clone(),
+            operation: match edit {
+                LevelEdit::Create(_) => CatalogOperation::Create,
+                LevelEdit::Update(_) => CatalogOperation::Update,
+                LevelEdit::Delete => CatalogOperation::Delete,
+            },
         },
         outcome: Outcome::Requested,
         change: None,
@@ -108,12 +113,12 @@ pub(crate) async fn change_level(
                     .record(
                         state,
                         Outcome::Requested,
-                        Some(CatalogChange {
+                        Some(AccessChange::Catalog(CatalogChange {
                             before,
                             after: None,
                             label_changed: false,
                             description_changed: false,
-                        }),
+                        })),
                     )
                     .await?;
                 repo.delete(&name).await?;
@@ -132,14 +137,14 @@ pub(crate) async fn change_level(
             .record(
                 state,
                 Outcome::Requested,
-                Some(CatalogChange {
+                Some(AccessChange::Catalog(CatalogChange {
                     before,
                     after: Some(level.inherits_from.clone()),
                     label_changed: existing.as_ref().is_some_and(|l| l.label != level.label),
                     description_changed: existing
                         .as_ref()
                         .is_some_and(|l| l.description != level.description),
-                }),
+                })),
             )
             .await?;
         if let Some(old) = existing {
@@ -155,6 +160,192 @@ pub(crate) async fn change_level(
             repo.create(level.clone()).await?;
         }
         Ok(level)
+    }
+    .await;
+    event.finish(state, result).await
+}
+
+use super::admin::SetUserAccessLevelsRequest;
+use crate::auth::authorization::allows;
+use crate::db::auth_models::{User, UserAccess};
+use crate::db::role_repository::Assignments;
+use std::collections::HashSet;
+
+fn denied() -> AppError {
+    AppError::Forbidden("Cannot manage these access levels".into())
+}
+
+/// A snapshot for one operation. Control of a parent never follows from
+/// control of a child, even if the child already inherits that parent.
+pub(crate) struct AccessPolicy {
+    pub admin: bool,
+    pub levels: Vec<AccessLevelEntity>,
+    controlled: HashSet<String>,
+}
+
+impl AccessPolicy {
+    pub async fn load(
+        state: &AppState,
+        actor: &AuthenticatedUser,
+        permission: Permission,
+    ) -> Result<Self, AppError> {
+        let admin = if actor.is_admin && state.demo_mode && actor.user_id == "demo-admin" {
+            true
+        } else {
+            let current = state
+                .user_repo
+                .find_user_by_id(&actor.user_id)
+                .await?
+                .ok_or_else(denied)?;
+            actor.is_admin && current.is_admin
+        };
+        let roles = if admin {
+            Assignments::default()
+        } else {
+            state.role_repo.for_user(&actor.user_id).await?
+        };
+        let now = Utc::now();
+        let levels = state.access_level_repo.list_all().await?;
+        let controlled: HashSet<_> = levels
+            .iter()
+            .filter(|l| {
+                !l.is_system
+                    && allows(
+                        false,
+                        &roles.grants,
+                        permission,
+                        &Scope::AccessLevel(l.name.clone()),
+                        now,
+                    )
+            })
+            .map(|l| l.name.clone())
+            .collect();
+        if !admin && controlled.is_empty() {
+            return Err(denied());
+        }
+        Ok(Self {
+            admin,
+            levels,
+            controlled,
+        })
+    }
+
+    pub fn can_delegate(&self, name: &str) -> bool {
+        if self.admin {
+            return true;
+        }
+        let mut seen = HashSet::new();
+        let mut pending = vec![name];
+        while let Some(node) = pending.pop() {
+            if !seen.insert(node) {
+                continue;
+            }
+            if !self.controlled.contains(node) {
+                return false;
+            }
+            let Some(level) = self.levels.iter().find(|l| l.name == node) else {
+                return false;
+            };
+            pending.extend(level.inherits_from.iter().map(String::as_str));
+        }
+        true
+    }
+
+    fn check_delta(&self, before: &[String], after: &[String]) -> Result<(), AppError> {
+        if self.admin {
+            return Ok(());
+        }
+        let old: HashSet<_> = before.iter().collect();
+        let new: HashSet<_> = after.iter().collect();
+        if new.len() != after.len()
+            || !old
+                .symmetric_difference(&new)
+                .all(|name| self.can_delegate(name))
+        {
+            return Err(denied());
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn change_user(
+    state: &AppState,
+    actor: &AuthenticatedUser,
+    channel: Channel,
+    id: String,
+    req: SetUserAccessLevelsRequest,
+) -> Result<(User, bool), AppError> {
+    let event = AccessEvent {
+        timestamp: Utc::now(),
+        request_id: uuid::Uuid::new_v4().to_string(),
+        actor_id: actor.user_id.clone(),
+        channel,
+        action: Permission::UsersManageAccess,
+        target: AccessTarget::User {
+            target_user_id: id.clone(),
+        },
+        outcome: Outcome::Requested,
+        change: None,
+    };
+    let result = async {
+        let policy = AccessPolicy::load(state, actor, event.action).await?;
+        let user = state
+            .user_repo
+            .find_user_by_id(&id)
+            .await?
+            .ok_or_else(|| AppError::NotFound("User not found".into()))?;
+        let before = UserAccess::from(&user);
+        // Preserve the original REST defaults for Super Admin. Delegated
+        // callers may omit the flags or echo their current values.
+        let after = UserAccess {
+            assigned_access_levels: req.assigned_access_levels,
+            can_write: req.can_write.unwrap_or(!policy.admin && user.can_write),
+            can_read_draft: req
+                .can_read_draft
+                .unwrap_or(!policy.admin && user.can_read_draft),
+            can_write_draft: req
+                .can_write_draft
+                .unwrap_or(!policy.admin && user.can_write_draft),
+        };
+        if !policy.admin
+            && (actor.user_id == id
+                || user.is_admin
+                || after.can_write != before.can_write
+                || after.can_read_draft != before.can_read_draft
+                || after.can_write_draft != before.can_write_draft)
+        {
+            return Err(denied());
+        }
+        policy.check_delta(
+            &before.assigned_access_levels,
+            &after.assigned_access_levels,
+        )?;
+        for name in &after.assigned_access_levels {
+            if !policy.levels.iter().any(|l| l.name == *name) {
+                return Err(AppError::BadRequest(format!(
+                    "Access level '{name}' does not exist"
+                )));
+            }
+        }
+        let effective = state
+            .access_level_repo
+            .compute_effective_levels(&after.assigned_access_levels)
+            .await?;
+        event
+            .record(
+                state,
+                Outcome::Requested,
+                Some(AccessChange::User {
+                    before,
+                    after: after.clone(),
+                }),
+            )
+            .await?;
+        let updated = state
+            .user_repo
+            .set_user_access_levels(&user, &after, effective)
+            .await?;
+        Ok((updated, policy.admin))
     }
     .await;
     event.finish(state, result).await

@@ -1,6 +1,7 @@
 //! Administrative audit records. Keep payloads typed so credentials and raw
 //! request bodies cannot accidentally be serialized by a generic logger.
 use crate::auth::authorization::Permission;
+use crate::db::auth_models::UserAccess;
 use crate::db::role_repository::Assignments;
 use crate::error::AppError;
 use async_trait::async_trait;
@@ -61,11 +62,33 @@ pub struct AccessEvent {
     pub actor_id: String,
     pub channel: Channel,
     pub action: Permission,
-    pub target_level: String,
-    pub operation: CatalogOperation,
+    #[serde(flatten)]
+    pub target: AccessTarget,
     pub outcome: Outcome,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub change: Option<CatalogChange>,
+    pub change: Option<AccessChange>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AccessTarget {
+    Catalog {
+        target_level: String,
+        operation: CatalogOperation,
+    },
+    User {
+        target_user_id: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AccessChange {
+    Catalog(CatalogChange),
+    User {
+        before: UserAccess,
+        after: UserAccess,
+    },
 }
 
 /// Record the graph and which metadata changed, without copying free text.

@@ -258,3 +258,64 @@ async fn web_catalog_deletions_recheck_admin_and_record_the_channel() {
         assert_eq!(events.count_documents(doc! {"actor_id":actor,"outcome":outcome,"channel":"web","target_level":"architect","operation":"delete"}).await.unwrap(),1);
     }
 }
+
+#[tokio::test]
+async fn delegated_web_assignments_support_empty_sets_and_live_revocation() {
+    use lekton::server::users::SetAdminUserAccessLevels;
+    use mongodb::bson::{doc, Document};
+    let env = common::TestEnv::start().await;
+    env.access_level_repo.seed_defaults().await.unwrap();
+    let actor = env.create_test_user("ops", "ops@test.com", false).await;
+    env.create_test_user("staff", "staff@test.com", false).await;
+    let roles = &env.app_state.role_repo;
+    let grant = Grant {
+        role: Role::AccessAdministrator,
+        scope: Scope::AccessLevel("internal".into()),
+        expires_at: None,
+    };
+    assert!(roles.replace_for_user("ops", 0, vec![grant]).await.unwrap());
+    let server = axum_test::TestServer::new(
+        Router::new()
+            .route(SetAdminUserAccessLevels::PATH, post(server_fn))
+            .with_state(env.app_state.clone()),
+    );
+    let web = |extra: &str| {
+        server
+            .post(SetAdminUserAccessLevels::PATH)
+            .add_cookie(env.auth_cookie(&actor))
+            .text(format!(
+                "user_id=staff&can_write=false&can_read_draft=false&can_write_draft=false{extra}"
+            ))
+            .content_type("application/x-www-form-urlencoded")
+    };
+    web("&assigned[0]=internal").await.assert_status_ok();
+    assert!(!web("&assigned[0]=developer")
+        .await
+        .status_code()
+        .is_success());
+    web("").await.assert_status_ok();
+    assert!(env
+        .app_state
+        .user_repo
+        .find_user_by_id("staff")
+        .await
+        .unwrap()
+        .unwrap()
+        .assigned_access_levels
+        .is_empty());
+    assert!(roles.replace_for_user("ops", 1, vec![]).await.unwrap());
+    assert!(!web("&assigned[0]=internal")
+        .await
+        .status_code()
+        .is_success());
+    assert_eq!(
+        env.db
+            .collection::<Document>("audit_events")
+            .count_documents(doc! {
+                "actor_id":"ops", "channel":"web","action":"users.manage_access","outcome":"applied"
+            })
+            .await
+            .unwrap(),
+        2
+    );
+}

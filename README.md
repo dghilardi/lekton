@@ -552,8 +552,11 @@ assignments. To revoke all grants, send an empty array with the current
 revision. An optional `expires_at` is an RFC 3339 timestamp in the future.
 A source-specific grant uses `{"type": "source", "id": "device-service"}`.
 The [role matrix](docs/REQUIREMENTS.md#administrative-permissions) describes
-the intended permissions. Only reindex operations currently consume the new
-grants. Other grants become effective as their endpoints migrate.
+the intended permissions. Global Auditors can read role history and global
+Platform Operators can reindex. In MCP, Feedback Managers and Source
+Maintainers can claim feedback for a document in their scope. Listing
+feedback requires a global grant. See [feedback deliveries](docs/adr/0001-feedback-deliveries.md).
+Other grants become effective as their endpoints migrate.
 Self-assignment and granting Super Admin are forbidden. This endpoint cannot
 change the account's administrator flag or content visibility.
 

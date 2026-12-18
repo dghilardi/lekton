@@ -130,3 +130,97 @@ async fn demoted_admin_cannot_rely_on_a_stale_jwt() {
         .await
         .assert_status(StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn role_audit_rechecks_global_access_and_paginates_tied_timestamps() {
+    use lekton::auth::authorization::Permission;
+    use lekton::db::audit_repository::{AuditEvent, AuditPage, Outcome};
+    use lekton::server::audit::ListRoleAudit;
+
+    let env = common::TestEnv::start().await;
+    lekton::db::migrations::build_plan()
+        .run(env.db.clone())
+        .await
+        .unwrap();
+    let user = env
+        .create_test_user("reader", "reader@test.com", false)
+        .await;
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    let server = axum_test::TestServer::new(
+        Router::new()
+            .route(ListRoleAudit::PATH, post(server_fn))
+            .with_state(env.app_state.clone()),
+    );
+    let query = |before, request_id| {
+        server.post(ListRoleAudit::PATH).form(&ListRoleAudit {
+            actor_id: Some("admin".into()),
+            target_user_id: Some("staff".into()),
+            request_id,
+            before,
+        })
+    };
+    let ts = chrono::Utc::now();
+    for i in 0..28 {
+        env.app_state
+            .audit_repo
+            .append(AuditEvent {
+                timestamp: ts,
+                request_id: format!("req-{i}"),
+                actor_id: if i == 26 { "other" } else { "admin" }.into(),
+                channel: "rest".into(),
+                action: Permission::UsersAssignRoles,
+                target_user_id: if i == 27 { "other" } else { "staff" }.into(),
+                outcome: Outcome::Denied,
+                change: None,
+            })
+            .await
+            .unwrap();
+    }
+    let cookie = env.auth_cookie(&user);
+    let read = |before| query(before, None).add_cookie(cookie.clone());
+    assert!(!query(None, None).await.status_code().is_success());
+    assert!(!read(None).await.status_code().is_success());
+    let assign = |rev, scope| {
+        env.app_state.role_repo.replace_for_user(
+            "reader",
+            rev,
+            vec![Grant {
+                role: Role::Auditor,
+                scope,
+                expires_at: None,
+            }],
+        )
+    };
+    assert!(assign(0, Scope::Source("alpha".into())).await.unwrap());
+    assert!(!read(None).await.status_code().is_success());
+    assert!(assign(1, Scope::Global).await.unwrap());
+    let page = read(None).await.json::<AuditPage>();
+    assert_eq!(page.events.len(), 25);
+    let next = page.next.unwrap();
+    let last = read(Some(next.clone())).await.json::<AuditPage>();
+    assert_eq!(last.events.len(), 1);
+    assert!(last.next.is_none());
+    let ids = page
+        .events
+        .iter()
+        .chain(&last.events)
+        .map(|e| e.request_id.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(ids, (0..26).map(|i| format!("req-{i}")).collect());
+    read(Some("invalid".into()))
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    assert!(env
+        .app_state
+        .role_repo
+        .replace_for_user("reader", 2, vec![])
+        .await
+        .unwrap());
+    assert!(!read(Some(next)).await.status_code().is_success());
+    let admin_page = query(None, Some("req-4".into()))
+        .add_cookie(env.auth_cookie(&admin))
+        .await
+        .json::<AuditPage>();
+    assert_eq!(admin_page.events.len(), 1);
+    assert_eq!(admin_page.events[0].request_id, "req-4");
+}

@@ -1,4 +1,5 @@
 pub mod access_levels;
+pub mod audit;
 pub mod auth_fns;
 pub mod custom_css;
 pub mod docs;

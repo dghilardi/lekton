@@ -102,6 +102,11 @@ never retry it against a newer revision.
 
 #### Audit of administrative role changes
 
+Super Admins and global Auditors may read role events. A source grant cannot
+expose changes spanning other sources. Check the current grants on each
+page. Support exact actor, target user and request ID filters and return up
+to 25 records ordered by descending timestamp and MongoDB document ID.
+
 Authenticated role changes append typed records to `audit_events`. Records
 identify the actor, target user, action, channel, UTC time and request ID.
 Refusals omit the supplied grants. Before replacing roles, persist a requested

@@ -738,3 +738,35 @@ async fn migration_025_turns_claims_into_deliveries_that_guarded_writes_and_reop
         DocumentationFeedbackStatus::InProgress
     );
 }
+
+#[tokio::test]
+async fn migration_026_adds_audit_indexes_alongside_feedback_deliveries() {
+    let env = common::TestEnv::start().await;
+    run_plan(&env.db).await;
+    run_plan(&env.db).await;
+
+    let migrations = env.db.collection::<mongodb::bson::Document>("__migrations");
+    for id in [
+        "025_migrate_feedback_claims_to_deliveries",
+        "026_add_role_audit_indexes",
+    ] {
+        assert_eq!(
+            migrations
+                .count_documents(doc! { "change_id": id })
+                .await
+                .unwrap(),
+            1,
+            "expected one entry for {id}"
+        );
+    }
+
+    let names = index_names(&env.db, "audit_events").await;
+    for name in [
+        "action_1_timestamp_-1__id_-1",
+        "action_1_actor_id_1_timestamp_-1__id_-1",
+        "action_1_target_user_id_1_timestamp_-1__id_-1",
+        "request_id_1",
+    ] {
+        assert!(names.iter().any(|n| n == name), "missing {name}: {names:?}");
+    }
+}

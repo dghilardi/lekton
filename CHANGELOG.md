@@ -20,6 +20,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Allow global Auditors and Super Admins to query paginated role history.
+
 - Edit administrative grants, source scopes and UTC expiries in User Management.
 
 - Administrators can complete a pending documentation feedback delivery by hand from the feedback page, with a required note, for example when a squash merge dropped its trailer. The page shows who completed each delivery, and when.

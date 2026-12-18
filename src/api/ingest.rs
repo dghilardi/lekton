@@ -870,6 +870,9 @@ mod tests {
         async fn exists(&self, _name: &str) -> Result<bool, AppError> {
             Ok(true)
         }
+        async fn references(&self, _name: &str) -> Result<Vec<&'static str>, AppError> {
+            Ok(vec![])
+        }
         async fn seed_defaults(&self) -> Result<(), AppError> {
             Ok(())
         }

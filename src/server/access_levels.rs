@@ -25,6 +25,9 @@ pub struct AccessLevelInfo {
     pub can_delegate: bool,
     #[serde(default)]
     pub can_receive: bool,
+    /// Deletion still fails while anything refers to the level.
+    #[serde(default)]
+    pub can_delete: bool,
 }
 
 #[server(ListAdminAccessLevels, "/api")]
@@ -40,6 +43,7 @@ pub async fn list_admin_access_levels() -> Result<Vec<AccessLevelInfo>, ServerFn
         .map(|l| AccessLevelInfo {
             can_delegate: policy.can_delegate(&l.name),
             can_receive: policy.can_receive(l),
+            can_delete: !l.is_system && policy.controls(&l.name),
             name: l.name.clone(),
             label: l.label.clone(),
             description: l.description.clone(),

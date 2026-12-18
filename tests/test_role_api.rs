@@ -252,7 +252,7 @@ async fn delegated_creation_is_empty_audited_and_cannot_outlive_the_grant() {
     response.assert_status(StatusCode::CREATED);
     let body: Value = response.json();
     let name = body["name"].as_str().unwrap();
-    assert!(name.starts_with("docs-"));
+    assert_eq!(name, "docs");
     assert_eq!(body["inherits_from"], json!([]));
     let current = roles.for_user("ops").await.unwrap();
     assert_eq!(current.revision, 2);
@@ -288,4 +288,102 @@ async fn delegated_creation_is_empty_audited_and_cannot_outlive_the_grant() {
         .json(&json!({"assigned_access_levels":[]}))
         .await
         .assert_status(StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn levels_are_deleted_only_when_unused_and_never_reclaimed_by_delegates() {
+    use lekton::auth::authorization::{Grant, Role, Scope};
+    let env = common::TestEnv::start().await;
+    env.access_level_repo.seed_defaults().await.unwrap();
+    let actor = env.create_test_user("ops", "ops@test.com", false).await;
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    env.create_test_user("staff", "staff@test.com", false).await;
+    let server = env.server_permissive();
+    let roles = &env.app_state.role_repo;
+    let grant = Grant {
+        role: Role::AccessAdministrator,
+        scope: Scope::AccessLevel("internal".into()),
+        expires_at: None,
+    };
+    assert!(roles.replace_for_user("ops", 0, vec![grant]).await.unwrap());
+    let create = |user, name: &str| {
+        server
+            .post("/api/v1/admin/access-levels")
+            .add_cookie(env.auth_cookie(user))
+            .json(&json!({"name":name,"label":name,"description":"","inherits_from":[]}))
+    };
+    let delete = |user, name: &str| {
+        server
+            .delete(&format!("/api/v1/admin/access-levels/{name}"))
+            .add_cookie(env.auth_cookie(user))
+    };
+    let assign = |levels: Value| {
+        server
+            .put("/api/v1/admin/users/staff/access-levels")
+            .add_cookie(env.auth_cookie(&actor))
+            .json(&json!({ "assigned_access_levels": levels }))
+    };
+
+    // A delegate deletes a mistaken level while it is unused, and its grant goes too.
+    create(&actor, "portal")
+        .await
+        .assert_status(StatusCode::CREATED);
+    assign(json!(["portal"])).await.assert_status_ok();
+    delete(&actor, "portal")
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    assign(json!([])).await.assert_status_ok();
+    delete(&actor, "portal")
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    let current = roles.for_user("ops").await.unwrap();
+    assert_eq!(current.grants.len(), 1);
+    assert!(roles
+        .holders(&Scope::AccessLevel("portal".into()))
+        .await
+        .unwrap()
+        .is_empty());
+    let events = env.db.collection::<Document>("audit_events");
+    let deleted = events
+        .find_one(doc! {"target_level":"portal", "operation":"delete", "outcome":"applied"})
+        .await
+        .unwrap()
+        .unwrap();
+    let request_id = deleted.get_str("request_id").unwrap();
+    assert_eq!(
+        events
+            .count_documents(doc! {"request_id":request_id, "action":"users.assign_roles", "target_user_id":"ops", "outcome":"applied"})
+            .await
+            .unwrap(),
+        1
+    );
+    // Uncontrolled and system levels stay out of reach; used ones stay put.
+    for name in ["developer", "public"] {
+        delete(&actor, name)
+            .await
+            .assert_status(StatusCode::FORBIDDEN);
+    }
+    delete(&actor, "internal")
+        .await
+        .assert_status(StatusCode::CONFLICT);
+
+    // A name still used by old records is reserved for Super Admins.
+    env.db
+        .collection::<Document>("documents")
+        .insert_one(doc! {"slug":"legacy-doc", "access_level":"legacy"})
+        .await
+        .unwrap();
+    let response = create(&actor, "legacy").await;
+    response.assert_status(StatusCode::CONFLICT);
+    assert!(response.text().contains("documents"));
+    create(&actor, "portal")
+        .await
+        .assert_status(StatusCode::CREATED);
+    create(&admin, "legacy")
+        .await
+        .assert_status(StatusCode::CREATED);
+    delete(&admin, "legacy")
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    assert!(env.access_level_repo.exists("legacy").await.unwrap());
 }

@@ -85,7 +85,12 @@ grants and enforces the policy, its existing admin requirement stays in effect.
 
 Search, RAG and schema reindex operations accept a global Platform Operator
 grant on both REST and Leptos. They reload the account and grants on each
-request. The existing admin UI remains restricted during rollout.
+request. The account menu offers Index Management to
+operators when at least one index is enabled. Other admin sections stay
+restricted. Render the signed-in menu from the session alone. After hydration,
+load delegated links separately for the current reader. A slow or failed grant
+lookup must leave the account menu usable and keep delegated links hidden.
+Navigation hints never authorize a server operation.
 MongoDB stores a versioned set of grants per user in `role_assignments`,
 keyed by `user:<id>`. Replacements must match the current revision, starting
 at zero for a missing record. Revoking the final grant retains the revision.

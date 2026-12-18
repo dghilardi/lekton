@@ -543,3 +543,73 @@ async fn admin_non_admin_cannot_manage_tokens() {
 
     response.assert_status_forbidden();
 }
+
+#[tokio::test]
+async fn catalog_audit_correlates_changes_without_copying_free_text() {
+    use mongodb::bson::{doc, Document};
+    let env = common::TestEnv::start().await;
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    let user = env.create_test_user("user", "user@test.com", false).await;
+    let server = env.server_permissive();
+    let path = "/api/v1/admin/access-levels";
+    let body = json!({"name":"  Team ", "label":"Private label", "description":"Private details"});
+    server
+        .post(path)
+        .add_cookie(env.auth_cookie(&user))
+        .json(&body)
+        .await
+        .assert_status(axum::http::StatusCode::FORBIDDEN);
+    server
+        .post(path)
+        .add_cookie(env.auth_cookie(&admin))
+        .json(&body)
+        .await
+        .assert_status(axum::http::StatusCode::CREATED);
+    server
+        .put(&format!("{path}/team"))
+        .add_cookie(env.auth_cookie(&admin))
+        .json(&json!({"label":"New","description":"Private details"}))
+        .await
+        .assert_status_ok();
+    server
+        .delete(&format!("{path}/team"))
+        .add_cookie(env.auth_cookie(&admin))
+        .await
+        .assert_status(axum::http::StatusCode::NO_CONTENT);
+    let events = env.db.collection::<Document>("audit_events");
+    assert_eq!(
+        events
+            .count_documents(
+                doc! {"actor_id":"user", "outcome":"denied", "change":{"$exists":false}}
+            )
+            .await
+            .unwrap(),
+        1
+    );
+    for operation in ["create", "update", "delete"] {
+        let event = events.find_one(doc! {"actor_id":"admin", "action":"access_levels.manage", "channel":"rest", "target_level":"team", "operation":operation,"outcome":"requested"}).await.unwrap().unwrap();
+        assert!(!event.to_string().contains("Private"));
+        if operation == "update" {
+            let change = event.get_document("change").unwrap();
+            assert!(change.get_bool("label_changed").unwrap());
+            assert!(!change.get_bool("description_changed").unwrap());
+        }
+        assert_eq!(
+            events
+                .count_documents(
+                    doc! {"request_id":event.get_str("request_id").unwrap(),"outcome":"applied"}
+                )
+                .await
+                .unwrap(),
+            1
+        );
+    }
+    assert!(env
+        .app_state
+        .audit_repo
+        .role_history(None, None, None, None)
+        .await
+        .unwrap()
+        .events
+        .is_empty());
+}

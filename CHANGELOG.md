@@ -20,6 +20,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Record access level creation, updates and deletion from REST and the admin panel in the administrative audit log.
+
 - Show role history, request outcomes and proposed changes in the account menu.
 
 - Allow global Auditors and Super Admins to query paginated role history.

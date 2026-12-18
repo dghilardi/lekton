@@ -38,6 +38,45 @@ pub struct RoleChange {
     pub after: Assignments,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    Rest,
+    Web,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogOperation {
+    Create,
+    Update,
+    Delete,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AccessEvent {
+    #[serde(with = "crate::db::bson_datetime")]
+    pub timestamp: DateTime<Utc>,
+    pub request_id: String,
+    pub actor_id: String,
+    pub channel: Channel,
+    pub action: Permission,
+    pub target_level: String,
+    pub operation: CatalogOperation,
+    pub outcome: Outcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<CatalogChange>,
+}
+
+/// Record the graph and which metadata changed, without copying free text.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CatalogChange {
+    pub before: Option<Vec<String>>,
+    pub after: Option<Vec<String>>,
+    pub label_changed: bool,
+    pub description_changed: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuditPage {
     pub events: Vec<AuditEvent>,
@@ -47,6 +86,8 @@ pub struct AuditPage {
 #[async_trait]
 pub trait AuditRepository: Send + Sync {
     async fn append(&self, event: AuditEvent) -> Result<(), AppError>;
+
+    async fn append_access(&self, event: AccessEvent) -> Result<(), AppError>;
 
     async fn role_history(
         &self,
@@ -76,6 +117,14 @@ impl MongoAuditRepository {
 impl AuditRepository for MongoAuditRepository {
     async fn append(&self, event: AuditEvent) -> Result<(), AppError> {
         self.events.insert_one(event).await?;
+        Ok(())
+    }
+
+    async fn append_access(&self, event: AccessEvent) -> Result<(), AppError> {
+        self.events
+            .clone_with_type::<AccessEvent>()
+            .insert_one(event)
+            .await?;
         Ok(())
     }
 

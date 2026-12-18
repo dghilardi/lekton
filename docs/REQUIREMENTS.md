@@ -122,6 +122,16 @@ revision and grants. A missing outcome is never proof of success.
 The application exposes no update or deletion operations for audit events.
 There is no automatic expiration in this first release.
 
+#### Audit of access levels
+
+Super Admins manage the access level catalog. REST and Leptos check the
+current account before creating, updating or deleting a level. Both record
+`access_levels.manage` in `audit_events` with the operation and level name.
+The required intent includes observed and proposed parent lists and indicates
+whether the label or description changed. Free text is excluded. The outcome
+uses the same request ID. Check the current graph if the outcome is missing
+or unknown. Role History only returns role assignments.
+
 ### 4.2. Ingestion Pipeline (The "write" path)
 
 The system supports two methods of ingestion:

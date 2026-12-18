@@ -100,6 +100,15 @@ impl lekton::db::audit_repository::AuditRepository for BrokenAudit {
         unreachable!("role writes must not read audit history")
     }
 
+    async fn append_access(
+        &self,
+        _: lekton::db::audit_repository::AccessEvent,
+    ) -> Result<(), lekton::error::AppError> {
+        Err(lekton::error::AppError::Database(
+            "audit unavailable".into(),
+        ))
+    }
+
     async fn append(
         &self,
         _: lekton::db::audit_repository::AuditEvent,
@@ -123,8 +132,19 @@ async fn role_writes_fail_closed_if_the_audit_request_cannot_be_recorded() {
                 "/roles/{user_id}",
                 axum::routing::put(lekton::api::roles::put_roles),
             )
+            .route(
+                "/levels",
+                axum::routing::post(lekton::api::admin::create_access_level_handler),
+            )
             .with_state(state),
     );
+    server
+        .post("/levels")
+        .add_cookie(env.auth_cookie(&admin))
+        .json(&json!({"name":"blocked","label":"Test","description":""}))
+        .await
+        .assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!env.access_level_repo.exists("blocked").await.unwrap());
     server
         .put("/roles/staff")
         .add_cookie(env.auth_cookie(&admin))

@@ -566,6 +566,12 @@ Other grants become effective as their endpoints migrate.
 Self-assignment and granting Super Admin are forbidden. This endpoint cannot
 change the account's administrator flag or content visibility.
 
+Open **User Management** in the account menu to assign levels, or
+**Access Levels** to create a level or change inheritance. To share
+`infra-docs` with `cloud-developer`, edit `cloud-developer` and select
+`infra-docs` under **Inherits from**. **Delete** appears on the levels you
+control and succeeds only while nothing uses them.
+
 An Access Administrator can replace an ordinary user's assigned levels
 with `PUT /api/v1/admin/users/{id}/access-levels`. Send the full
 `assigned_access_levels` array, retaining unrelated assignments. Omit

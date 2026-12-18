@@ -20,6 +20,8 @@ use crate::auth::refresh_client::with_auth_retry;
 
 #[component]
 pub fn AccessLevelManager() -> impl IntoView {
+    let actor = expect_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
+    let is_admin = move || actor.with(|user| user.as_ref().is_some_and(|u| u.is_admin));
     let (refresh, set_refresh) = signal(0u32);
 
     let levels_resource = LocalResource::new(move || {
@@ -118,6 +120,7 @@ pub fn AccessLevelManager() -> impl IntoView {
                                             children=move |level| {
                                                 let name = level.name.clone();
                                                 let name_for_edit = name.clone();
+                                                let can_receive = level.can_receive;
                                                 let name_for_del = name.clone();
                                                 let confirm_open = RwSignal::new(false);
                                                 let name_for_memo = name.clone();
@@ -131,7 +134,7 @@ pub fn AccessLevelManager() -> impl IntoView {
                                                         <div class="flex items-center gap-3 p-4 bg-base-100">
                                                             <div class="flex-1 min-w-0">
                                                                 <div class="flex items-center gap-2 flex-wrap">
-                                                                    <span class="font-mono text-sm font-semibold">{level.name.clone()}</span>
+                                                                    <span class="font-mono text-sm font-semibold break-all">{level.name.clone()}</span>
                                                                     <span class="text-base-content/70 text-sm">{level.label.clone()}</span>
                                                                     {if level.is_system {
                                                                         view! { <span class="badge badge-warning badge-sm">"system"</span> }.into_any()
@@ -156,6 +159,7 @@ pub fn AccessLevelManager() -> impl IntoView {
                                                             <div class="flex gap-2 shrink-0">
                                                                 <button
                                                                     class="btn btn-ghost btn-xs"
+                                                                    disabled=!can_receive
                                                                     on:click=move |_| {
                                                                         if is_editing.get() {
                                                                             editing.set(None);
@@ -169,7 +173,7 @@ pub fn AccessLevelManager() -> impl IntoView {
                                                                 >
                                                                     {move || if is_editing.get() { "✕" } else { "Edit" }}
                                                                 </button>
-                                                                {if !level.is_system {
+                                                                {if level.can_delete {
                                                                     let del_name = name_for_del.clone();
                                                                     view! {
                                                                         <button
@@ -180,7 +184,7 @@ pub fn AccessLevelManager() -> impl IntoView {
                                                                             open=confirm_open
                                                                             id=format!("delete-level-{del_name}")
                                                                             title=format!("Delete the \u{201c}{del_name}\u{201d} access level?")
-                                                                            message="Documents and users tagged with it are not changed. This cannot be undone."
+                                                                            message="Only a level that no document, user or other level uses can be deleted. Grants on it are removed. This cannot be undone."
                                                                             confirm_label="Delete level"
                                                                             on_cancel=Callback::new(move |_| confirm_open.set(false))
                                                                             on_confirm=Callback::new(move |_| {
@@ -210,6 +214,7 @@ pub fn AccessLevelManager() -> impl IntoView {
                                                                         <input
                                                                             type="text"
                                                                             class="input input-sm input-bordered mt-1 w-full"
+                                                                            disabled=move || !is_admin()
                                                                             prop:value=move || edit_label.get()
                                                                             on:input=move |e| edit_label.set(event_target_value(&e))
                                                                         />
@@ -219,6 +224,7 @@ pub fn AccessLevelManager() -> impl IntoView {
                                                                         <input
                                                                             type="text"
                                                                             class="input input-sm input-bordered mt-1 w-full"
+                                                                            disabled=move || !is_admin()
                                                                             prop:value=move || edit_description.get()
                                                                             on:input=move |e| edit_description.set(event_target_value(&e))
                                                                         />
@@ -235,6 +241,7 @@ pub fn AccessLevelManager() -> impl IntoView {
                                                                                     <input
                                                                                         type="checkbox"
                                                                                         class="checkbox checkbox-xs"
+                                                                                        disabled=!l.can_delegate
                                                                                         prop:checked=move || edit_inherits.get().contains(&lname)
                                                                                         on:change=move |e| {
                                                                                             let checked = event_target_checked(&e);
@@ -283,6 +290,9 @@ pub fn AccessLevelManager() -> impl IntoView {
                     <Show when=move || show_create.get()>
                         <div class="space-y-3">
                             <h3 class="font-semibold text-sm">"Create Access Level"</h3>
+                            <Show when=move || !is_admin()>
+                                <p class="text-sm text-base-content/75">"New levels start empty. You can manage the level until your longest current access delegation expires, and delete it while nothing uses it."</p>
+                            </Show>
                             <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
                                 <label class="form-control">
                                     <span class="label-text text-xs font-medium">"Name (slug)"</span>
@@ -313,20 +323,22 @@ pub fn AccessLevelManager() -> impl IntoView {
                                     />
                                 </label>
                             </div>
-                            <div>
-                                <span class="label-text text-xs font-medium">"Inherits from (comma-separated names)"</span>
-                                <input
-                                    type="text"
-                                    class="input input-sm input-bordered mt-1 w-full"
-                                    placeholder="e.g. internal,developer"
-                                    on:input=move |e| {
-                                        let val = event_target_value(&e);
-                                        new_inherits.set(
-                                            val.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
-                                        );
-                                    }
-                                />
-                            </div>
+                            <Show when=is_admin>
+                                <div>
+                                    <span class="label-text text-xs font-medium">"Inherits from (comma-separated names)"</span>
+                                    <input
+                                        type="text"
+                                        class="input input-sm input-bordered mt-1 w-full"
+                                        placeholder="e.g. internal,developer"
+                                        on:input=move |e| {
+                                            let val = event_target_value(&e);
+                                            new_inherits.set(
+                                                val.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+                                            );
+                                        }
+                                    />
+                                </div>
+                            </Show>
                             <div class="flex gap-2">
                                 <button class="btn btn-primary btn-sm" on:click=move |_| { create_action.dispatch(()); }>"Create"</button>
                                 <button class="btn btn-ghost btn-sm" on:click=move |_| show_create.set(false)>"Cancel"</button>

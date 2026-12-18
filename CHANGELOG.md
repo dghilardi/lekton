@@ -24,6 +24,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Show User Management and Access Levels to scoped Access Administrators and restrict the available controls to their grants.
+
 - Let Access Administrators create empty access levels under the name they choose, and delete unused levels they control. Names still used by older records are refused, and the creator receives an audited, revocable grant on each new level.
 
 - Allow Access Administrators to grant controlled levels through inheritance with checks for indirect self-access.

@@ -163,3 +163,37 @@ async fn role_writes_fail_closed_if_the_audit_request_cannot_be_recorded() {
         0
     );
 }
+
+#[tokio::test]
+async fn access_delegation_requires_an_exact_existing_non_system_level() {
+    let env = common::TestEnv::start().await;
+    env.access_level_repo.seed_defaults().await.unwrap();
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    env.create_test_user("staff", "staff@test.com", false).await;
+    let server = env.server_permissive();
+    let path = "/api/v1/admin/users/staff/roles";
+    let put = |scope: Value| {
+        server
+            .put(path)
+            .add_cookie(env.auth_cookie(&admin))
+            .json(&json!({"revision":0, "grants":[{"role":"access_administrator","scope":scope}]}))
+    };
+    for scope in [
+        json!({"type":"global"}),
+        json!({"type":"source","id":"developer"}),
+        json!({"type":"access_level","id":"public"}),
+        json!({"type":"access_level","id":"missing"}),
+    ] {
+        put(scope).await.assert_status(StatusCode::BAD_REQUEST);
+    }
+    let level = json!({"type":"access_level","id":"developer"});
+    put(level.clone())
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    let response: Value = server
+        .get(path)
+        .add_cookie(env.auth_cookie(&admin))
+        .await
+        .json();
+    assert_eq!(response["grants"][0]["scope"], level);
+}

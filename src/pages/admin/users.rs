@@ -190,6 +190,7 @@ pub fn UserManager() -> impl IntoView {
                                             let is_editing = Memo::new(move |_| {
                                                 editing.get().as_deref() == Some(uid_for_memo.as_str())
                                             });
+                                            let role_levels = StoredValue::new(levels.iter().filter(|l| !l.is_system).map(|l| l.name.clone()).collect::<Vec<_>>());
                                             let all_levels = levels.clone();
                                             let all_plans = plans.clone();
 
@@ -261,7 +262,7 @@ pub fn UserManager() -> impl IntoView {
                                                     </div>
 
                                                     <Show when=move || roles_open.get() && can_edit_roles()>
-                                                        <super::roles::RoleEditor user_id=role_target.get_value() />
+                                                        <super::roles::RoleEditor user_id=role_target.get_value() levels=role_levels.get_value() />
                                                     </Show>
 
                                                     <Show when=move || is_editing.get()>

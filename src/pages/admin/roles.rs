@@ -18,7 +18,11 @@ pub(super) fn describe(grant: &Grant) -> String {
         .find(|r| r.0 == grant.role)
         .map_or("Unknown role", |r| r.1);
     let scope = match &grant.scope {
+        Scope::Global if grant.role == Role::AccessAdministrator => {
+            "Inactive global grant (replace with a level)".to_owned()
+        }
         Scope::Global => "Global".to_owned(),
+        Scope::AccessLevel(name) => format!("Access level {name}"),
         Scope::Source(id) => format!("Source {id}"),
     };
     let expiry = grant
@@ -35,7 +39,7 @@ fn new_grant(
     existing: &[Grant],
 ) -> Result<Grant, &'static str> {
     if !role.supports(&scope) {
-        return Err("Enter an exact source ID without padding or wildcards.");
+        return Err("Choose a valid scope for this role.");
     }
     if existing.iter().any(|g| g.role == role && g.scope == scope) {
         return Err("Remove the existing grant before replacing it.");
@@ -102,7 +106,9 @@ async fn request(id: &str, next: Option<&Assignments>) -> Result<Reply, ServerFn
 }
 
 #[component]
-pub fn RoleEditor(user_id: String) -> impl IntoView {
+pub fn RoleEditor(user_id: String, levels: Vec<String>) -> impl IntoView {
+    let levels = StoredValue::new(levels);
+    let level = RwSignal::new(String::new());
     let saved = RwSignal::new(None::<Assignments>);
     let draft = RwSignal::new(Vec::<Grant>::new());
     let error = RwSignal::new(None::<&'static str>);
@@ -151,7 +157,9 @@ pub fn RoleEditor(user_id: String) -> impl IntoView {
     let add = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let Some(role) = role.get() else { return };
-        let scope = if scoped.get() {
+        let scope = if role == Role::AccessAdministrator {
+            Scope::AccessLevel(level.get())
+        } else if scoped.get() {
             Scope::Source(source.get())
         } else {
             Scope::Global
@@ -197,6 +205,7 @@ pub fn RoleEditor(user_id: String) -> impl IntoView {
                                 let index = event_target_value(&ev).parse::<usize>().ok();
                                 role.set(index.and_then(|i| ROLES.get(i)).map(|r| r.0));
                                 scoped.set(false);
+                                level.set(String::new());
                             }>
                                 <option value="">"Choose role"</option>
                                 {ROLES.into_iter().enumerate().map(|(i,(_,name))| view! {
@@ -204,6 +213,8 @@ pub fn RoleEditor(user_id: String) -> impl IntoView {
                                 }).collect_view()}
                             </select>
                         </label>
+                        <Show when=move || role.get() == Some(Role::AccessAdministrator)
+                            fallback=move || view! {
                         <label class="grid gap-1 text-xs">"Scope"
                             <select class="select select-sm w-auto"
                                 disabled=move || !role.get().is_some_and(|r| r.scope_kinds().contains(&ScopeKind::Source))
@@ -213,6 +224,17 @@ pub fn RoleEditor(user_id: String) -> impl IntoView {
                                 <option value="source">"Source"</option>
                             </select>
                         </label>
+                            }>
+                            <label class="grid gap-1 text-xs">"Access level"
+                                <select class="select select-sm" required prop:value=move || level.get()
+                                    on:change=move |ev| level.set(event_target_value(&ev))>
+                                    <option value="">"Choose level"</option>
+                                    {levels.get_value().into_iter().map(|name| view! {
+                                        <option value=name.clone()>{name.clone()}</option>
+                                    }).collect_view()}
+                                </select>
+                            </label>
+                        </Show>
                         <Show when=move || scoped.get()>
                             <label class="grid gap-1 text-xs min-w-0">"Source ID"
                                 <input class="input input-sm" required bind:value=source />
@@ -250,6 +272,15 @@ mod tests {
     use super::*;
     #[test]
     fn editor_preserves_exact_scopes_and_checks_expiry() {
+        assert!(new_grant(Role::AccessAdministrator, Scope::Global, "", &[]).is_err());
+        let access = new_grant(
+            Role::AccessAdministrator,
+            Scope::AccessLevel("infra".into()),
+            "",
+            &[],
+        )
+        .unwrap();
+        assert!(describe(&access).contains("Access level infra"));
         let source = Scope::Source("alpha".into());
         let grant = new_grant(Role::Auditor, source.clone(), "2099-12-01T22:30", &[]).unwrap();
         assert_eq!(

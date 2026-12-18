@@ -551,6 +551,12 @@ A successful write returns 204. On 409, reload and reconcile the changed
 assignments. To revoke all grants, send an empty array with the current
 revision. An optional `expires_at` is an RFC 3339 timestamp in the future.
 A source-specific grant uses `{"type": "source", "id": "device-service"}`.
+For Access Administrator use one grant per access level, for example
+`{"role":"access_administrator","scope":{"type":"access_level","id":"developer"}}`.
+Only existing non-system levels are valid. Replace any previous global
+Access Administrator grants with explicit levels. Global grants for that
+role are inactive and must be removed before saving.
+
 The [role matrix](docs/REQUIREMENTS.md#administrative-permissions) describes
 the intended permissions. Global Auditors can read role history and global
 Platform Operators can reindex. In MCP, Feedback Managers and Source

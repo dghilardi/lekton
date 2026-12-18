@@ -124,7 +124,7 @@ pub struct SyncReference {
 /// Who completed a delivery, and from which sync.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeliveryCompletion {
-    /// Service token name for a sync.
+    /// Service token name for a sync, user id when completed by hand.
     pub completed_by: String,
     /// Source the completing sync came from.
     #[serde(default)]
@@ -133,6 +133,9 @@ pub struct DeliveryCompletion {
     pub reference: Option<SyncReference>,
     #[serde(with = "crate::db::bson_datetime")]
     pub completed_at: DateTime<Utc>,
+    /// Why a delivery was completed by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -529,6 +532,7 @@ mod tests {
             source_id: Some("docs".into()),
             reference: None,
             completed_at: Utc::now(),
+            note: None,
         }
     }
 

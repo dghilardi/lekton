@@ -32,6 +32,14 @@ esac
 docker run --rm "$PREFIX:cli" --help >/dev/null
 docker run --rm "$PREFIX:ci" --help >/dev/null
 docker run --rm --entrypoint sh "$PREFIX:ci" -c 'lekton-sync --help >/dev/null'
+# The CI image reads delivery trailers with git, from a workspace owned by
+# another user.
+docker run --rm --entrypoint sh "$PREFIX:ci" -c '
+  set -e
+  git init -q /tmp/repo
+  git -C /tmp/repo -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init
+  chown -R 4242 /tmp/repo
+  git -C /tmp/repo rev-parse HEAD >/dev/null'
 
 docker network create "$PREFIX" >/dev/null
 docker run -d --name "$PREFIX-mongo" --network "$PREFIX" mongo:7 >/dev/null
@@ -53,4 +61,4 @@ for path in / /pkg/lekton.wasm /pkg/lekton.js /pkg/lekton.css \
   docker exec "$PREFIX-server" curl -sf -o /dev/null "http://localhost:3000$path"
 done
 docker exec "$PREFIX-server" test -r /usr/lib/libpdfium.so
-echo "Release images serve SSR pages and static assets; both CLI images run successfully."
+echo "Release images serve SSR pages and static assets; both CLI images run successfully, and the CI image has git."

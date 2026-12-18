@@ -19,6 +19,47 @@ pub struct SyncRequest {
     pub dry_run: bool,
 }
 
+// ── Documentation feedback deliveries ─────────────────────────────────────────
+
+/// Where a sync stopped, e.g. `{"type": "git-commit", "value": "<sha>"}`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct SyncReference {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub value: String,
+}
+
+#[derive(Serialize)]
+pub struct LastSyncRequest {
+    pub service_token: String,
+    pub source_id: String,
+}
+
+#[derive(Deserialize)]
+pub struct LastSyncResponse {
+    pub reference: Option<SyncReference>,
+}
+
+#[derive(Serialize)]
+pub struct CompleteDeliveriesRequest {
+    pub service_token: String,
+    pub source_id: String,
+    pub reference: SyncReference,
+    pub delivery_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct CompleteDeliveriesResponse {
+    pub completed: Vec<String>,
+    pub skipped: Vec<SkippedDelivery>,
+}
+
+#[derive(Deserialize)]
+pub struct SkippedDelivery {
+    pub id: String,
+    pub reason: String,
+}
+
 // ── Release promotion ─────────────────────────────────────────────────────────
 
 #[derive(Serialize)]

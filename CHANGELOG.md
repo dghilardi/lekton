@@ -18,6 +18,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Administrators can complete a pending documentation feedback delivery by hand from the feedback page, with a required note, for example when a squash merge dropped its trailer. The page shows who completed each delivery, and when.
+
 - `lekton-sync` completes documentation feedback deliveries. After a successful sync it reads the commit messages since the source's last sync, or the last `history.max_scan` commits (default 100), and reports every `Lekton-Delivery:` line. `history.provider` in `.lekton.yml` selects `git` (the default when available) or `none`; an explicit `git` that cannot be used fails the sync. `--dry-run` lists the deliveries it would complete. The `lekton-sync-ci` image now ships `git` and trusts the mounted workspace; the distroless image stays without it.
 
 - `POST /api/v1/deliveries/complete` completes the documentation feedback deliveries a sync names, records the service token, source and sync reference, and resolves items in review once nothing is left pending. Unknown or finished deliveries are reported as skipped, so retries are safe. `POST /api/v1/deliveries/last-sync` returns where the source's last sync stopped. Both need a writable service token.

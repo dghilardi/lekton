@@ -122,6 +122,7 @@ pub async fn process_complete_deliveries(
         source_id: Some(source_id.to_string()),
         reference: request.reference.clone(),
         completed_at: chrono::Utc::now(),
+        note: None,
     };
     let mut ids: Vec<&str> = request
         .delivery_ids

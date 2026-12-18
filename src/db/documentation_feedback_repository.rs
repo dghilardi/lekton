@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 
 use crate::db::documentation_feedback_models::{
-    DocumentationFeedback, DocumentationFeedbackKind, DocumentationFeedbackStatus,
+    DocumentationFeedback, DocumentationFeedbackKind, DocumentationFeedbackStatus, SyncReference,
 };
 use crate::error::AppError;
 
@@ -10,7 +10,7 @@ pub struct DocumentationFeedbackListParams {
     pub query: Option<String>,
     pub kind: Option<DocumentationFeedbackKind>,
     pub status: Option<DocumentationFeedbackStatus>,
-    /// Filter to items whose claim delivers to this source id.
+    /// Filter to items with a delivery to this source id.
     pub delivery_source_id: Option<String>,
     pub page: u64,
     pub per_page: u64,
@@ -48,37 +48,52 @@ pub trait DocumentationFeedbackRepository: Send + Sync {
         resolution_note: Option<String>,
     ) -> Result<(), AppError>;
 
-    /// Take an item in charge: set it `in_progress` and record the delivery
-    /// (where the fix will land) plus a per-claim `nonce`. Allowed from `open`
-    /// or `in_progress` (re-claim updates the delivery); rejected for a
-    /// `resolved` item (returns `NotFound`).
-    async fn claim(
+    async fn find_by_delivery_id(
         &self,
-        id: &str,
-        delivery_source_id: &str,
-        delivery_ref: Option<&str>,
-        nonce: &str,
-    ) -> Result<(), AppError>;
+        delivery_id: &str,
+    ) -> Result<Option<DocumentationFeedback>, AppError>;
 
-    /// Resolve an item only if it is `in_progress` and claimed for
-    /// `delivery_source_id`. Returns `true` when it matched (and was resolved),
-    /// `false` otherwise — so a caller can authorize resolution to the source
-    /// that actually holds the claim. Idempotent-safe: a non-match is not an
-    /// error.
-    async fn resolve_claimed(&self, id: &str, delivery_source_id: &str) -> Result<bool, AppError>;
+    /// Store `feedback` only if its stored revision is still
+    /// `feedback.revision`, bumping it. Returns `false` when someone else
+    /// changed the item in the meantime.
+    async fn save_if_unchanged(&self, feedback: DocumentationFeedback) -> Result<bool, AppError>;
 
-    /// Reopen `in_progress` items claimed before `cutoff` (abandoned deliveries):
-    /// set them back to `open` and clear the claim metadata so a fresh claim
-    /// starts clean. Returns how many were reopened.
+    /// Reopen `in_progress` and `in_review` items claimed before `cutoff`
+    /// (abandoned deliveries): set them back to `open`, clear the claim and
+    /// cancel their pending deliveries. Returns how many were reopened.
     async fn reopen_stale_claims(
         &self,
         cutoff: chrono::DateTime<chrono::Utc>,
     ) -> Result<u64, AppError>;
+
+    /// Where the last delivery-completing sync of `source_id` stopped.
+    async fn last_sync_reference(&self, source_id: &str)
+        -> Result<Option<SyncReference>, AppError>;
+
+    /// Store where a sync of `source_id` stopped, replacing the previous one.
+    async fn record_sync_reference(
+        &self,
+        source_id: &str,
+        reference: SyncReference,
+        recorded_by: &str,
+    ) -> Result<(), AppError>;
+}
+
+/// Last sync reference of one source, in `source_sync_references`.
+#[cfg(feature = "ssr")]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SourceSyncReference {
+    source_id: String,
+    reference: SyncReference,
+    recorded_by: String,
+    #[serde(with = "crate::db::bson_datetime")]
+    recorded_at: chrono::DateTime<chrono::Utc>,
 }
 
 #[cfg(feature = "ssr")]
 pub struct MongoDocumentationFeedbackRepository {
     collection: mongodb::Collection<DocumentationFeedback>,
+    sync_references: mongodb::Collection<SourceSyncReference>,
 }
 
 #[cfg(feature = "ssr")]
@@ -86,6 +101,7 @@ impl MongoDocumentationFeedbackRepository {
     pub fn new(db: &mongodb::Database) -> Self {
         Self {
             collection: db.collection("documentation_feedback"),
+            sync_references: db.collection("source_sync_references"),
         }
     }
 }
@@ -187,7 +203,8 @@ impl DocumentationFeedbackRepository for MongoDocumentationFeedbackRepository {
                     "$set": {
                         "status": "resolved",
                         "resolution_note": resolution_note,
-                    }
+                    },
+                    "$inc": { "revision": 1 },
                 },
             )
             .await
@@ -217,7 +234,8 @@ impl DocumentationFeedbackRepository for MongoDocumentationFeedbackRepository {
                         "status": "resolved",
                         "duplicate_of": duplicate_of,
                         "resolution_note": resolution_note,
-                    }
+                    },
+                    "$inc": { "revision": 1 },
                 },
             )
             .await
@@ -234,62 +252,30 @@ impl DocumentationFeedbackRepository for MongoDocumentationFeedbackRepository {
         Ok(())
     }
 
-    async fn claim(
+    async fn find_by_delivery_id(
         &self,
-        id: &str,
-        delivery_source_id: &str,
-        delivery_ref: Option<&str>,
-        nonce: &str,
-    ) -> Result<(), AppError> {
-        use mongodb::bson::{doc, DateTime};
-
-        let now = DateTime::from_millis(chrono::Utc::now().timestamp_millis());
-        let result = self
-            .collection
-            .update_one(
-                // Only claim an open or already-in-progress item; a resolved
-                // item cannot be re-claimed.
-                doc! { "id": id, "status": { "$in": ["open", "in_progress"] } },
-                doc! {
-                    "$set": {
-                        "status": "in_progress",
-                        "delivery_source_id": delivery_source_id,
-                        "delivery_ref": delivery_ref,
-                        "claim_nonce": nonce,
-                        "claimed_at": now,
-                    }
-                },
-            )
+        delivery_id: &str,
+    ) -> Result<Option<DocumentationFeedback>, AppError> {
+        self.collection
+            .find_one(mongodb::bson::doc! { "deliveries.id": delivery_id })
             .await
-            .map_err(|e| AppError::Database(format!("claim documentation_feedback: {e}")))?;
-
-        if result.matched_count == 0 {
-            return Err(AppError::NotFound(format!(
-                "Open or in-progress documentation feedback '{id}' not found"
-            )));
-        }
-
-        Ok(())
+            .map_err(|e| AppError::Database(format!("find documentation_feedback delivery: {e}")))
     }
 
-    async fn resolve_claimed(&self, id: &str, delivery_source_id: &str) -> Result<bool, AppError> {
-        use mongodb::bson::doc;
-
+    async fn save_if_unchanged(
+        &self,
+        mut feedback: DocumentationFeedback,
+    ) -> Result<bool, AppError> {
+        let expected = feedback.revision;
+        feedback.revision = expected + 1;
         let result = self
             .collection
-            .update_one(
-                doc! {
-                    "id": id,
-                    "status": "in_progress",
-                    "delivery_source_id": delivery_source_id,
-                },
-                doc! { "$set": { "status": "resolved" } },
+            .replace_one(
+                mongodb::bson::doc! { "id": &feedback.id, "revision": expected },
+                feedback,
             )
             .await
-            .map_err(|e| {
-                AppError::Database(format!("resolve_claimed documentation_feedback: {e}"))
-            })?;
-
+            .map_err(|e| AppError::Database(format!("save documentation_feedback: {e}")))?;
         Ok(result.matched_count == 1)
     }
 
@@ -303,23 +289,60 @@ impl DocumentationFeedbackRepository for MongoDocumentationFeedbackRepository {
         let result = self
             .collection
             .update_many(
-                doc! { "status": "in_progress", "claimed_at": { "$lt": cutoff } },
                 doc! {
-                    "$set": { "status": "open" },
-                    "$unset": {
-                        "delivery_source_id": "",
-                        "delivery_ref": "",
-                        "claim_nonce": "",
-                        "claimed_at": "",
-                    },
+                    "status": { "$in": ["in_progress", "in_review"] },
+                    "claimed_at": { "$lt": cutoff },
+                },
+                doc! {
+                    "$set": { "status": "open", "deliveries.$[pending].status": "cancelled" },
+                    "$unset": { "claimed_by": "", "claimed_at": "" },
+                    "$inc": { "revision": 1 },
                 },
             )
+            .array_filters(vec![doc! { "pending.status": "pending" }])
             .await
             .map_err(|e| {
                 AppError::Database(format!("reopen_stale_claims documentation_feedback: {e}"))
             })?;
 
         Ok(result.modified_count)
+    }
+
+    async fn last_sync_reference(
+        &self,
+        source_id: &str,
+    ) -> Result<Option<SyncReference>, AppError> {
+        let stored = self
+            .sync_references
+            .find_one(mongodb::bson::doc! { "source_id": source_id })
+            .await
+            .map_err(|e| AppError::Database(format!("find source_sync_reference: {e}")))?;
+        Ok(stored.map(|s| s.reference))
+    }
+
+    async fn record_sync_reference(
+        &self,
+        source_id: &str,
+        reference: SyncReference,
+        recorded_by: &str,
+    ) -> Result<(), AppError> {
+        // shortcut: no unique index on source_id; two concurrent first syncs of
+        // one source can insert twice and either reference is then read. Add a
+        // unique index in a migration if that ever matters.
+        self.sync_references
+            .replace_one(
+                mongodb::bson::doc! { "source_id": source_id },
+                SourceSyncReference {
+                    source_id: source_id.to_string(),
+                    reference,
+                    recorded_by: recorded_by.to_string(),
+                    recorded_at: chrono::Utc::now(),
+                },
+            )
+            .upsert(true)
+            .await
+            .map_err(|e| AppError::Database(format!("record source_sync_reference: {e}")))?;
+        Ok(())
     }
 }
 
@@ -340,7 +363,7 @@ fn build_filter(
     }
 
     if let Some(source_id) = delivery_source_id {
-        filter_parts.push(doc! { "delivery_source_id": source_id });
+        filter_parts.push(doc! { "deliveries.source_id": source_id });
     }
 
     if let Some(kind) = kind {

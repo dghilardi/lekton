@@ -34,9 +34,9 @@ docker run --rm \
   lekton-sync /workspace
 ```
 
-This image contains only the `lekton-sync` binary in a distroless runtime, so it fits well in documentation CI pipelines without installing Rust toolchains on the runner.
+This image contains only the `lekton-sync` binary in a distroless runtime, so it fits well in documentation CI pipelines without installing Rust toolchains on the runner. It has no `git`, so it syncs documents but does not [complete documentation feedback deliveries](#documentation-feedback-deliveries).
 
-When you need a shell-capable image for CI systems that keep sidecars alive with commands such as `sleep infinity`, use the `ci` target instead. It ships the same `lekton-sync` binary on top of `debian:bookworm-slim`.
+When you need a shell-capable image for CI systems that keep sidecars alive with commands such as `sleep infinity`, or need deliveries completed, use the `ci` target instead. It ships the same `lekton-sync` binary on top of `debian:bookworm-slim`, with `git` installed and every mounted workspace trusted (`safe.directory`), since the workspace is usually owned by another user.
 
 Tagged releases can also publish a ready-to-use Docker image via GitHub Actions:
 
@@ -170,6 +170,9 @@ slug_prefix: protocols/my-service
 prompts_dir: prompts
 prompt_slug_prefix: prompts
 archive_missing: false
+history:
+  provider: git
+  max_scan: 100
 ```
 
 | Field | Description |
@@ -184,6 +187,25 @@ archive_missing: false
 | `schemas_dir` | Directory containing schema manifests, relative to `ROOT` |
 | `schema_name_prefix` | Prefix prepended to every schema name |
 | `archive_missing_schemas` | Archive schema versions not found locally (overridden by `--archive-missing`) |
+| `history.provider` | Where [delivery](#documentation-feedback-deliveries) trailers are read from: `git` or `none`. Omitted: `git` when available, otherwise `none` with a warning |
+| `history.max_scan` | Commits read when the last sync reference is not in the history (default `100`) |
+
+## Documentation feedback deliveries
+
+An agent fixing documentation feedback through Lekton's MCP server creates one delivery per repository it changes, and adds its trailer to the commit:
+
+```text
+docs: explain token rotation
+
+Lekton-Delivery: lkd_0123456789abcdef0123456789abcdef
+```
+
+After a successful sync, `lekton-sync` reads the commit messages since the source's last sync, collects every `Lekton-Delivery:` line, and reports them to Lekton, which completes the matching pending deliveries. The line can sit anywhere in the message, so squash merges that keep the branch messages still work. The current commit is stored as the next starting point. `--dry-run` lists the deliveries it would complete.
+
+- The first sync of a source, or one whose stored commit is not in the local history, reads the last `history.max_scan` commits. With a shallow clone, fetch enough history to cover the commits between two syncs (for example `fetch-depth: 0` in `actions/checkout`).
+- `history.provider: none` reads no history: documents sync as usual and deliveries can be completed by hand.
+- With `history.provider: git`, a folder that is not a git working tree, or a machine without `git`, fails the sync instead of silently skipping deliveries.
+- A Lekton server that does not complete deliveries is skipped with a warning.
 
 ## Schema format
 
@@ -243,7 +265,7 @@ lekton-sync --archive-missing ./docs
       -e LEKTON_URL="${{ secrets.LEKTON_URL }}" \
       -e LEKTON_TOKEN="${{ secrets.LEKTON_TOKEN }}" \
       -v "${{ github.workspace }}:/workspace" \
-      docker.io/${{ secrets.DOCKERHUB_USERNAME }}/lekton-sync:${{ github.ref_name }} \
+      docker.io/${{ secrets.DOCKERHUB_USERNAME }}/lekton-sync-ci:${{ github.ref_name }} \
       --archive-missing /workspace/docs
 ```
 

@@ -22,6 +22,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Show User Management and Access Levels to scoped Access Administrators and restrict the available controls to their grants.
+
 - Give delegated creators an audited, revocable grant on each new empty access level.
 
 - Allow Access Administrators to grant controlled levels through inheritance with checks for indirect self-access.

@@ -93,8 +93,18 @@ fn section_title(section: &str) -> &'static str {
     }
 }
 
-fn can_open_section(admin: bool, can_reindex: bool, can_read_audit: bool, section: &str) -> bool {
-    admin || (can_reindex && section == "rag") || (can_read_audit && section == "audit")
+fn can_open_section(
+    admin: bool,
+    hints: crate::server::auth_fns::NavigationHints,
+    section: &str,
+) -> bool {
+    admin
+        || match section {
+            "rag" => hints.can_reindex,
+            "audit" => hints.can_read_audit,
+            "users" | "access-levels" => hints.can_manage_access,
+            _ => false,
+        }
 }
 
 #[component]
@@ -122,11 +132,11 @@ pub fn AdminSettingsPage() -> impl IntoView {
         <Show
             when=move || {
                 let hints = navigation.get().unwrap_or_default();
-                can_open_section(is_admin(), hints.can_reindex, hints.can_read_audit, &section())
+                can_open_section(is_admin(), hints, &section())
             }
             fallback=move || view! {
                 <leptos_meta::Title text=crate::components::page_title(&["Administration"]) />
-                <Show when=move || !matches!(section().as_str(), "rag" | "audit") || navigation.get().is_some()
+                <Show when=move || !matches!(section().as_str(), "rag" | "audit" | "access-levels" | "users") || navigation.get().is_some()
                     fallback=|| view! { <p role="status">"Checking permissions…"</p> }>
                     <crate::components::RequireRole
                         signed_in=Signal::derive(move || current_user.is_some_and(|user| user.get().is_some()))
@@ -388,23 +398,75 @@ fn CreatedTokenModal(
 #[cfg(test)]
 mod delegated_navigation {
     use super::can_open_section;
+    use crate::server::auth_fns::NavigationHints;
+
+    #[test]
+    fn delegated_access_is_limited_to_users_and_levels() {
+        let hints = NavigationHints {
+            can_manage_access: true,
+            ..Default::default()
+        };
+        for section in ["users", "access-levels"] {
+            assert!(can_open_section(false, hints, section));
+            assert!(!can_open_section(
+                false,
+                NavigationHints::default(),
+                section
+            ));
+        }
+        for section in ["rag", "audit", "pats", "tokens", "maintenance", "unknown"] {
+            assert!(!can_open_section(false, hints, section));
+        }
+    }
 
     #[test]
     fn auditors_can_only_open_role_history() {
-        assert!(can_open_section(false, false, true, "audit"));
-        assert!(!can_open_section(false, false, false, "audit"));
+        assert!(can_open_section(
+            false,
+            NavigationHints {
+                can_read_audit: true,
+                ..Default::default()
+            },
+            "audit"
+        ));
+        assert!(!can_open_section(
+            false,
+            NavigationHints::default(),
+            "audit"
+        ));
         for section in ["rag", "users", "tokens", "unknown"] {
-            assert!(!can_open_section(false, false, true, section));
+            assert!(!can_open_section(
+                false,
+                NavigationHints {
+                    can_read_audit: true,
+                    ..Default::default()
+                },
+                section
+            ));
         }
     }
 
     #[test]
     fn operators_can_only_open_index_management() {
-        assert!(can_open_section(false, true, false, "rag"));
-        assert!(!can_open_section(false, false, false, "rag"));
+        assert!(can_open_section(
+            false,
+            NavigationHints {
+                can_reindex: true,
+                ..Default::default()
+            },
+            "rag"
+        ));
+        assert!(!can_open_section(false, NavigationHints::default(), "rag"));
         for section in ["audit", "tokens", "users", "maintenance", "css", "unknown"] {
-            assert!(!can_open_section(false, true, false, section));
-            assert!(can_open_section(true, false, false, section));
+            assert!(!can_open_section(
+                false,
+                NavigationHints {
+                    can_reindex: true,
+                    ..Default::default()
+                },
+                section
+            ));
+            assert!(can_open_section(true, NavigationHints::default(), section));
         }
     }
 }

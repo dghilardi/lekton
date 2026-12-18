@@ -30,9 +30,19 @@ pub fn UserManager() -> impl IntoView {
     let levels_resource = LocalResource::new(move || with_auth_retry(list_admin_access_levels));
     // Empty when budgets are disabled, which is how the control knows to stay
     // hidden rather than offer a choice that would do nothing.
-    let plans_resource = LocalResource::new(move || with_auth_retry(list_budget_plans));
-
     let actor = expect_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
+    let is_admin = move || actor.with(|user| user.as_ref().is_some_and(|u| u.is_admin));
+    let plans_resource = LocalResource::new(move || {
+        let admin = is_admin();
+        async move {
+            if admin {
+                with_auth_retry(list_budget_plans).await
+            } else {
+                Ok(vec![])
+            }
+        }
+    });
+
     let editing = RwSignal::new(Option::<String>::None);
     let edit_assigned = RwSignal::new(Vec::<String>::new());
     let edit_can_write = RwSignal::new(false);
@@ -71,10 +81,13 @@ pub fn UserManager() -> impl IntoView {
 
         // A separate call on purpose: what a user may read and how much they
         // may spend are different decisions with different stores.
-        let plan = edit_budget_plan.get_untracked();
-        let plan = (!plan.is_empty()).then_some(plan);
-        let result =
-            with_auth_retry(|| set_admin_user_budget_plan(user_id.clone(), plan.clone())).await;
+        let result = if actor.get_untracked().is_some_and(|user| user.is_admin) {
+            let plan = edit_budget_plan.get_untracked();
+            let plan = (!plan.is_empty()).then_some(plan);
+            with_auth_retry(|| set_admin_user_budget_plan(user_id.clone(), plan.clone())).await
+        } else {
+            Ok(())
+        };
 
         match result {
             Ok(_) => {
@@ -124,15 +137,20 @@ pub fn UserManager() -> impl IntoView {
                             names.into_iter().map(|n| view! { <option value=n.clone()>{n.clone()}</option> }).collect::<Vec<_>>()
                         }}
                     </select>
-                    <label class="label cursor-pointer gap-2 px-1">
-                        <input
-                            type="checkbox"
-                            class="toggle toggle-sm toggle-primary"
-                            prop:checked=move || admins_only.get()
-                            on:change=move |ev| admins_only.set(event_target_checked(&ev))
-                        />
-                        <span class="label-text">"Admins only"</span>
-                    </label>
+                    <Show when=is_admin>
+                        <label class="label cursor-pointer gap-2 px-1">
+                            <input
+                                type="checkbox"
+                                class="toggle toggle-sm toggle-primary"
+                                prop:checked=move || admins_only.get()
+                                on:change=move |ev| admins_only.set(event_target_checked(&ev))
+                            />
+                            <span class="label-text">"Admins only"</span>
+                        </label>
+                    </Show>
+                    <Show when=move || !is_admin()>
+                        <p class="text-sm text-base-content/75 w-full">"You can change levels you manage for other users. Locked levels require additional grants."</p>
+                    </Show>
                 </div>
 
                 <div class="p-8 pt-4 space-y-3">
@@ -184,6 +202,7 @@ pub fn UserManager() -> impl IntoView {
                                             let uid_for_memo = uid.clone();
                                             let role_target = StoredValue::new(uid.clone());
                                             let roles_open = RwSignal::new(false);
+                                            let can_edit_access = move || actor.with(|user| user.as_ref().is_some_and(|u| u.is_admin || u.user_id != role_target.get_value()));
                                             let can_edit_roles = move || actor.with(|user| {
                                                 user.as_ref().is_some_and(|u| u.is_admin && u.user_id != role_target.get_value())
                                             });
@@ -243,6 +262,7 @@ pub fn UserManager() -> impl IntoView {
                                                             </Show>
                                                             <button
                                                                 class="btn btn-ghost btn-xs"
+                                                                disabled=move || !can_edit_access()
                                                                 on:click=move |_| {
                                                                     if is_editing.get() {
                                                                         editing.set(None);
@@ -278,6 +298,7 @@ pub fn UserManager() -> impl IntoView {
                                                                                 <input
                                                                                     type="checkbox"
                                                                                     class="checkbox checkbox-xs"
+                                                                                    disabled=!l.can_delegate
                                                                                     prop:checked=move || edit_assigned.get().contains(&lname)
                                                                                     on:change=move |e| {
                                                                                         let checked = event_target_checked(&e);
@@ -296,29 +317,31 @@ pub fn UserManager() -> impl IntoView {
                                                                     }).collect::<Vec<_>>()}
                                                                 </div>
                                                             </div>
-                                                            <div class="flex gap-4">
-                                                                <label class="flex items-center gap-2 cursor-pointer">
-                                                                    <input type="checkbox" class="checkbox checkbox-xs"
-                                                                        prop:checked=move || edit_can_write.get()
-                                                                        on:change=move |e| edit_can_write.set(event_target_checked(&e))
-                                                                    />
-                                                                    <span class="text-xs">"Can write"</span>
-                                                                </label>
-                                                                <label class="flex items-center gap-2 cursor-pointer">
-                                                                    <input type="checkbox" class="checkbox checkbox-xs"
-                                                                        prop:checked=move || edit_can_read_draft.get()
-                                                                        on:change=move |e| edit_can_read_draft.set(event_target_checked(&e))
-                                                                    />
-                                                                    <span class="text-xs">"Read drafts"</span>
-                                                                </label>
-                                                                <label class="flex items-center gap-2 cursor-pointer">
-                                                                    <input type="checkbox" class="checkbox checkbox-xs"
-                                                                        prop:checked=move || edit_can_write_draft.get()
-                                                                        on:change=move |e| edit_can_write_draft.set(event_target_checked(&e))
-                                                                    />
-                                                                    <span class="text-xs">"Write drafts"</span>
-                                                                </label>
-                                                            </div>
+                                                            <Show when=is_admin>
+                                                                <div class="flex gap-4">
+                                                                    <label class="flex items-center gap-2 cursor-pointer">
+                                                                        <input type="checkbox" class="checkbox checkbox-xs"
+                                                                            prop:checked=move || edit_can_write.get()
+                                                                            on:change=move |e| edit_can_write.set(event_target_checked(&e))
+                                                                        />
+                                                                        <span class="text-xs">"Can write"</span>
+                                                                    </label>
+                                                                    <label class="flex items-center gap-2 cursor-pointer">
+                                                                        <input type="checkbox" class="checkbox checkbox-xs"
+                                                                            prop:checked=move || edit_can_read_draft.get()
+                                                                            on:change=move |e| edit_can_read_draft.set(event_target_checked(&e))
+                                                                        />
+                                                                        <span class="text-xs">"Read drafts"</span>
+                                                                    </label>
+                                                                    <label class="flex items-center gap-2 cursor-pointer">
+                                                                        <input type="checkbox" class="checkbox checkbox-xs"
+                                                                            prop:checked=move || edit_can_write_draft.get()
+                                                                            on:change=move |e| edit_can_write_draft.set(event_target_checked(&e))
+                                                                        />
+                                                                        <span class="text-xs">"Write drafts"</span>
+                                                                    </label>
+                                                                </div>
+                                                            </Show>
                                                             {if all_plans.is_empty() {
                                                                 view! { <span /> }.into_any()
                                                             } else {

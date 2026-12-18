@@ -70,6 +70,8 @@ pub async fn get_current_user(
 pub struct NavigationHints {
     pub can_reindex: bool,
     pub can_read_audit: bool,
+    #[serde(default)]
+    pub can_manage_access: bool,
 }
 
 #[server(GetNavigationHints, "/api")]
@@ -103,7 +105,18 @@ pub async fn get_navigation_hints(user_id: String) -> Result<NavigationHints, Se
         &Scope::Global,
         now,
     );
+    let can_manage_access = roles.grants.iter().any(|g| {
+        matches!(g.scope, Scope::AccessLevel(_))
+            && allows(
+                false,
+                std::slice::from_ref(g),
+                Permission::UsersManageAccess,
+                &g.scope,
+                now,
+            )
+    });
     Ok(NavigationHints {
+        can_manage_access,
         can_reindex,
         can_read_audit,
     })

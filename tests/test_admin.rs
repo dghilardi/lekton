@@ -819,7 +819,7 @@ async fn inheritance_is_delegated_from_the_parent_and_cannot_expand_the_actor() 
         .await
         .assert_status(StatusCode::FORBIDDEN);
     server
-        .delete("/api/v1/admin/access-levels/infra-docs")
+        .delete("/api/v1/admin/access-levels/cloud-developer")
         .add_cookie(env.auth_cookie(&actor))
         .await
         .assert_status(StatusCode::FORBIDDEN);

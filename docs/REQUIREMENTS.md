@@ -122,14 +122,22 @@ a grant on `cloud-developer`. Protect system levels and the actor's current
 direct and indirect levels. Reject metadata changes and conflicting updates.
 Ownership of the receiving level alone never suffices.
 
-A current Access Administrator may create an empty non-system level.
-Append a server-generated UUID to the requested slug so a delegated creator
-cannot reclaim old names. Give the creator a separate management grant
+A current Access Administrator may create an empty non-system level under
+the requested name. Refuse a delegated creation while documents, prompts,
+schema versions, users, other levels, service tokens or role grants still
+name it, so a delegate never reclaims old records. Give the creator a separate management grant
 bounded by the longest active access delegation. The caller never supplies
 the grant or the expiry. Record creation and the role update under one
 request ID. Use the observed role revision and never retry a conflict.
 Standalone MongoDB can leave an empty level without a confirmed grant.
 A Super Admin must reconcile that case in the role editor.
+
+Delete a level only while no document, prompt, schema version, user, other
+level or service token refers to it, whoever asks. An Access Administrator
+may delete such a level if they control it. Deletion first removes every
+grant on the level, recording each role change under the deletion's request
+ID. The check and the deletion are not atomic: a concurrent write can still
+leave a dangling reference, which only a Super Admin can reclaim.
 
 #### Audit of administrative role changes
 
@@ -155,7 +163,8 @@ There is no automatic expiration in this first release.
 
 #### Audit of access levels
 
-Super Admins manage the access level catalog. REST and Leptos check the
+Super Admins manage the access level catalog, and Access Administrators the
+parts described above. REST and Leptos check the
 current account before creating, updating or deleting a level. Both record
 `access_levels.manage` in `audit_events` with the operation and level name.
 The required intent includes observed and proposed parent lists and indicates

@@ -577,12 +577,17 @@ another level's `inherits_from` list. Keep the receiving level's label,
 description and unrelated parents unchanged. Recipients that confer access
 to the caller and system levels are protected.
 
-Access Administrators can create empty levels. Supply a slug prefix of
-1–64 ASCII letters, digits, hyphens or underscores. Use the full returned
-name, which includes a unique suffix to avoid reclaiming old assignments.
-The creator receives an explicit grant lasting at most as long as their
-longest active access delegation. A Super Admin can remove or share it
-through **Roles**. This grant alone gives no access to documents.
+Access Administrators can create empty levels. Use a name of 1–64 ASCII
+letters, digits, hyphens or underscores. A name that documents, prompts,
+schemas, users, other levels, service tokens or role grants still refer to
+is refused: only a Super Admin can create it. The creator receives an
+explicit grant lasting at most as long as their longest active access
+delegation. A Super Admin can remove or share it through **Roles**. This
+grant alone gives no access to documents.
+
+A level can be deleted only while nothing refers to it. Access
+Administrators can delete the unused levels they control, for example one
+created by mistake. Deleting a level removes every grant on it.
 
 #### Reviewing role changes
 

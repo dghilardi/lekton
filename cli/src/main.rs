@@ -5,6 +5,7 @@ mod attachment;
 mod config;
 mod front_matter;
 mod hash;
+mod history;
 mod http;
 mod ingest;
 mod models;
@@ -148,6 +149,12 @@ async fn main() -> Result<()> {
 
     if args.verbose {
         eprintln!("Scanning {}", root.display());
+    }
+
+    let history = history::select(&config.history, &root)?;
+    let max_scan = config.history.max_scan.unwrap_or(history::DEFAULT_MAX_SCAN);
+    if max_scan == 0 {
+        bail!("history.max_scan in .lekton.yml must be at least 1");
     }
 
     // `source_path` (used to build "view source" links against the source
@@ -430,6 +437,17 @@ async fn main() -> Result<()> {
             for key in &schema_sync_result.unchanged {
                 println!("  = {key}");
             }
+        }
+        if let Some(history) = &history {
+            let deliveries = Deliveries {
+                client: &client,
+                base_url: &base_url,
+                token: &token,
+                source_id: &source_id,
+            };
+            deliveries
+                .complete(history.as_ref(), max_scan, true)
+                .await?;
         }
         println!("\nDry run — no changes made.");
         return Ok(());
@@ -892,5 +910,109 @@ async fn main() -> Result<()> {
         }
     }
 
+    // ── Complete documentation feedback deliveries ───────────────────────────
+    // Last, so a delivery completes only once its documents are published.
+    if let Some(history) = &history {
+        let deliveries = Deliveries {
+            client: &client,
+            base_url: &base_url,
+            token: &token,
+            source_id: &source_id,
+        };
+        deliveries
+            .complete(history.as_ref(), max_scan, false)
+            .await?;
+    }
+
     Ok(())
+}
+
+/// Reports the deliveries named in the history since the last sync (ADR-0001).
+struct Deliveries<'a> {
+    client: &'a reqwest::Client,
+    base_url: &'a str,
+    token: &'a str,
+    source_id: &'a str,
+}
+
+impl Deliveries<'_> {
+    async fn complete(
+        &self,
+        history: &dyn history::HistoryProvider,
+        max_scan: usize,
+        dry_run: bool,
+    ) -> Result<()> {
+        let last_url = format!("{}/api/v1/deliveries/last-sync", self.base_url);
+        let request = api::LastSyncRequest {
+            service_token: self.token.to_string(),
+            source_id: self.source_id.to_string(),
+        };
+        let resp = send_with_retry(|| self.client.post(&last_url).json(&request))
+            .await
+            .context("Failed to call the delivery API")?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            eprintln!(
+                "Warning: this Lekton server does not complete documentation feedback \
+                 deliveries; skipped."
+            );
+            return Ok(());
+        }
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            bail!("Delivery API returned {status}: {body}");
+        }
+        let last: api::LastSyncResponse =
+            resp.json().await.context("Invalid last sync response")?;
+
+        let current = history.current()?;
+        if last.reference.as_ref() == Some(&current) {
+            return Ok(());
+        }
+        let descriptions = history.descriptions_since(last.reference.as_ref(), max_scan)?;
+        let delivery_ids: Vec<String> = history::delivery_ids(&descriptions).into_iter().collect();
+        if dry_run {
+            if !delivery_ids.is_empty() {
+                println!("\nWould complete deliveries:");
+                for id in &delivery_ids {
+                    println!("  * {id}");
+                }
+            }
+            return Ok(());
+        }
+
+        let complete_url = format!("{}/api/v1/deliveries/complete", self.base_url);
+        let request = api::CompleteDeliveriesRequest {
+            service_token: self.token.to_string(),
+            source_id: self.source_id.to_string(),
+            reference: current,
+            delivery_ids,
+        };
+        let resp = send_with_retry(|| self.client.post(&complete_url).json(&request))
+            .await
+            .context("Failed to call the delivery completion API")?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            bail!("Delivery completion API returned {status}: {body}");
+        }
+        let result: api::CompleteDeliveriesResponse = resp
+            .json()
+            .await
+            .context("Invalid delivery completion response")?;
+        if !request.delivery_ids.is_empty() {
+            println!(
+                "Deliveries: {} completed, {} skipped",
+                result.completed.len(),
+                result.skipped.len()
+            );
+            for id in &result.completed {
+                println!("  completed: {id}");
+            }
+            for skipped in &result.skipped {
+                println!("  skipped: {} ({})", skipped.id, skipped.reason);
+            }
+        }
+        Ok(())
+    }
 }

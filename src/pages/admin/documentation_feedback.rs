@@ -2,15 +2,15 @@ use leptos::prelude::*;
 
 #[allow(unused_imports)]
 use crate::app::{
-    admin_list_pats, admin_toggle_pat, create_admin_access_level, create_service_token,
-    deactivate_service_token, delete_admin_access_level, get_custom_css, get_navigation,
-    get_navigation_order, get_rag_reindex_status, get_schema_endpoint_reindex_status,
-    get_search_reindex_status, list_admin_access_levels, list_admin_users,
-    list_documentation_feedback, list_documentation_feedback_choices, list_service_tokens,
-    mark_documentation_feedback_duplicate, resolve_documentation_feedback, save_custom_css,
-    save_navigation_order, set_admin_user_access_levels, trigger_rag_reindex,
+    admin_list_pats, admin_toggle_pat, complete_documentation_delivery, create_admin_access_level,
+    create_service_token, deactivate_service_token, delete_admin_access_level, get_custom_css,
+    get_navigation, get_navigation_order, get_rag_reindex_status,
+    get_schema_endpoint_reindex_status, get_search_reindex_status, list_admin_access_levels,
+    list_admin_users, list_documentation_feedback, list_documentation_feedback_choices,
+    list_service_tokens, mark_documentation_feedback_duplicate, resolve_documentation_feedback,
+    save_custom_css, save_navigation_order, set_admin_user_access_levels, trigger_rag_reindex,
     trigger_schema_endpoint_reindex, trigger_search_reindex, update_admin_access_level,
-    AccessLevelInfo, CreateTokenResult, DocumentationFeedbackAdminItem,
+    AccessLevelInfo, CreateTokenResult, DocumentationDeliveryItem, DocumentationFeedbackAdminItem,
     DocumentationFeedbackAdminListResult, DocumentationFeedbackChoice, NavItem,
     NavigationOrderEntry, ServiceTokenInfo,
 };
@@ -108,6 +108,7 @@ pub fn DocumentationFeedbackAdminPanel() -> impl IntoView {
                             >
                                 <option value="open">"Open"</option>
                                 <option value="in_progress">"In progress"</option>
+                                <option value="in_review">"In review"</option>
                                 <option value="resolved">"Resolved"</option>
                                 <option value="">"All statuses"</option>
                             </select>
@@ -160,9 +161,16 @@ pub fn feedback_status_label(status: &str) -> String {
     match status {
         "open" => "Open".to_string(),
         "in_progress" => "In progress".to_string(),
+        "in_review" => "In review".to_string(),
         "resolved" => "Resolved".to_string(),
         other => other.replace('_', " "),
     }
+}
+
+/// Pull request URLs are stored as given; migrated claims may hold any text,
+/// so only web URLs become links.
+pub fn web_link(url: &str) -> Option<&str> {
+    (url.starts_with("https://") || url.starts_with("http://")).then_some(url)
 }
 
 /// In-app link for a `lekton://docs/<slug>` resource URI, if it is one.
@@ -265,7 +273,7 @@ fn DocumentationFeedbackRow(
     });
     let status_badge_class = match item.status.as_str() {
         "open" => "badge badge-sm badge-outline badge-primary",
-        "in_progress" => "badge badge-sm badge-outline badge-info",
+        "in_progress" | "in_review" => "badge badge-sm badge-outline badge-info",
         _ => "badge badge-sm badge-outline badge-ghost",
     };
     let kind_badge_class = if item.kind == "missing_info" {
@@ -325,31 +333,6 @@ fn DocumentationFeedbackDetail(
 ) -> impl IntoView {
     // Both open and in-progress items can be resolved/duplicated by an admin.
     let status_is_actionable = item.status != "resolved";
-    // Delivery box shown when the item has been claimed (agent took it in charge).
-    let delivery_box = item.delivery_source_id.clone().map(|source_id| {
-        let claimed_at = item.claimed_at.clone();
-        let delivery_ref = item.delivery_ref.clone();
-        view! {
-            <div class="rounded-xl border border-info/30 bg-info/10 px-4 py-3 text-sm">
-                <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-base-content/70">
-                    <span class="inline-flex items-center gap-1.5">
-                        <span class="font-semibold text-base-content/80">"Delivering to"</span>
-                        <span class="font-mono">{source_id}</span>
-                    </span>
-                    {delivery_ref.map(|r| {
-                        let href = r.clone();
-                        view! {
-                            <a class="link link-primary inline-flex items-center gap-1" href=href target="_blank" rel="noopener">
-                                <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
-                                "delivery"
-                            </a>
-                        }
-                    })}
-                    {claimed_at.map(|c| view! { <span>"claimed "{c}</span> })}
-                </div>
-            </div>
-        }
-    });
     let item_id = StoredValue::new(item.id.clone());
     let item_id_for_resolve = item.id.clone();
     let item_id_for_duplicate = item.id.clone();
@@ -357,6 +340,33 @@ fn DocumentationFeedbackDetail(
         signal(item.resolution_note.clone().unwrap_or_default());
     let (duplicate_of, set_duplicate_of) = signal(item.duplicate_of.clone().unwrap_or_default());
     let (error, set_error) = signal(Option::<String>::None);
+    // Delivery box shown once the item has a claimant or deliveries.
+    let delivery_box = (item.claimed_by.is_some() || !item.deliveries.is_empty()).then(|| {
+        let claimed_by = item.claimed_by.clone();
+        let claimed_at = item.claimed_at.clone();
+        let feedback_id = item.id.clone();
+        let deliveries = item.deliveries.clone();
+        view! {
+            <div class="rounded-xl border border-info/30 bg-info/10 px-4 py-3 text-sm">
+                <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-base-content/70">
+                    {claimed_by.map(|c| view! {
+                        <span><span class="font-semibold text-base-content/80">"Claimed by "</span>{c}</span>
+                    })}
+                    {claimed_at.map(|c| view! { <span>{c}</span> })}
+                </div>
+                <ul class="mt-2 space-y-2 text-xs">
+                    {deliveries.into_iter().map(|delivery| view! {
+                        <DeliveryRow
+                            feedback_id=feedback_id.clone()
+                            delivery=delivery
+                            set_error=set_error
+                            trigger_refresh=trigger_refresh
+                        />
+                    }).collect_view()}
+                </ul>
+            </div>
+        }
+    });
 
     let resolve_action = crate::components::browser_action(move |_: &()| {
         let id = item_id_for_resolve.clone();
@@ -517,6 +527,87 @@ fn DocumentationFeedbackDetail(
     }
 }
 
+/// One delivery. A pending one can be completed by hand with a note, e.g.
+/// when a squash merge dropped its trailer.
+#[component]
+fn DeliveryRow(
+    feedback_id: String,
+    delivery: DocumentationDeliveryItem,
+    set_error: WriteSignal<Option<String>>,
+    trigger_refresh: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let link = delivery
+        .pull_request_url
+        .as_deref()
+        .and_then(web_link)
+        .map(str::to_string);
+    let text = delivery.pull_request_url.clone().filter(|_| link.is_none());
+    let completed = delivery.completed_by.clone().map(|by| {
+        let when = delivery.completed_at.clone().unwrap_or_default();
+        format!("completed by {by} · {when}")
+    });
+    let note_label = format!("Completion note for {}", delivery.id);
+    let is_pending = delivery.status == "pending";
+    let (note, set_note) = signal(String::new());
+    let delivery_id = delivery.id.clone();
+    let complete_action = crate::components::browser_action(move |_: &()| {
+        let feedback_id = feedback_id.clone();
+        let delivery_id = delivery_id.clone();
+        let note = note.get_untracked();
+        async move {
+            set_error.set(None);
+            match with_auth_retry(|| {
+                complete_documentation_delivery(
+                    feedback_id.clone(),
+                    delivery_id.clone(),
+                    note.clone(),
+                )
+            })
+            .await
+            {
+                Ok(()) => trigger_refresh(),
+                Err(err) => set_error.set(Some(err.to_string())),
+            }
+        }
+    });
+
+    view! {
+        <li class="space-y-1">
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span class="badge badge-xs badge-outline">{delivery.status}</span>
+                <span class="font-mono">{delivery.source_id}</span>
+                <span class="font-mono text-base-content/60">{delivery.id}</span>
+                {link.map(|href| view! {
+                    <a class="link link-primary" href=href target="_blank" rel="noopener">"pull request"</a>
+                })}
+                {text.map(|t| view! { <span class="break-all">{t}</span> })}
+                {completed.map(|c| view! { <span class="text-base-content/70">{c}</span> })}
+            </div>
+            {delivery.completion_note.map(|n| view! {
+                <p class="whitespace-pre-wrap break-words text-base-content/70">{n}</p>
+            })}
+            <Show when=move || is_pending>
+                <div class="flex flex-col gap-2 sm:flex-row">
+                    <input
+                        class="input input-bordered input-xs flex-1"
+                        placeholder="Why it is delivered, e.g. squash merge dropped the trailer"
+                        aria-label=note_label.clone()
+                        prop:value=move || note.get()
+                        on:input=move |ev| set_note.set(event_target_value(&ev))
+                    />
+                    <button
+                        class="btn btn-xs btn-outline"
+                        disabled=move || note.get().trim().is_empty()
+                        on:click=move |_| { complete_action.dispatch(()); }
+                    >
+                        "Mark completed"
+                    </button>
+                </div>
+            </Show>
+        </li>
+    }
+}
+
 fn section_title(title: &'static str) -> impl IntoView {
     view! { <div class="text-xs font-bold uppercase tracking-wider text-base-content/65">{title}</div> }
 }
@@ -642,6 +733,9 @@ mod tests {
         assert_eq!(feedback_kind_label("missing_info"), "Missing information");
         assert_eq!(feedback_kind_label("improvement"), "Improvement");
         assert_eq!(feedback_status_label("in_progress"), "In progress");
+        assert_eq!(feedback_status_label("in_review"), "In review");
+        assert_eq!(web_link("https://x/pr/1"), Some("https://x/pr/1"));
+        assert_eq!(web_link("javascript:alert(1)"), None);
         assert_eq!(feedback_kind_label("new_kind"), "new kind");
     }
 }

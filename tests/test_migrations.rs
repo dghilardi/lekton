@@ -647,3 +647,126 @@ async fn migration_024_refuses_duplicate_revision_ids() {
     );
     assert_eq!(revisions.count_documents(doc! {}).await.unwrap(), 2);
 }
+
+#[tokio::test]
+async fn migration_025_turns_claims_into_deliveries_that_guarded_writes_and_reopen_handle() {
+    use lekton::db::documentation_feedback_models::{DeliveryStatus, DocumentationFeedbackStatus};
+
+    let env = common::TestEnv::start().await;
+    let feedback = env
+        .db
+        .collection::<mongodb::bson::Document>("documentation_feedback");
+    let legacy = |id: &str, status: &str| {
+        doc! {
+            "id": id,
+            "kind": "missing_info",
+            "status": status,
+            "title": "t",
+            "summary": "s",
+            "created_by": "reporter",
+            "created_at": mongodb::bson::DateTime::now(),
+        }
+    };
+    let mut claimed = legacy("df_claimed", "in_progress");
+    claimed.insert("delivery_source_id", "docs-repo");
+    claimed.insert("delivery_ref", "https://git.example/pr/1");
+    claimed.insert("claim_nonce", "abc");
+    claimed.insert(
+        "claimed_at",
+        mongodb::bson::DateTime::from_millis(1_000_000),
+    );
+    feedback
+        .insert_many([claimed, legacy("df_open", "open")])
+        .await
+        .expect("insert legacy feedback");
+
+    run_plan(&env.db).await;
+
+    let repo = &env.documentation_feedback_repo;
+    let item = repo.find_by_id("df_claimed").await.unwrap().unwrap();
+    assert_eq!(item.deliveries.len(), 1);
+    let delivery = &item.deliveries[0];
+    assert!(delivery.id.starts_with("lkd_") && delivery.id.len() == 36);
+    assert_eq!(delivery.source_id, "docs-repo");
+    assert_eq!(delivery.status, DeliveryStatus::Pending);
+    assert_eq!(
+        delivery.pull_request_url.as_deref(),
+        Some("https://git.example/pr/1")
+    );
+    let raw = feedback
+        .find_one(doc! { "id": "df_claimed" })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(raw.get("claim_nonce").is_none() && raw.get("delivery_source_id").is_none());
+    assert_eq!(
+        repo.find_by_delivery_id(&delivery.id)
+            .await
+            .unwrap()
+            .map(|f| f.id),
+        Some("df_claimed".to_string())
+    );
+
+    // A write based on a stale revision is refused.
+    let mut open = repo.find_by_id("df_open").await.unwrap().unwrap();
+    assert!(open.deliveries.is_empty());
+    let stale = open.clone();
+    open.claim("agent", chrono::Utc::now()).unwrap();
+    assert!(repo.save_if_unchanged(open).await.unwrap());
+    assert!(!repo.save_if_unchanged(stale).await.unwrap());
+    assert_eq!(
+        repo.find_by_id("df_open")
+            .await
+            .unwrap()
+            .unwrap()
+            .claimed_by,
+        Some("agent".to_string())
+    );
+
+    // Only the old claim is stale: it reopens and its delivery is cancelled.
+    let reopened = repo
+        .reopen_stale_claims(chrono::Utc::now() - chrono::Duration::hours(1))
+        .await
+        .unwrap();
+    assert_eq!(reopened, 1);
+    let item = repo.find_by_id("df_claimed").await.unwrap().unwrap();
+    assert_eq!(item.status, DocumentationFeedbackStatus::Open);
+    assert_eq!(item.claimed_by, None);
+    assert_eq!(item.deliveries[0].status, DeliveryStatus::Cancelled);
+    assert_eq!(
+        repo.find_by_id("df_open").await.unwrap().unwrap().status,
+        DocumentationFeedbackStatus::InProgress
+    );
+}
+
+#[tokio::test]
+async fn migration_026_adds_audit_indexes_alongside_feedback_deliveries() {
+    let env = common::TestEnv::start().await;
+    run_plan(&env.db).await;
+    run_plan(&env.db).await;
+
+    let migrations = env.db.collection::<mongodb::bson::Document>("__migrations");
+    for id in [
+        "025_migrate_feedback_claims_to_deliveries",
+        "026_add_role_audit_indexes",
+    ] {
+        assert_eq!(
+            migrations
+                .count_documents(doc! { "change_id": id })
+                .await
+                .unwrap(),
+            1,
+            "expected one entry for {id}"
+        );
+    }
+
+    let names = index_names(&env.db, "audit_events").await;
+    for name in [
+        "action_1_timestamp_-1__id_-1",
+        "action_1_actor_id_1_timestamp_-1__id_-1",
+        "action_1_target_user_id_1_timestamp_-1__id_-1",
+        "request_id_1",
+    ] {
+        assert!(names.iter().any(|n| n == name), "missing {name}: {names:?}");
+    }
+}

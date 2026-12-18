@@ -46,10 +46,21 @@ pub struct DocumentationFeedbackAdminItem {
     pub proposal: Option<String>,
     pub supporting_resources: Vec<String>,
     pub expected_benefit: Option<String>,
-    pub delivery_source_id: Option<String>,
-    pub delivery_ref: Option<String>,
-    pub claim_nonce: Option<String>,
+    pub claimed_by: Option<String>,
     pub claimed_at: Option<String>,
+    pub deliveries: Vec<DocumentationDeliveryItem>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DocumentationDeliveryItem {
+    pub id: String,
+    pub source_id: String,
+    pub status: String,
+    pub pull_request_url: Option<String>,
+    /// Token name or user id, once completed.
+    pub completed_by: Option<String>,
+    pub completed_at: Option<String>,
+    pub completion_note: Option<String>,
 }
 
 /// A feedback item as offered in the "Duplicate of" picker.
@@ -96,12 +107,28 @@ fn map_documentation_feedback_item(
         proposal: item.proposal,
         supporting_resources: item.supporting_resources,
         expected_benefit: item.expected_benefit,
-        delivery_source_id: item.delivery_source_id,
-        delivery_ref: item.delivery_ref,
-        claim_nonce: item.claim_nonce,
+        claimed_by: item.claimed_by,
         claimed_at: item
             .claimed_at
             .map(|d| d.format("%Y-%m-%d %H:%M").to_string()),
+        deliveries: item
+            .deliveries
+            .into_iter()
+            .map(|d| {
+                let completion = d.completion;
+                DocumentationDeliveryItem {
+                    id: d.id,
+                    source_id: d.source_id,
+                    status: d.status.as_str().to_string(),
+                    pull_request_url: d.pull_request_url,
+                    completed_by: completion.as_ref().map(|c| c.completed_by.clone()),
+                    completed_at: completion
+                        .as_ref()
+                        .map(|c| c.completed_at.format("%Y-%m-%d %H:%M").to_string()),
+                    completion_note: completion.and_then(|c| c.note),
+                }
+            })
+            .collect(),
     }
 }
 
@@ -294,6 +321,55 @@ pub async fn resolve_documentation_feedback(
         )
         .await
         .map_err(|e| ServerFnError::new(e.to_string()))
+}
+
+/// Complete a pending delivery by hand, e.g. when a squash merge dropped its
+/// trailer (ADR-0001). The note says why and is required.
+#[server(CompleteDocumentationDelivery, "/api")]
+pub async fn complete_documentation_delivery(
+    feedback_id: String,
+    delivery_id: String,
+    note: String,
+) -> Result<(), ServerFnError> {
+    use crate::db::documentation_feedback_models::DeliveryCompletion;
+
+    let state = expect_context::<AppState>();
+    let user = require_admin_user(&state).await?;
+    let note = note.trim();
+    if note.is_empty() {
+        return Err(ServerFnError::new(
+            "A note is required to complete a delivery by hand",
+        ));
+    }
+
+    let repo = &state.documentation_feedback_repo;
+    let mut item = repo
+        .find_by_id(&feedback_id)
+        .await
+        .map_err(|e| ServerFnError::new(e.to_string()))?
+        .ok_or_else(|| ServerFnError::new("Feedback item not found"))?;
+    item.complete_delivery(
+        &delivery_id,
+        DeliveryCompletion {
+            completed_by: user.user_id,
+            source_id: None,
+            reference: None,
+            completed_at: chrono::Utc::now(),
+            note: Some(note.to_string()),
+        },
+    )
+    .map_err(|e| ServerFnError::new(e.to_string()))?;
+    if repo
+        .save_if_unchanged(item)
+        .await
+        .map_err(|e| ServerFnError::new(e.to_string()))?
+    {
+        Ok(())
+    } else {
+        Err(ServerFnError::new(
+            "The item changed in the meantime; reload and retry",
+        ))
+    }
 }
 
 #[server(MarkDocumentationFeedbackDuplicate, "/api")]

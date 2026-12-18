@@ -31,9 +31,12 @@ COPY --from=release-artifacts --chmod=755 /bin-x86_64-unknown-linux-musl/lekton-
 
 FROM debian:bookworm-slim AS ci-base
 
+# git reads the history that completes documentation feedback deliveries. The
+# mounted workspace is usually owned by another user, so trust it.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+    && apt-get install -y --no-install-recommends ca-certificates git \
+    && rm -rf /var/lib/apt/lists/* \
+    && git config --system --add safe.directory '*'
 
 WORKDIR /app
 

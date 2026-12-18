@@ -173,7 +173,7 @@ pub fn AccessLevelManager() -> impl IntoView {
                                                                 >
                                                                     {move || if is_editing.get() { "✕" } else { "Edit" }}
                                                                 </button>
-                                                                {if !level.is_system && is_admin() {
+                                                                {if level.can_delete {
                                                                     let del_name = name_for_del.clone();
                                                                     view! {
                                                                         <button
@@ -184,7 +184,7 @@ pub fn AccessLevelManager() -> impl IntoView {
                                                                             open=confirm_open
                                                                             id=format!("delete-level-{del_name}")
                                                                             title=format!("Delete the \u{201c}{del_name}\u{201d} access level?")
-                                                                            message="Documents and users tagged with it are not changed. This cannot be undone."
+                                                                            message="Only a level that no document, user or other level uses can be deleted. Grants on it are removed. This cannot be undone."
                                                                             confirm_label="Delete level"
                                                                             on_cancel=Callback::new(move |_| confirm_open.set(false))
                                                                             on_confirm=Callback::new(move |_| {
@@ -291,11 +291,11 @@ pub fn AccessLevelManager() -> impl IntoView {
                         <div class="space-y-3">
                             <h3 class="font-semibold text-sm">"Create Access Level"</h3>
                             <Show when=move || !is_admin()>
-                                <p class="text-sm text-base-content/75">"New levels start empty. A unique suffix is added to the name. You can manage the level until your longest current access delegation expires."</p>
+                                <p class="text-sm text-base-content/75">"New levels start empty. You can manage the level until your longest current access delegation expires, and delete it while nothing uses it."</p>
                             </Show>
                             <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
                                 <label class="form-control">
-                                    <span class="label-text text-xs font-medium">{move || if is_admin() { "Name (slug)" } else { "Name prefix" }}</span>
+                                    <span class="label-text text-xs font-medium">"Name (slug)"</span>
                                     <input
                                         type="text"
                                         class="input input-sm input-bordered mt-1 w-full"

@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- **Breaking:** an access level can be deleted only when no document, prompt, schema, user, other level or service token still refers to it. Deleting it also removes every Access Administrator grant on it.
+
 - Require an exact, existing non-system level for each Access Administrator grant. Replace inactive global grants in the role editor.
 
 - **Breaking:** documentation feedback is resolved through deliveries (ADR-0001). `claim_documentation_feedback` now takes only the item and makes the caller its only claimant. New MCP tools let the claimant plan one delivery per repository, each with its `Lekton-Delivery: lkd_…` commit trailer, attach pull requests, cancel deliveries and submit the item for review (`in_review`). Claiming needs `feedback.claim` globally or on the target document's source, and `list_documentation_feedback` needs `feedback.read` globally. Existing claims become one pending delivery each.
@@ -24,7 +26,7 @@ All notable changes to this project will be documented in this file.
 
 - Show User Management and Access Levels to scoped Access Administrators and restrict the available controls to their grants.
 
-- Give delegated creators an audited, revocable grant on each new empty access level.
+- Let Access Administrators create empty access levels under the name they choose, and delete unused levels they control. Names still used by older records are refused, and the creator receives an audited, revocable grant on each new level.
 
 - Allow Access Administrators to grant controlled levels through inheritance with checks for indirect self-access.
 

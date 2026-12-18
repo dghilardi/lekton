@@ -83,7 +83,7 @@ fn section_title(section: &str) -> &'static str {
         "css" => "Visual Customization",
         "rag" => "Index Management",
         "access-levels" => "Access Levels",
-        "audit" => "Role History",
+        "audit" => "Audit Log",
         "users" => "User Management",
         "ai-usage" => "AI Usage",
         "upload" => "Upload Document",
@@ -183,7 +183,7 @@ fn AdminSettingsContent(section: impl Fn() -> String + Send + Sync + 'static) ->
                            "navigation" => "Arrange the documentation navigation: order, nesting, and visibility.",
                            "css" => "Inject custom CSS to tune the portal's theme and branding at runtime.",
                            "access-levels" => "Manage content access levels and their inheritance hierarchy.",
-                           "audit" => "Review role changes and denied attempts. Match the request ID to confirm the outcome.",
+                           "audit" => "Review roles, user access and access levels. Select a request ID to see related events. Only Applied confirms success.",
                            "users" => "Assign access levels and permissions to registered users.",
                            "ai-usage" => "Who is spending on AI features, and how much.",
                            "rag" => "Rebuild derived search and retrieval indexes from the canonical document store.",
@@ -229,7 +229,7 @@ fn AdminSettingsContent(section: impl Fn() -> String + Send + Sync + 'static) ->
                     }
                     "access-levels" => view! { <AccessLevelManager /> }.into_any(),
                     "maintenance" => view! { <DataMaintenancePanel /> }.into_any(),
-                    "audit" => view! { <audit::RoleHistory /> }.into_any(),
+                    "audit" => view! { <audit::AuditHistory /> }.into_any(),
                     "users" => view! { <UserManager /> }.into_any(),
                     "ai-usage" => {
                         let rag_enabled = crate::app::use_feature(|f| f.rag);
@@ -420,7 +420,7 @@ mod delegated_navigation {
     }
 
     #[test]
-    fn auditors_can_only_open_role_history() {
+    fn auditors_can_only_open_audit_log() {
         assert!(can_open_section(
             false,
             NavigationHints {

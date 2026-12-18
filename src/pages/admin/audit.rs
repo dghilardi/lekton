@@ -1,15 +1,11 @@
 use crate::auth::refresh_client::with_auth_retry;
-use crate::db::audit_repository::{AuditEvent, Outcome};
+use crate::db::audit_repository::{
+    AuditDetails, AuditFilter, AuditKind, AuditRecord, CatalogChange, CatalogOperation, Outcome,
+};
+use crate::db::auth_models::UserAccess;
 use crate::db::role_repository::Assignments;
-use crate::server::audit::list_role_audit;
+use crate::server::audit::list_audit;
 use leptos::prelude::*;
-
-#[derive(Clone, Default)]
-struct Filters {
-    actor: Option<String>,
-    target: Option<String>,
-    request: Option<String>,
-}
 
 fn grants(title: &'static str, data: Assignments) -> impl IntoView {
     view! {
@@ -23,37 +19,136 @@ fn grants(title: &'static str, data: Assignments) -> impl IntoView {
     }
 }
 
-fn entry(event: AuditEvent, inspect: impl Fn(String) + 'static) -> impl IntoView {
-    let outcome = match event.outcome {
-        Outcome::Denied => "Denied",
-        Outcome::Rejected => "Rejected",
-        Outcome::Requested => "Requested",
-        Outcome::Applied => "Applied",
-        Outcome::Conflict => "Conflict",
-        Outcome::Unknown => "Unknown outcome",
+fn access(title: &'static str, data: UserAccess) -> impl IntoView {
+    let levels = if data.assigned_access_levels.is_empty() {
+        "No assigned levels".into()
+    } else {
+        data.assigned_access_levels.join(", ")
+    };
+    view! {
+        <div class="min-w-0">
+            <h4 class="font-medium">{title}</h4>
+            <p class="break-all">{levels}</p>
+            <dl class="mt-2">
+                {[
+                    ("Write published documents", data.can_write),
+                    ("Read drafts", data.can_read_draft),
+                    ("Write drafts", data.can_write_draft),
+                ].into_iter().map(|(label, enabled)| view! {
+                    <div class="flex flex-wrap gap-x-2">
+                        <dt>{label}</dt>
+                        <dd class="font-medium">{if enabled { "Yes" } else { "No" }}</dd>
+                    </div>
+                }).collect_view()}
+            </dl>
+        </div>
+    }
+}
+
+fn parents(title: &'static str, levels: Option<Vec<String>>) -> impl IntoView {
+    let value = match levels {
+        None => "Level absent".into(),
+        Some(names) if names.is_empty() => "No inherited levels".into(),
+        Some(names) => format!("Inherits from {}", names.join(", ")),
+    };
+    view! {
+        <div class="min-w-0">
+            <h4 class="font-medium">{title}</h4>
+            <p class="break-all">{value}</p>
+        </div>
+    }
+}
+
+fn catalog(change: CatalogChange) -> impl IntoView {
+    let metadata = match (change.label_changed, change.description_changed) {
+        (true, true) => Some("Changes to label and description"),
+        (true, false) => Some("Change to label"),
+        (false, true) => Some("Change to description"),
+        (false, false) => None,
+    };
+    view! {
+        {parents("Before", change.before)}
+        {parents("Proposed", change.after)}
+        {metadata.map(|label| view! {
+            <p class="sm:col-span-2">{label}". Text values are omitted from the log."</p>
+        })}
+    }
+}
+
+fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoView {
+    let (outcome, badge) = match event.outcome {
+        Outcome::Denied => ("Denied", "badge-error"),
+        Outcome::Rejected => ("Rejected", "badge-error"),
+        Outcome::Requested => ("Requested", "badge-outline"),
+        Outcome::Applied => ("Applied", "badge-success"),
+        Outcome::Conflict => ("Conflict", "badge-warning"),
+        Outcome::Unknown => ("Unknown outcome", "badge-warning"),
+    };
+    let (action, target, proposal) = match event.details {
+        AuditDetails::Roles {
+            target_user_id,
+            change,
+        } => (
+            "Role assignment",
+            format!("User {target_user_id}"),
+            change.map(|c| {
+                view! {
+                    {grants("Before", c.before)}
+                    {grants("Proposed", c.after)}
+                }
+                .into_any()
+            }),
+        ),
+        AuditDetails::UserAccess {
+            target_user_id,
+            change,
+        } => (
+            "User access",
+            format!("User {target_user_id}"),
+            change.map(|c| {
+                view! {
+                    {access("Before", c.before)}
+                    {access("Proposed", c.after)}
+                }
+                .into_any()
+            }),
+        ),
+        AuditDetails::Catalog {
+            target_level,
+            operation,
+            change,
+        } => (
+            match operation {
+                CatalogOperation::Create => "Create access level",
+                CatalogOperation::Update => "Update access level",
+                CatalogOperation::Delete => "Delete access level",
+            },
+            format!("Level {target_level}"),
+            change.map(|c| catalog(c).into_any()),
+        ),
     };
     let id = event.request_id.clone();
     view! {
-        <li class="py-4 space-y-2 text-sm">
-            <div class="flex flex-wrap gap-x-4 gap-y-1">
-                <strong>{outcome}</strong>
-                <time class="tabular-nums" datetime=event.timestamp.to_rfc3339()>
+        <li class="py-4 space-y-2 text-sm min-w-0">
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <strong>{action}</strong>
+                <span class=format!("badge badge-sm {badge}")>{outcome}</span>
+                <time class="tabular-nums text-xs sm:ml-auto" datetime=event.timestamp.to_rfc3339()>
                     {event.timestamp.format("%Y-%m-%d %H:%M:%S%.3f UTC").to_string()}
                 </time>
-                <span class="uppercase">{event.channel}</span>
+                <span class="uppercase text-xs">{event.channel}</span>
             </div>
             <div class="grid sm:grid-cols-2 gap-2">
                 <p class="break-all">"Actor "{event.actor_id}</p>
-                <p class="break-all">"Target "{event.target_user_id}</p>
+                <p class="break-all">{target}</p>
             </div>
             <button type="button" class="link link-primary break-all text-left text-xs"
                 on:click=move |_| inspect(id.clone())>"Request "{event.request_id}</button>
-            {event.change.map(|change| view! {
+            {proposal.map(|body| view! {
                 <details>
                     <summary class="cursor-pointer font-medium">"Review proposed changes"</summary>
-                    <div class="grid sm:grid-cols-2 gap-3 pt-2">
-                        {grants("Before", change.before)}
-                        {grants("Proposed", change.after)}
+                    <div class="grid sm:grid-cols-2 gap-3 p-3 mt-2 rounded-lg bg-base-200/60">
+                        {body}
                     </div>
                 </details>
             })}
@@ -62,76 +157,105 @@ fn entry(event: AuditEvent, inspect: impl Fn(String) + 'static) -> impl IntoView
 }
 
 #[component]
-pub fn RoleHistory() -> impl IntoView {
+pub fn AuditHistory() -> impl IntoView {
     let actor = RwSignal::new(String::new());
     let target = RwSignal::new(String::new());
     let request = RwSignal::new(String::new());
-    let filters = RwSignal::new(Filters::default());
+    let filters = RwSignal::new(AuditFilter::default());
     let cursors = RwSignal::new(Vec::<String>::new());
+    let kind = move || filters.with(|f| f.kind);
     let page = LocalResource::new(move || {
         let f = filters.get();
         let before = cursors.with(|v| v.last().cloned());
         async move {
             with_auth_retry(|| {
-                list_role_audit(
-                    f.actor.clone(),
-                    f.target.clone(),
-                    f.request.clone(),
+                list_audit(
+                    f.kind,
+                    f.actor_id.clone(),
+                    f.target_user_id.clone(),
+                    f.target_level.clone(),
+                    f.request_id.clone(),
                     before.clone(),
                 )
             })
             .await
         }
     });
-    let apply = move || {
-        let value = |s: RwSignal<String>| {
-            Some(s.get_untracked().trim().to_string()).filter(|v| !v.is_empty())
-        };
+    let apply = move |selected| {
+        let value = |s: RwSignal<String>| Some(s.get_untracked()).filter(|v| !v.is_empty());
+        let catalog = selected == Some(AuditKind::Catalog);
+        if catalog != (filters.with_untracked(|f| f.kind) == Some(AuditKind::Catalog)) {
+            target.set(String::new());
+        }
         cursors.set(Vec::new());
-        filters.set(Filters {
-            actor: value(actor),
-            target: value(target),
-            request: value(request),
+        filters.set(AuditFilter {
+            kind: selected,
+            actor_id: value(actor),
+            target_user_id: if catalog { None } else { value(target) },
+            target_level: if catalog { value(target) } else { None },
+            request_id: value(request),
         });
     };
+    // A single request can create a level and grant a role, or revoke several
+    // roles on deletion. Clear all other restrictions to show the full request.
     let inspect = move |id| {
         actor.set(String::new());
         target.set(String::new());
         request.set(id);
-        apply();
+        apply(None);
     };
     view! {
-        <form class="flex flex-wrap items-end gap-3" on:submit=move |ev| {
-            ev.prevent_default();
-            apply();
-        }>
-            <label class="grid gap-1 min-w-0 flex-auto">"Actor ID"
-                <input class="input input-sm w-full" bind:value=actor />
-            </label>
-            <label class="grid gap-1 min-w-0 flex-auto">"Target user ID"
-                <input class="input input-sm w-full" bind:value=target />
-            </label>
-            <label class="grid gap-1 min-w-0 flex-auto">"Request ID"
-                <input class="input input-sm w-full" bind:value=request />
-            </label>
-            <button type="submit" class="btn btn-primary btn-sm">"Search"</button>
-            <button type="button" class="btn btn-ghost btn-sm" on:click=move |_| inspect(String::new())>"Reset"</button>
-        </form>
-        <Suspense fallback=|| view! { <p role="status">"Loading role history…"</p> }>
+        <div class="min-w-0 space-y-4">
+            <div role="group" aria-label="Activity type" class="flex flex-wrap gap-2">
+                {[
+                    (None, "All activity"),
+                    (Some(AuditKind::Roles), "Roles"),
+                    (Some(AuditKind::UserAccess), "User access"),
+                    (Some(AuditKind::Catalog), "Access levels"),
+                ].into_iter().map(|(value, label)| view! {
+                    <button type="button" class="btn btn-sm"
+                        class:btn-primary=move || kind() == value
+                        class:btn-ghost=move || kind() != value
+                        aria-pressed=move || (kind() == value).to_string()
+                        on:click=move |_| apply(value)>{label}</button>
+                }).collect_view()}
+            </div>
+            <form class="grid sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_auto] items-end gap-3"
+                on:submit=move |ev| {
+                    ev.prevent_default();
+                    apply(filters.with_untracked(|f| f.kind));
+                }>
+                <label class="grid gap-1 min-w-0 text-sm">"Actor ID"
+                    <input class="input input-sm w-full" bind:value=actor />
+                </label>
+                <label class="grid gap-1 min-w-0 text-sm">
+                    {move || if kind() == Some(AuditKind::Catalog) { "Level name" } else { "Target user ID" }}
+                    <input class="input input-sm w-full" bind:value=target />
+                </label>
+                <label class="grid gap-1 min-w-0 text-sm">"Request ID"
+                    <input class="input input-sm w-full" bind:value=request />
+                </label>
+                <div class="flex gap-2">
+                    <button type="submit" class="btn btn-primary btn-sm">"Search"</button>
+                    <button type="button" class="btn btn-ghost btn-sm" on:click=move |_| inspect(String::new())>"Reset"</button>
+                </div>
+            </form>
+        </div>
+        <Suspense fallback=|| view! { <p role="status">"Loading audit log…"</p> }>
             {move || page.get().map(|result| match result {
                 Err(_) => view! {
-                    <p role="alert">"Could not load role history. Check your access and search again."</p>
+                    <p role="alert">"Could not load the audit log. Check your access and search again."</p>
                 }.into_any(),
                 Ok(data) => {
                     let next = data.next;
                     let last = next.is_none();
                     view! {
-                        <div>
-                            {data.events.is_empty().then(|| view! { <p role="status">"No matching role events."</p> })}
-                            <ol class="divide-y divide-base-300">
+                        <div class="min-w-0">
+                            {data.events.is_empty().then(|| view! { <p role="status">"No matching audit events."</p> })}
+                            <ol aria-label="Audit events" class="divide-y divide-base-300">
                                 {data.events.into_iter().map(|event| entry(event, inspect)).collect_view()}
                             </ol>
-                            <nav aria-label="Role history pages" class="flex items-center justify-between gap-2 pt-3">
+                            <nav aria-label="Audit pages" class="flex items-center justify-between gap-2 pt-3">
                                 <button class="btn btn-sm" disabled=move || cursors.with(Vec::is_empty)
                                     on:click=move |_| cursors.update(|v| { v.pop(); })>"Newer"</button>
                                 <span class="text-sm">{move || format!("Page {}", cursors.with(Vec::len) + 1)}</span>
@@ -150,32 +274,43 @@ pub fn RoleHistory() -> impl IntoView {
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
-    use crate::auth::authorization::{Grant, Permission, Role, Scope};
-    use crate::db::audit_repository::RoleChange;
+    use crate::auth::authorization::{Grant, Role, Scope};
+    use crate::db::audit_repository::{RoleChange, UserAccessChange};
+
+    fn render(details: AuditDetails, outcome: Outcome) -> String {
+        entry(
+            AuditRecord {
+                timestamp: chrono::Utc::now(),
+                request_id: "request-42".into(),
+                actor_id: "admin".into(),
+                channel: "rest".into(),
+                outcome,
+                details,
+            },
+            |_| {},
+        )
+        .to_html()
+    }
 
     #[test]
     fn intent_is_rendered_as_a_proposal_with_both_revisions() {
-        let event = AuditEvent {
-            timestamp: chrono::Utc::now(),
-            request_id: "request-42".into(),
-            actor_id: "admin".into(),
-            target_user_id: "staff".into(),
-            channel: "rest".into(),
-            action: Permission::UsersAssignRoles,
-            outcome: Outcome::Requested,
-            change: Some(RoleChange {
-                before: Assignments::default(),
-                after: Assignments {
-                    revision: 1,
-                    grants: vec![Grant {
-                        role: Role::Auditor,
-                        scope: Scope::Source("alpha".into()),
-                        expires_at: None,
-                    }],
-                },
-            }),
-        };
-        let html = entry(event, |_| {}).to_html();
+        let html = render(
+            AuditDetails::Roles {
+                target_user_id: "staff".into(),
+                change: Some(RoleChange {
+                    before: Assignments::default(),
+                    after: Assignments {
+                        revision: 1,
+                        grants: vec![Grant {
+                            role: Role::Auditor,
+                            scope: Scope::Source("alpha".into()),
+                            expires_at: None,
+                        }],
+                    },
+                }),
+            },
+            Outcome::Requested,
+        );
         for label in [
             "Requested",
             "request-42",
@@ -186,5 +321,72 @@ mod tests {
             assert!(html.contains(label), "{html}");
         }
         assert!(!html.contains("Applied"));
+    }
+
+    #[test]
+    fn user_changes_show_levels_and_flags_but_denials_have_no_proposal() {
+        let before = UserAccess {
+            assigned_access_levels: vec![],
+            can_write: false,
+            can_read_draft: false,
+            can_write_draft: false,
+        };
+        let after = UserAccess {
+            assigned_access_levels: vec!["infra-docs".into()],
+            can_read_draft: true,
+            ..before.clone()
+        };
+        let user = |change| AuditDetails::UserAccess {
+            target_user_id: "staff".into(),
+            change,
+        };
+        let html = render(
+            user(Some(UserAccessChange { before, after })),
+            Outcome::Requested,
+        );
+        for text in [
+            "User access",
+            "User staff",
+            "No assigned levels",
+            "infra-docs",
+            "Read drafts",
+            "Write drafts",
+            "Write published documents",
+            "Yes",
+            "No",
+        ] {
+            assert!(html.contains(text), "{html}");
+        }
+        let denied = render(user(None), Outcome::Denied);
+        assert!(denied.contains("Denied"));
+        assert!(!denied.contains("<details"));
+    }
+
+    #[test]
+    fn catalog_distinguishes_absent_levels_from_empty_parent_lists() {
+        let html = render(
+            AuditDetails::Catalog {
+                target_level: "cloud".into(),
+                operation: CatalogOperation::Update,
+                change: Some(CatalogChange {
+                    before: Some(vec![]),
+                    after: Some(vec!["infra".into()]),
+                    label_changed: true,
+                    description_changed: false,
+                }),
+            },
+            Outcome::Requested,
+        );
+        for text in [
+            "Update access level",
+            "Level cloud",
+            "No inherited levels",
+            "Inherits from infra",
+            "Change to label",
+        ] {
+            assert!(html.contains(text), "{html}");
+        }
+        assert!(!html.contains("Level absent"));
+        assert!(parents("Proposed", None).to_html().contains("Level absent"));
     }
 }

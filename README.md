@@ -558,7 +558,7 @@ Access Administrator grants with explicit levels. Global grants for that
 role are inactive and must be removed before saving.
 
 The [role matrix](docs/REQUIREMENTS.md#administrative-permissions) describes
-the intended permissions. Global Auditors can read role history and global
+the intended permissions. Global Auditors can read the audit log and global
 Platform Operators can reindex. In MCP, Feedback Managers and Source
 Maintainers can claim feedback for a document in their scope. Listing
 feedback requires a global grant. See [feedback deliveries](docs/adr/0001-feedback-deliveries.md).
@@ -595,18 +595,21 @@ A level can be deleted only while nothing refers to it. Access
 Administrators can delete the unused levels they control, for example one
 created by mistake. Deleting a level removes every grant on it.
 
-#### Reviewing role changes
+#### Reviewing the audit log
 
-Open **Role History** in the account menu as a Super Admin or global Auditor.
-Search by exact actor, target user or request ID. Select a request ID to see
-its related events. **Requested** shows the previous and proposed grants.
-Only **Applied** confirms success. If an outcome is missing or unknown, check
-the stored revision and assignments before assuming a change took effect.
+Open **Audit Log** in the account menu as a Super Admin or global Auditor.
+The timeline shows role changes, user access assignments and access level
+operations in UTC. Search by exact actor ID, target user ID or request ID.
+Select **Access levels** to search the catalog by exact level name.
 
-Catalog changes made in the UI or via REST are recorded separately in
-MongoDB's `audit_events`. Filter by `action: "access_levels.manage"` and
-`target_level`, then use `request_id` to match the proposed change to its
-outcome. Labels and descriptions are omitted.
+Select a request ID to clear the other filters and see all related events.
+For example, creating a level as an Access Administrator also grants the
+creator control of that level. Check the outcome of each change separately.
+
+Expand **Requested** to compare the previous and proposed values. Catalog
+events flag changes to labels and descriptions without storing the text.
+Only **Applied** confirms success. If an outcome is missing or unknown,
+check the current assignments or catalog before assuming a change took effect.
 
 ### Auth & MCP
 

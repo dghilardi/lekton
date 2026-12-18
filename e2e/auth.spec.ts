@@ -34,14 +34,14 @@ test.describe('Authentication', () => {
       await page.getByRole('button', { name: 'Open user menu' }).click();
       await expect(page.getByRole('link', { name: 'Profile & Tokens' })).toBeVisible();
       await expect(page.getByRole('link', { name: 'Index Management' })).toHaveCount(0);
-      await expect(page.getByRole('link', { name: 'Role History' })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'Audit Log' })).toHaveCount(0);
       await expect(page.getByRole('link', { name: 'User Management' })).toHaveCount(0);
       await expect(page.getByRole('link', { name: 'Access Levels' })).toHaveCount(0);
     } finally {
       release();
     }
     await expect(page.getByRole('link', { name: 'Index Management' })).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Role History' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Audit Log' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'User Management' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Access Levels' })).toBeVisible();
   });

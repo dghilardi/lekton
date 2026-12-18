@@ -71,6 +71,9 @@ pub fn UserMenu() -> impl IntoView {
                                     </a>
                                 </li>
                                 }.into_any() } else { view! { <span></span> }.into_any() }}
+                                <Show when=move || is_admin || navigation.get().is_some_and(|h| h.can_read_audit)>
+                                    <li><a href="/admin/audit">"Role History"</a></li>
+                                </Show>
                                 <Show when=move || !is_admin && navigation.get().is_some_and(|h| h.can_reindex) && has_indexes.get()>
                                     <li><a href="/admin/rag">"Index Management"</a></li>
                                 </Show>

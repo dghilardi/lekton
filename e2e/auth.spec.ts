@@ -24,7 +24,7 @@ test.describe('Authentication', () => {
     const hints = '**/api/get_navigation_hints*';
     await page.route(hints, async route => {
       await pending;
-      await route.fulfill({ json: { can_reindex: true } });
+      await route.fulfill({ json: { can_reindex: true, can_read_audit: true } });
     });
     const started = page.waitForRequest(hints);
     try {
@@ -34,10 +34,12 @@ test.describe('Authentication', () => {
       await page.getByRole('button', { name: 'Open user menu' }).click();
       await expect(page.getByRole('link', { name: 'Profile & Tokens' })).toBeVisible();
       await expect(page.getByRole('link', { name: 'Index Management' })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'Role History' })).toHaveCount(0);
     } finally {
       release();
     }
     await expect(page.getByRole('link', { name: 'Index Management' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Role History' })).toBeVisible();
   });
 
   test('admin login shows admin badge', async ({ page }) => {

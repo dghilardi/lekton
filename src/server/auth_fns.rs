@@ -69,6 +69,7 @@ pub async fn get_current_user(
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct NavigationHints {
     pub can_reindex: bool,
+    pub can_read_audit: bool,
 }
 
 #[server(GetNavigationHints, "/api")]
@@ -95,7 +96,17 @@ pub async fn get_navigation_hints(user_id: String) -> Result<NavigationHints, Se
     ]
     .into_iter()
     .all(|p| allows(false, &roles.grants, p, &Scope::Global, now));
-    Ok(NavigationHints { can_reindex })
+    let can_read_audit = allows(
+        false,
+        &roles.grants,
+        Permission::AuditRead,
+        &Scope::Global,
+        now,
+    );
+    Ok(NavigationHints {
+        can_reindex,
+        can_read_audit,
+    })
 }
 
 #[server(GetIsDemoMode, "/api")]

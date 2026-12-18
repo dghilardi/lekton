@@ -560,6 +560,14 @@ Other grants become effective as their endpoints migrate.
 Self-assignment and granting Super Admin are forbidden. This endpoint cannot
 change the account's administrator flag or content visibility.
 
+#### Reviewing role changes
+
+Open **Role History** in the account menu as a Super Admin or global Auditor.
+Search by exact actor, target user or request ID. Select a request ID to see
+its related events. **Requested** shows the previous and proposed grants.
+Only **Applied** confirms success. If an outcome is missing or unknown, check
+the stored revision and assignments before assuming a change took effect.
+
 ### Auth & MCP
 
 | Method | Endpoint | Description |

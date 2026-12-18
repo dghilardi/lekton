@@ -23,6 +23,8 @@ pub struct AccessLevelInfo {
     pub is_system: bool,
     #[serde(default)]
     pub can_delegate: bool,
+    #[serde(default)]
+    pub can_receive: bool,
 }
 
 #[server(ListAdminAccessLevels, "/api")]
@@ -37,6 +39,7 @@ pub async fn list_admin_access_levels() -> Result<Vec<AccessLevelInfo>, ServerFn
         .iter()
         .map(|l| AccessLevelInfo {
             can_delegate: policy.can_delegate(&l.name),
+            can_receive: policy.can_receive(l),
             name: l.name.clone(),
             label: l.label.clone(),
             description: l.description.clone(),
@@ -51,7 +54,7 @@ pub async fn create_admin_access_level(
     name: String,
     label: String,
     description: String,
-    inherits_from: Vec<String>,
+    #[server(default)] inherits_from: Vec<String>,
 ) -> Result<(), ServerFnError> {
     let state = expect_context::<AppState>();
     let actor = require_any_user(&state).await?;
@@ -76,7 +79,7 @@ pub async fn update_admin_access_level(
     name: String,
     label: String,
     description: String,
-    inherits_from: Vec<String>,
+    #[server(default)] inherits_from: Vec<String>,
 ) -> Result<(), ServerFnError> {
     let state = expect_context::<AppState>();
     let actor = require_any_user(&state).await?;

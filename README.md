@@ -572,6 +572,11 @@ with `PUT /api/v1/admin/users/{id}/access-levels`. Send the full
 write and draft flags. Every added or removed level and all its inherited
 levels require separate grants. Reload on HTTP 409.
 
+An Access Administrator can also add or remove a controlled level from
+another level's `inherits_from` list. Keep the receiving level's label,
+description and unrelated parents unchanged. Recipients that confer access
+to the caller and system levels are protected.
+
 #### Reviewing role changes
 
 Open **Role History** in the account menu as a Super Admin or global Auditor.

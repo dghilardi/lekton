@@ -145,7 +145,7 @@ fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoVie
             <button type="button" class="link link-primary break-all text-left text-xs"
                 on:click=move |_| inspect(id.clone())>"Request "{event.request_id}</button>
             {proposal.map(|body| view! {
-                <details>
+                <details prop:open=false>
                     <summary class="cursor-pointer font-medium">"Review proposed changes"</summary>
                     <div class="grid sm:grid-cols-2 gap-3 p-3 mt-2 rounded-lg bg-base-200/60">
                         {body}

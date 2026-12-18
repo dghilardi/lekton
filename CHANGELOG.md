@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** documentation feedback is resolved through deliveries (ADR-0001). `claim_documentation_feedback` now takes only the item and makes the caller its only claimant. New MCP tools let the claimant plan one delivery per repository, each with its `Lekton-Delivery: lkd_…` commit trailer, attach pull requests, cancel deliveries and submit the item for review (`in_review`). Claiming needs `feedback.claim` globally or on the target document's source, and `list_documentation_feedback` needs `feedback.read` globally. Existing claims become one pending delivery each.
+
+### Removed
+
+- **Breaking:** `POST /api/v1/feedback/resolve` and the `Resolves-Lekton-Feedback` trailer. Any writable service token could close any claimed item by naming its source; nothing called the endpoint.
+
 ### Fixed
 
 - Keep the signed-in menu available while delegated navigation permissions load.
@@ -11,6 +19,12 @@ All notable changes to this project will be documented in this file.
 - Require an administrator session to save portal CSS through the server function.
 
 ### Added
+
+- Administrators can complete a pending documentation feedback delivery by hand from the feedback page, with a required note, for example when a squash merge dropped its trailer. The page shows who completed each delivery, and when.
+
+- `lekton-sync` completes documentation feedback deliveries. After a successful sync it reads the commit messages since the source's last sync, or the last `history.max_scan` commits (default 100), and reports every `Lekton-Delivery:` line. `history.provider` in `.lekton.yml` selects `git` (the default when available) or `none`; an explicit `git` that cannot be used fails the sync. `--dry-run` lists the deliveries it would complete. The `lekton-sync-ci` image now ships `git` and trusts the mounted workspace; the distroless image stays without it.
+
+- `POST /api/v1/deliveries/complete` completes the documentation feedback deliveries a sync names, records the service token, source and sync reference, and resolves items in review once nothing is left pending. Unknown or finished deliveries are reported as skipped, so retries are safe. `POST /api/v1/deliveries/last-sync` returns where the source's last sync stopped. Both need a writable service token.
 
 - Super Admins can inspect and replace user roles through the REST API. Role changes and denied attempts are recorded in `audit_events`.
 

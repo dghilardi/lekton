@@ -276,6 +276,14 @@ impl TestEnv {
             .route("/api/v1/ingest", post(lekton::api::ingest::ingest_handler))
             .route("/api/v1/search", get(lekton::api::search::search_handler))
             .route(
+                "/api/v1/deliveries/last-sync",
+                post(lekton::api::deliveries::last_sync_handler),
+            )
+            .route(
+                "/api/v1/deliveries/complete",
+                post(lekton::api::deliveries::complete_deliveries_handler),
+            )
+            .route(
                 "/api/v1/upload-image",
                 post(lekton::api::upload::upload_image_handler),
             )

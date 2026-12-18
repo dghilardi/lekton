@@ -18,6 +18,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `POST /api/v1/deliveries/complete` completes the documentation feedback deliveries a sync names, records the service token, source and sync reference, and resolves items in review once nothing is left pending. Unknown or finished deliveries are reported as skipped, so retries are safe. `POST /api/v1/deliveries/last-sync` returns where the source's last sync stopped. Both need a writable service token.
+
 - Super Admins can inspect and replace user roles through the REST API. Role changes and denied attempts are recorded in `audit_events`.
 
 - Allow global Platform Operators to run and inspect search, RAG and schema reindex jobs. Revocations take effect on the next request.

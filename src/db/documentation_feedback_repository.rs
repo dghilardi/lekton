@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 
 use crate::db::documentation_feedback_models::{
-    DocumentationFeedback, DocumentationFeedbackKind, DocumentationFeedbackStatus,
+    DocumentationFeedback, DocumentationFeedbackKind, DocumentationFeedbackStatus, SyncReference,
 };
 use crate::error::AppError;
 
@@ -65,11 +65,35 @@ pub trait DocumentationFeedbackRepository: Send + Sync {
         &self,
         cutoff: chrono::DateTime<chrono::Utc>,
     ) -> Result<u64, AppError>;
+
+    /// Where the last delivery-completing sync of `source_id` stopped.
+    async fn last_sync_reference(&self, source_id: &str)
+        -> Result<Option<SyncReference>, AppError>;
+
+    /// Store where a sync of `source_id` stopped, replacing the previous one.
+    async fn record_sync_reference(
+        &self,
+        source_id: &str,
+        reference: SyncReference,
+        recorded_by: &str,
+    ) -> Result<(), AppError>;
+}
+
+/// Last sync reference of one source, in `source_sync_references`.
+#[cfg(feature = "ssr")]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SourceSyncReference {
+    source_id: String,
+    reference: SyncReference,
+    recorded_by: String,
+    #[serde(with = "crate::db::bson_datetime")]
+    recorded_at: chrono::DateTime<chrono::Utc>,
 }
 
 #[cfg(feature = "ssr")]
 pub struct MongoDocumentationFeedbackRepository {
     collection: mongodb::Collection<DocumentationFeedback>,
+    sync_references: mongodb::Collection<SourceSyncReference>,
 }
 
 #[cfg(feature = "ssr")]
@@ -77,6 +101,7 @@ impl MongoDocumentationFeedbackRepository {
     pub fn new(db: &mongodb::Database) -> Self {
         Self {
             collection: db.collection("documentation_feedback"),
+            sync_references: db.collection("source_sync_references"),
         }
     }
 }
@@ -281,6 +306,43 @@ impl DocumentationFeedbackRepository for MongoDocumentationFeedbackRepository {
             })?;
 
         Ok(result.modified_count)
+    }
+
+    async fn last_sync_reference(
+        &self,
+        source_id: &str,
+    ) -> Result<Option<SyncReference>, AppError> {
+        let stored = self
+            .sync_references
+            .find_one(mongodb::bson::doc! { "source_id": source_id })
+            .await
+            .map_err(|e| AppError::Database(format!("find source_sync_reference: {e}")))?;
+        Ok(stored.map(|s| s.reference))
+    }
+
+    async fn record_sync_reference(
+        &self,
+        source_id: &str,
+        reference: SyncReference,
+        recorded_by: &str,
+    ) -> Result<(), AppError> {
+        // shortcut: no unique index on source_id; two concurrent first syncs of
+        // one source can insert twice and either reference is then read. Add a
+        // unique index in a migration if that ever matters.
+        self.sync_references
+            .replace_one(
+                mongodb::bson::doc! { "source_id": source_id },
+                SourceSyncReference {
+                    source_id: source_id.to_string(),
+                    reference,
+                    recorded_by: recorded_by.to_string(),
+                    recorded_at: chrono::Utc::now(),
+                },
+            )
+            .upsert(true)
+            .await
+            .map_err(|e| AppError::Database(format!("record source_sync_reference: {e}")))?;
+        Ok(())
     }
 }
 

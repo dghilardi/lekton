@@ -626,6 +626,7 @@ fn delivery_entry(delivery: &FeedbackDelivery) -> serde_json::Value {
         "source_id": delivery.source_id,
         "status": delivery.status.as_str(),
         "pull_request_url": delivery.pull_request_url,
+        "completed_at": delivery.completion.as_ref().map(|c| c.completed_at.to_rfc3339()),
         "commit_trailer": format!("{DELIVERY_TRAILER}: {}", delivery.id),
     })
 }
@@ -1805,6 +1806,7 @@ impl LektonMcpServer {
                 pull_request_url,
                 created_by: user_ctx.user.user_id.clone(),
                 created_at: chrono::Utc::now(),
+                completion: None,
             },
         )
         .map_err(feedback_err)?;

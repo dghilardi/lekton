@@ -238,6 +238,19 @@ where
             );
     }
 
+    // ── Documentation feedback deliveries (ADR-0001) ────────────────────────
+    if features.documentation_feedback {
+        router = router
+            .route(
+                "/api/v1/deliveries/last-sync",
+                axum::routing::post(api::deliveries::last_sync_handler),
+            )
+            .route(
+                "/api/v1/deliveries/complete",
+                axum::routing::post(api::deliveries::complete_deliveries_handler),
+            );
+    }
+
     // ── RAG (chat + indexing) ───────────────────────────────────────────────
     if features.rag {
         router = router

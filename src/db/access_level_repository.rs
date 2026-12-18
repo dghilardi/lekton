@@ -56,9 +56,13 @@ pub trait AccessLevelRepository: Send + Sync {
     /// List all levels ordered by system-first then alphabetically.
     async fn list_all(&self) -> Result<Vec<AccessLevelEntity>, AppError>;
 
-    /// Replace an existing level (matched by `name`). Validates that the new
+    /// Replace a level if it still matches the authorized snapshot. Check that the new
     /// `inherits_from` list does not introduce a cycle in the DAG.
-    async fn update(&self, level: AccessLevelEntity) -> Result<(), AppError>;
+    async fn update(
+        &self,
+        expected: &AccessLevelEntity,
+        level: AccessLevelEntity,
+    ) -> Result<(), AppError>;
 
     /// Delete a level by name. Returns `Forbidden` if `is_system = true`.
     async fn delete(&self, name: &str) -> Result<(), AppError>;
@@ -177,7 +181,11 @@ impl AccessLevelRepository for MongoAccessLevelRepository {
         Ok(levels)
     }
 
-    async fn update(&self, level: AccessLevelEntity) -> Result<(), AppError> {
+    async fn update(
+        &self,
+        expected: &AccessLevelEntity,
+        level: AccessLevelEntity,
+    ) -> Result<(), AppError> {
         use futures::TryStreamExt;
         use mongodb::bson::doc;
         use mongodb::options::ReplaceOptions;
@@ -206,7 +214,11 @@ impl AccessLevelRepository for MongoAccessLevelRepository {
             }
         }
 
-        let filter = doc! { "name": &level.name };
+        let mut filter =
+            bson::serialize_to_document(expected).map_err(|e| AppError::Database(e.to_string()))?;
+        if expected.inherits_from.is_empty() {
+            filter.insert("inherits_from", doc! {"$in":[[],null]});
+        }
         let options = ReplaceOptions::builder().upsert(false).build();
         let result = self
             .collection
@@ -215,10 +227,9 @@ impl AccessLevelRepository for MongoAccessLevelRepository {
             .await?;
 
         if result.matched_count == 0 {
-            return Err(AppError::NotFound(format!(
-                "Access level '{}' not found",
-                level.name
-            )));
+            return Err(AppError::Conflict(
+                "Level changed. Reload before saving.".into(),
+            ));
         }
         Ok(())
     }

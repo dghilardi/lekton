@@ -567,7 +567,11 @@ mod tests {
         async fn list_all(&self) -> Result<Vec<AccessLevelEntity>, AppError> {
             Ok(vec![])
         }
-        async fn update(&self, _level: AccessLevelEntity) -> Result<(), AppError> {
+        async fn update(
+            &self,
+            _: &AccessLevelEntity,
+            _level: AccessLevelEntity,
+        ) -> Result<(), AppError> {
             Ok(())
         }
         async fn delete(&self, _name: &str) -> Result<(), AppError> {

@@ -2,7 +2,6 @@
 use super::admin::UpdateAccessLevelRequest;
 use crate::app::AppState;
 use crate::auth::authorization::{Permission, Scope};
-use crate::auth::guard::{require_permission, Authority};
 use crate::auth::models::AuthenticatedUser;
 use crate::db::audit_repository::{
     AccessChange, AccessEvent, AccessTarget, CatalogChange, CatalogOperation, Channel, Outcome,
@@ -80,25 +79,30 @@ pub(crate) async fn change_level(
         change: None,
     };
     let result = async {
-        if require_permission(state, actor, event.action, &Scope::Global).await?
-            != Authority::Administrator
-        {
-            return Err(AppError::Forbidden("Admin privileges required".into()));
+        let policy = AccessPolicy::load(state, actor, Permission::AccessLevelsDelegate).await?;
+        if !policy.admin && !matches!(edit, LevelEdit::Update(_)) {
+            return Err(denied());
         }
         let repo = &state.access_level_repo;
-        let existing =
-            if matches!(edit, LevelEdit::Create(_)) {
-                if name.is_empty() {
-                    return Err(AppError::BadRequest(
-                        "Access level name cannot be empty".into(),
-                    ));
-                }
-                None
-            } else {
-                Some(repo.find_by_name(&name).await?.ok_or_else(|| {
-                    AppError::NotFound(format!("Access level '{name}' not found"))
-                })?)
-            };
+        let existing = if matches!(edit, LevelEdit::Create(_)) {
+            if name.is_empty() {
+                return Err(AppError::BadRequest(
+                    "Access level name cannot be empty".into(),
+                ));
+            }
+            None
+        } else {
+            Some(
+                policy
+                    .levels
+                    .iter()
+                    .find(|level| level.name == name)
+                    .cloned()
+                    .ok_or_else(|| {
+                        AppError::NotFound(format!("Access level '{name}' not found"))
+                    })?,
+            )
+        };
         let before = existing.as_ref().map(|l| l.inherits_from.clone());
         let req = match edit {
             LevelEdit::Create(req) | LevelEdit::Update(req) => req,
@@ -125,6 +129,18 @@ pub(crate) async fn change_level(
                 return Ok(level);
             }
         };
+        if let Some(old) = &existing {
+            if !policy.admin {
+                if !policy.can_receive(old)
+                    || old.label != req.label
+                    || old.description != req.description
+                {
+                    return Err(denied());
+                }
+                // Authorize each changed parent, never the receiving level.
+                policy.check_delta(&old.inherits_from, &req.inherits_from)?;
+            }
+        }
         let level = AccessLevelEntity {
             name,
             label: req.label,
@@ -148,7 +164,7 @@ pub(crate) async fn change_level(
             )
             .await?;
         if let Some(old) = existing {
-            repo.update(level.clone()).await?;
+            repo.update(&old, level.clone()).await?;
             if old.inherits_from != level.inherits_from {
                 crate::jobs::recompute_access_levels::spawn_recompute_for_level(
                     old.name,
@@ -181,6 +197,7 @@ pub(crate) struct AccessPolicy {
     pub admin: bool,
     pub levels: Vec<AccessLevelEntity>,
     controlled: HashSet<String>,
+    own_levels: HashSet<String>,
 }
 
 impl AccessPolicy {
@@ -189,6 +206,7 @@ impl AccessPolicy {
         actor: &AuthenticatedUser,
         permission: Permission,
     ) -> Result<Self, AppError> {
+        let mut own_levels = HashSet::new();
         let admin = if actor.is_admin && state.demo_mode && actor.user_id == "demo-admin" {
             true
         } else {
@@ -197,6 +215,17 @@ impl AccessPolicy {
                 .find_user_by_id(&actor.user_id)
                 .await?
                 .ok_or_else(denied)?;
+            if !actor.is_admin || !current.is_admin {
+                // A background recompute may still be pending. Use the live
+                // graph as well as cached levels when protecting the actor.
+                own_levels.extend(current.effective_access_levels);
+                own_levels.extend(
+                    state
+                        .access_level_repo
+                        .compute_effective_levels(&current.assigned_access_levels)
+                        .await?,
+                );
+            }
             actor.is_admin && current.is_admin
         };
         let roles = if admin {
@@ -227,7 +256,12 @@ impl AccessPolicy {
             admin,
             levels,
             controlled,
+            own_levels,
         })
+    }
+
+    pub fn can_receive(&self, level: &AccessLevelEntity) -> bool {
+        self.admin || (!level.is_system && !self.own_levels.contains(&level.name))
     }
 
     pub fn can_delegate(&self, name: &str) -> bool {

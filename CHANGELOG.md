@@ -22,6 +22,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Allow Access Administrators to grant controlled levels through inheritance with checks for indirect self-access.
+
 - Allow scoped Access Administrators to grant or revoke controlled levels on other ordinary accounts. Audit changes from both REST and Leptos.
 
 - Record access level creation, updates and deletion from REST and the admin panel in the administrative audit log.

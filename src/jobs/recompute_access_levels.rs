@@ -131,7 +131,11 @@ mod tests {
             }
             Ok(all)
         }
-        async fn update(&self, _: AccessLevelEntity) -> Result<(), AppError> {
+        async fn update(
+            &self,
+            _: &AccessLevelEntity,
+            _: AccessLevelEntity,
+        ) -> Result<(), AppError> {
             Ok(())
         }
         async fn delete(&self, _: &str) -> Result<(), AppError> {

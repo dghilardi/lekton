@@ -3,6 +3,7 @@
 use crate::auth::authorization::Grant;
 use crate::error::AppError;
 use async_trait::async_trait;
+#[cfg(feature = "ssr")]
 use mongodb::{bson::doc, Collection};
 use serde::{Deserialize, Serialize};
 
@@ -26,10 +27,12 @@ pub trait RoleRepository: Send + Sync {
     ) -> Result<bool, AppError>;
 }
 
+#[cfg(feature = "ssr")]
 pub struct MongoRoleRepository {
     assignments: Collection<Assignments>,
 }
 
+#[cfg(feature = "ssr")]
 impl MongoRoleRepository {
     pub fn new(db: &mongodb::Database) -> Self {
         Self {
@@ -38,6 +41,7 @@ impl MongoRoleRepository {
     }
 }
 
+#[cfg(feature = "ssr")]
 #[async_trait]
 impl RoleRepository for MongoRoleRepository {
     async fn for_user(&self, user_id: &str) -> Result<Assignments, AppError> {

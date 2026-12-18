@@ -23,7 +23,6 @@ pub mod prompt_repository;
 pub mod prompt_version_repository;
 pub mod release_repository;
 pub mod repository;
-#[cfg(feature = "ssr")]
 pub mod role_repository;
 pub mod schema_repository;
 pub mod service_token_models;

@@ -32,6 +32,7 @@ pub fn UserManager() -> impl IntoView {
     // hidden rather than offer a choice that would do nothing.
     let plans_resource = LocalResource::new(move || with_auth_retry(list_budget_plans));
 
+    let actor = expect_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
     let editing = RwSignal::new(Option::<String>::None);
     let edit_assigned = RwSignal::new(Vec::<String>::new());
     let edit_can_write = RwSignal::new(false);
@@ -181,6 +182,11 @@ pub fn UserManager() -> impl IntoView {
                                         children=move |user| {
                                             let uid = user.id.clone();
                                             let uid_for_memo = uid.clone();
+                                            let role_target = StoredValue::new(uid.clone());
+                                            let roles_open = RwSignal::new(false);
+                                            let can_edit_roles = move || actor.with(|user| {
+                                                user.as_ref().is_some_and(|u| u.is_admin && u.user_id != role_target.get_value())
+                                            });
                                             let is_editing = Memo::new(move |_| {
                                                 editing.get().as_deref() == Some(uid_for_memo.as_str())
                                             });
@@ -227,7 +233,13 @@ pub fn UserManager() -> impl IntoView {
                                                                 </div>
                                                             })}
                                                         </div>
-                                                        <div class="flex gap-2 shrink-0">
+                                                        <div class="flex flex-col sm:flex-row gap-2 shrink-0">
+                                                            <Show when=can_edit_roles>
+                                                                <button class="btn btn-ghost btn-xs"
+                                                                    aria-expanded=move || roles_open.get().to_string()
+                                                                    on:click=move |_| roles_open.update(|open| *open = !*open)
+                                                                >"Roles"</button>
+                                                            </Show>
                                                             <button
                                                                 class="btn btn-ghost btn-xs"
                                                                 on:click=move |_| {
@@ -247,6 +259,10 @@ pub fn UserManager() -> impl IntoView {
                                                             </button>
                                                         </div>
                                                     </div>
+
+                                                    <Show when=move || roles_open.get() && can_edit_roles()>
+                                                        <super::roles::RoleEditor user_id=role_target.get_value() />
+                                                    </Show>
 
                                                     <Show when=move || is_editing.get()>
                                                         <div class="border-t border-base-200 p-4 bg-base-200/40 space-y-3">

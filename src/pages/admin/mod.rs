@@ -13,6 +13,7 @@ mod maintenance;
 mod navigation_order;
 mod pats;
 mod reindex;
+mod roles;
 mod service_tokens;
 mod sources;
 mod users;

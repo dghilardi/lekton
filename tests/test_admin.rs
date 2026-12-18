@@ -724,3 +724,103 @@ async fn scoped_access_changes_check_both_sides_of_the_delta_and_all_parents() {
         .await
         .assert_status(StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn inheritance_is_delegated_from_the_parent_and_cannot_expand_the_actor() {
+    use axum::http::StatusCode;
+    use lekton::auth::authorization::{Grant, Role, Scope};
+    use serde_json::Value;
+
+    let env = common::TestEnv::start().await;
+    env.access_level_repo.seed_defaults().await.unwrap();
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    let actor = env
+        .create_test_user("delegate", "ops@test.com", false)
+        .await;
+    let server = env.server_permissive();
+    for (name, parents) in [
+        ("microservices-docs", vec![]),
+        ("infra-docs", vec![]),
+        ("cloud-developer", vec!["internal"]),
+        ("team", vec!["cloud-developer"]),
+    ] {
+        server
+            .post("/api/v1/admin/access-levels")
+            .add_cookie(env.auth_cookie(&admin))
+            .json(&json!({"name":name,"label":name,"description":"","inherits_from":parents}))
+            .await
+            .assert_status(StatusCode::CREATED);
+    }
+    let grant = |name: &str| Grant {
+        role: Role::AccessAdministrator,
+        scope: Scope::AccessLevel(name.into()),
+        expires_at: None,
+    };
+    let roles = &env.app_state.role_repo;
+    assert!(roles
+        .replace_for_user(
+            "delegate",
+            0,
+            vec![
+                grant("microservices-docs"),
+                grant("infra-docs"),
+                grant("developer")
+            ]
+        )
+        .await
+        .unwrap());
+    let put = |name: &str, label: &str, parents: Value| {
+        server
+            .put(&format!("/api/v1/admin/access-levels/{name}"))
+            .add_cookie(env.auth_cookie(&actor))
+            .json(&json!({"label":label,"description":"","inherits_from":parents}))
+    };
+    let cloud = "cloud-developer";
+    let stale = env
+        .access_level_repo
+        .find_by_name(cloud)
+        .await
+        .unwrap()
+        .unwrap();
+    put(
+        cloud,
+        cloud,
+        json!(["internal", "microservices-docs", "infra-docs"]),
+    )
+    .await
+    .assert_status_ok();
+    assert!(matches!(
+        env.access_level_repo.update(&stale, stale.clone()).await,
+        Err(lekton::error::AppError::Conflict(_))
+    ));
+    // Cannot drop an unrelated parent or grant developer, which includes internal.
+    for parents in [json!([]), json!(["internal", "developer"])] {
+        put(cloud, cloud, parents)
+            .await
+            .assert_status(StatusCode::FORBIDDEN);
+    }
+    put(cloud, "renamed", json!(["internal"]))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    put("public", "Public", json!(["infra-docs"]))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    put(cloud, cloud, json!(["internal"]))
+        .await
+        .assert_status_ok();
+    server
+        .put("/api/v1/admin/users/delegate/access-levels")
+        .add_cookie(env.auth_cookie(&admin))
+        .json(&json!({"assigned_access_levels":["team"]}))
+        .await
+        .assert_status_ok();
+    // The session predates the assignment and team inherits cloud-developer.
+    put(cloud, cloud, json!(["internal", "infra-docs"]))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    server
+        .delete("/api/v1/admin/access-levels/infra-docs")
+        .add_cookie(env.auth_cookie(&actor))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+}

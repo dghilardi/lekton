@@ -116,6 +116,12 @@ time and report concurrent edits as conflicts. Audit `users.manage_access`
 with assigned levels and flags before and after each requested change.
 Refusals omit the submitted changes.
 
+For inheritance edits, check the changed parents and their full ancestry.
+A grant on `infra-docs` permits adding it to `cloud-developer` even without
+a grant on `cloud-developer`. Protect system levels and the actor's current
+direct and indirect levels. Reject metadata changes and conflicting updates.
+Ownership of the receiving level alone never suffices.
+
 #### Audit of administrative role changes
 
 Super Admins and global Auditors may read role events. A source grant cannot

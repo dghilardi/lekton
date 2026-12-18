@@ -224,3 +224,37 @@ async fn role_audit_rechecks_global_access_and_paginates_tied_timestamps() {
     assert_eq!(admin_page.events.len(), 1);
     assert_eq!(admin_page.events[0].request_id, "req-4");
 }
+
+#[tokio::test]
+async fn web_catalog_deletions_recheck_admin_and_record_the_channel() {
+    use lekton::server::access_levels::DeleteAdminAccessLevel;
+    use mongodb::bson::{doc, Document};
+    let env = common::TestEnv::start().await;
+    env.access_level_repo.seed_defaults().await.unwrap();
+    let mut stale = env
+        .create_test_user("demoted", "demoted@test.com", false)
+        .await;
+    stale.is_admin = true;
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    let server = axum_test::TestServer::new(
+        Router::new()
+            .route(DeleteAdminAccessLevel::PATH, post(server_fn))
+            .with_state(env.app_state.clone()),
+    );
+    let delete = |user| {
+        server
+            .post(DeleteAdminAccessLevel::PATH)
+            .form(&DeleteAdminAccessLevel {
+                name: "architect".into(),
+            })
+            .add_cookie(env.auth_cookie(user))
+    };
+    assert!(!delete(&stale).await.status_code().is_success());
+    assert!(env.access_level_repo.exists("architect").await.unwrap());
+    delete(&admin).await.assert_status_ok();
+    assert!(!env.access_level_repo.exists("architect").await.unwrap());
+    let events = env.db.collection::<Document>("audit_events");
+    for (actor, outcome) in [("demoted", "denied"), ("admin", "applied")] {
+        assert_eq!(events.count_documents(doc! {"actor_id":actor,"outcome":outcome,"channel":"web","target_level":"architect","operation":"delete"}).await.unwrap(),1);
+    }
+}

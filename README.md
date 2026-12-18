@@ -568,6 +568,11 @@ its related events. **Requested** shows the previous and proposed grants.
 Only **Applied** confirms success. If an outcome is missing or unknown, check
 the stored revision and assignments before assuming a change took effect.
 
+Catalog changes made in the UI or via REST are recorded separately in
+MongoDB's `audit_events`. Filter by `action: "access_levels.manage"` and
+`target_level`, then use `request_id` to match the proposed change to its
+outcome. Labels and descriptions are omitted.
+
 ### Auth & MCP
 
 | Method | Endpoint | Description |

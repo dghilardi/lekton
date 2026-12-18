@@ -19,8 +19,10 @@ use axum::Json;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
+use super::access::{change_level, LevelEdit};
 use crate::app::AppState;
 use crate::auth::extractor::RequiredAuthUser;
+use crate::db::audit_repository::Channel;
 use crate::db::auth_models::{AccessLevelEntity, User};
 use crate::error::AppError;
 
@@ -70,25 +72,18 @@ pub async fn create_access_level_handler(
     RequiredAuthUser(user): RequiredAuthUser,
     Json(req): Json<CreateAccessLevelRequest>,
 ) -> Result<(StatusCode, Json<AccessLevelEntity>), AppError> {
-    require_admin(&user)?;
-
-    let name = req.name.trim().to_lowercase();
-    if name.is_empty() {
-        return Err(AppError::BadRequest(
-            "Access level name cannot be empty".into(),
-        ));
-    }
-
-    let level = AccessLevelEntity {
-        name: name.clone(),
-        label: req.label,
-        description: req.description,
-        inherits_from: req.inherits_from,
-        is_system: false,
-        created_at: Utc::now(),
-    };
-
-    state.access_level_repo.create(level.clone()).await?;
+    let level = change_level(
+        &state,
+        &user,
+        Channel::Rest,
+        req.name.trim().to_lowercase(),
+        LevelEdit::Create(UpdateAccessLevelRequest {
+            label: req.label,
+            description: req.description,
+            inherits_from: req.inherits_from,
+        }),
+    )
+    .await?;
     Ok((StatusCode::CREATED, Json(level)))
 }
 
@@ -99,35 +94,8 @@ pub async fn update_access_level_handler(
     Path(name): Path<String>,
     Json(req): Json<UpdateAccessLevelRequest>,
 ) -> Result<Json<AccessLevelEntity>, AppError> {
-    require_admin(&user)?;
-
-    let existing = state
-        .access_level_repo
-        .find_by_name(&name)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("Access level '{name}' not found")))?;
-
-    let updated = AccessLevelEntity {
-        name: existing.name,
-        label: req.label,
-        description: req.description,
-        inherits_from: req.inherits_from,
-        is_system: existing.is_system,
-        created_at: existing.created_at,
-    };
-
-    state.access_level_repo.update(updated.clone()).await?;
-
-    // Spawn cascade recompute if the inheritance structure changed
-    if existing.inherits_from != updated.inherits_from {
-        crate::jobs::recompute_access_levels::spawn_recompute_for_level(
-            updated.name.clone(),
-            state.access_level_repo.clone(),
-            state.user_repo.clone(),
-        );
-    }
-
-    Ok(Json(updated))
+    let level = change_level(&state, &user, Channel::Rest, name, LevelEdit::Update(req)).await?;
+    Ok(Json(level))
 }
 
 /// `DELETE /api/v1/admin/access-levels/{name}`
@@ -136,8 +104,7 @@ pub async fn delete_access_level_handler(
     RequiredAuthUser(user): RequiredAuthUser,
     Path(name): Path<String>,
 ) -> Result<StatusCode, AppError> {
-    require_admin(&user)?;
-    state.access_level_repo.delete(&name).await?;
+    change_level(&state, &user, Channel::Rest, name, LevelEdit::Delete).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

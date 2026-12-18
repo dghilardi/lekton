@@ -1,4 +1,6 @@
 #[cfg(feature = "ssr")]
+pub(crate) mod access;
+#[cfg(feature = "ssr")]
 pub mod admin;
 pub mod assets;
 #[cfg(feature = "ssr")]

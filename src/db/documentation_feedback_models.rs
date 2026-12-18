@@ -106,6 +106,33 @@ pub struct FeedbackDelivery {
     pub created_by: String,
     #[serde(with = "crate::db::bson_datetime")]
     pub created_at: DateTime<Utc>,
+    /// Set when the delivery is completed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion: Option<DeliveryCompletion>,
+}
+
+/// Where a source's last sync stopped, as `lekton-sync`'s history provider
+/// names it, e.g. `{"type": "git-commit", "value": "<sha>"}`. Opaque to the
+/// server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncReference {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub value: String,
+}
+
+/// Who completed a delivery, and from which sync.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeliveryCompletion {
+    /// Service token name for a sync.
+    pub completed_by: String,
+    /// Source the completing sync came from.
+    #[serde(default)]
+    pub source_id: Option<String>,
+    #[serde(default)]
+    pub reference: Option<SyncReference>,
+    #[serde(with = "crate::db::bson_datetime")]
+    pub completed_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -224,6 +251,20 @@ impl DocumentationFeedback {
             self.require_claimant(user_id)?;
         }
         self.pending_delivery(delivery_id)?.status = DeliveryStatus::Cancelled;
+        self.settle();
+        Ok(())
+    }
+
+    /// Complete a pending delivery. The item is resolved when it is in review
+    /// and no other delivery is left pending.
+    pub fn complete_delivery(
+        &mut self,
+        delivery_id: &str,
+        completion: DeliveryCompletion,
+    ) -> Result<(), AppError> {
+        let delivery = self.pending_delivery(delivery_id)?;
+        delivery.status = DeliveryStatus::Completed;
+        delivery.completion = Some(completion);
         self.settle();
         Ok(())
     }
@@ -390,6 +431,7 @@ mod tests {
             pull_request_url: None,
             created_by: "agent".into(),
             created_at: Utc::now(),
+            completion: None,
         }
     }
 
@@ -479,5 +521,34 @@ mod tests {
         item.cancel_delivery("agent", false, "lkd_c").unwrap();
         assert_eq!(item.status, DocumentationFeedbackStatus::InProgress);
         assert_eq!(item.claimed_by.as_deref(), Some("agent"));
+    }
+
+    fn completion() -> DeliveryCompletion {
+        DeliveryCompletion {
+            completed_by: "ci-token".into(),
+            source_id: Some("docs".into()),
+            reference: None,
+            completed_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn completing_records_it_and_resolves_only_in_review() {
+        let mut item = claimed();
+        item.add_delivery("agent", delivery("lkd_a")).unwrap();
+        item.add_delivery("agent", delivery("lkd_b")).unwrap();
+        item.complete_delivery("lkd_a", completion()).unwrap();
+        assert_eq!(item.status, DocumentationFeedbackStatus::InProgress);
+        assert_eq!(
+            item.deliveries[0].completion.as_ref().unwrap().completed_by,
+            "ci-token"
+        );
+        assert!(item.complete_delivery("lkd_a", completion()).is_err());
+        assert!(item.complete_delivery("lkd_x", completion()).is_err());
+
+        item.submit_for_review("agent").unwrap();
+        assert_eq!(item.status, DocumentationFeedbackStatus::InReview);
+        item.complete_delivery("lkd_b", completion()).unwrap();
+        assert_eq!(item.status, DocumentationFeedbackStatus::Resolved);
     }
 }

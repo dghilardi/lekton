@@ -169,6 +169,7 @@ mod inner {
                     .get_datetime("claimed_at")
                     .map(|d| d.to_chrono())
                     .unwrap_or_else(|_| chrono::Utc::now()),
+                completion: None,
             };
             let delivery = bson::serialize_to_bson(&delivery)
                 .map_err(|e| mongodb::error::Error::custom(e.to_string()))?;

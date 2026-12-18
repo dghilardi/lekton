@@ -4,6 +4,8 @@ pub mod assets;
 #[cfg(feature = "ssr")]
 pub mod auth;
 #[cfg(feature = "ssr")]
+pub mod deliveries;
+#[cfg(feature = "ssr")]
 pub mod document_upload;
 pub mod errors;
 #[cfg(feature = "ssr")]

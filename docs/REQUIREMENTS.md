@@ -119,7 +119,8 @@ Refusals omit the submitted changes.
 After hydration, show User Management and Access Levels in the account
 menu for scoped Access Administrators. Disable unsupported levels. Keep
 role controls, spending plans and writing flags exclusive to Super Admin.
-Offer deletion only on non-system levels the account controls. Never call the budget endpoints for delegates.
+Offer deletion only on non-system levels the account controls. Never call
+the budget endpoints for delegates.
 
 For inheritance edits, check the changed parents and their full ancestry.
 A grant on `infra-docs` permits adding it to `cloud-developer` even without

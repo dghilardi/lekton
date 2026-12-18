@@ -216,3 +216,76 @@ async fn access_delegation_requires_an_exact_existing_non_system_level() {
         .json();
     assert_eq!(response["grants"][0]["scope"], level);
 }
+
+#[tokio::test]
+async fn delegated_creation_is_empty_audited_and_cannot_outlive_the_grant() {
+    use lekton::auth::authorization::{Grant, Role, Scope};
+    let env = common::TestEnv::start().await;
+    env.access_level_repo.seed_defaults().await.unwrap();
+    let actor = env.create_test_user("ops", "ops@test.com", false).await;
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    env.create_test_user("staff", "staff@test.com", false).await;
+    let server = env.server_permissive();
+    let roles = &env.app_state.role_repo;
+    let grant = Grant {
+        role: Role::AccessAdministrator,
+        scope: Scope::AccessLevel("internal".into()),
+        expires_at: Some(chrono::Utc::now() + chrono::Duration::hours(2)),
+    };
+    assert!(roles
+        .replace_for_user("ops", 0, vec![grant.clone()])
+        .await
+        .unwrap());
+    let create = |name: &str, parents: Value| {
+        server
+            .post("/api/v1/admin/access-levels")
+            .add_cookie(env.auth_cookie(&actor))
+            .json(&json!({"name":name,"label":"New","description":"","inherits_from":parents}))
+    };
+    create("docs", json!(["internal"]))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    create("public", json!([]))
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    let response = create("docs", json!([])).await;
+    response.assert_status(StatusCode::CREATED);
+    let body: Value = response.json();
+    let name = body["name"].as_str().unwrap();
+    assert!(name.starts_with("docs-"));
+    assert_eq!(body["inherits_from"], json!([]));
+    let current = roles.for_user("ops").await.unwrap();
+    assert_eq!(current.revision, 2);
+    assert_eq!(current.grants.len(), 2);
+    assert_eq!(current.grants[1].scope, Scope::AccessLevel(name.into()));
+    assert_eq!(current.grants[1].expires_at, current.grants[0].expires_at);
+    let events = env.db.collection::<Document>("audit_events");
+    let created = events
+        .find_one(doc! {"target_level":name, "outcome":"applied"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(events.count_documents(doc!{"request_id":created.get_str("request_id").unwrap(),"action":"users.assign_roles","target_user_id":"ops","outcome":"applied"}).await.unwrap(),1);
+    let assign = || {
+        server
+            .put("/api/v1/admin/users/staff/access-levels")
+            .add_cookie(env.auth_cookie(&actor))
+            .json(&json!({"assigned_access_levels":[name]}))
+    };
+    assign().await.assert_status_ok();
+    server
+        .put("/api/v1/admin/users/ops/roles")
+        .add_cookie(env.auth_cookie(&admin))
+        .json(&json!({"revision":2,"grants":[]}))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    create("more", json!([]))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    server
+        .put("/api/v1/admin/users/staff/access-levels")
+        .add_cookie(env.auth_cookie(&actor))
+        .json(&json!({"assigned_access_levels":[]}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+}

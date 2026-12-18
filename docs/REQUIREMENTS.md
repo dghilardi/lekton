@@ -122,6 +122,15 @@ a grant on `cloud-developer`. Protect system levels and the actor's current
 direct and indirect levels. Reject metadata changes and conflicting updates.
 Ownership of the receiving level alone never suffices.
 
+A current Access Administrator may create an empty non-system level.
+Append a server-generated UUID to the requested slug so a delegated creator
+cannot reclaim old names. Give the creator a separate management grant
+bounded by the longest active access delegation. The caller never supplies
+the grant or the expiry. Record creation and the role update under one
+request ID. Use the observed role revision and never retry a conflict.
+Standalone MongoDB can leave an empty level without a confirmed grant.
+A Super Admin must reconcile that case in the role editor.
+
 #### Audit of administrative role changes
 
 Super Admins and global Auditors may read role events. A source grant cannot

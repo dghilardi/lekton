@@ -82,7 +82,7 @@ pub async fn put_roles(
     State(state): State<AppState>,
     RequiredAuthUser(actor): RequiredAuthUser,
     Path(id): Path<String>,
-    Json(mut next): Json<Assignments>,
+    Json(next): Json<Assignments>,
 ) -> Result<StatusCode, AppError> {
     let request_id = uuid::Uuid::new_v4().to_string();
     let event = |outcome, change| AuditEvent {
@@ -123,10 +123,35 @@ pub async fn put_roles(
         return Ok(StatusCode::CONFLICT);
     }
 
+    let result = persist_roles(&state, event(Outcome::Requested, None), before, next).await;
+    Ok(if result? {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::CONFLICT
+    })
+}
+
+/// Persist an already authorized replacement. Only catalog creation can
+/// construct the additional grant for the caller's own freshly minted scope.
+pub(super) async fn persist_roles(
+    state: &AppState,
+    audit: AuditEvent,
+    before: Assignments,
+    mut next: Assignments,
+) -> Result<bool, AppError> {
+    let request_id = &audit.request_id;
+    let event = |outcome, change| AuditEvent {
+        timestamp: Utc::now(),
+        outcome,
+        change,
+        ..audit.clone()
+    };
     // Standalone MongoDB does not support multi-document transactions. Persist
     // intent before writing, then correlate the outcome with the same request.
     let expected = before.revision;
-    next.revision += 1;
+    next.revision = expected
+        .checked_add(1)
+        .ok_or_else(|| AppError::BadRequest("Invalid role revision".into()))?;
     let change = RoleChange {
         before,
         after: next.clone(),
@@ -137,7 +162,7 @@ pub async fn put_roles(
         .await?;
     let result = state
         .role_repo
-        .replace_for_user(&id, expected, next.grants)
+        .replace_for_user(&audit.target_user_id, expected, next.grants)
         .await;
     let outcome = match &result {
         Ok(true) => Outcome::Applied,
@@ -149,11 +174,7 @@ pub async fn put_roles(
         // includes both revisions for reconciliation after an outage.
         tracing::error!(%request_id, ?outcome, %error, "Could not append role change outcome");
     }
-    Ok(if result? {
-        StatusCode::NO_CONTENT
-    } else {
-        StatusCode::CONFLICT
-    })
+    result
 }
 
 #[cfg(test)]

@@ -613,3 +613,114 @@ async fn catalog_audit_correlates_changes_without_copying_free_text() {
         .events
         .is_empty());
 }
+
+#[tokio::test]
+async fn scoped_access_changes_check_both_sides_of_the_delta_and_all_parents() {
+    use axum::http::StatusCode;
+    use lekton::auth::authorization::{Grant, Role, Scope};
+    use mongodb::bson::{doc, Document};
+    use serde_json::Value;
+
+    let env = common::TestEnv::start().await;
+    env.access_level_repo.seed_defaults().await.unwrap();
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    let actor = env
+        .create_test_user("delegate", "ops@test.com", false)
+        .await;
+    env.create_test_user("staff", "staff@test.com", false).await;
+    let server = env.server_permissive();
+    let grant = |name: &str| Grant {
+        role: Role::AccessAdministrator,
+        scope: Scope::AccessLevel(name.into()),
+        expires_at: None,
+    };
+    let roles = &env.app_state.role_repo;
+    let target = "/api/v1/admin/users/staff/access-levels";
+    let put = |id: &str, levels: Value| {
+        server
+            .put(&format!("/api/v1/admin/users/{id}/access-levels"))
+            .add_cookie(env.auth_cookie(&actor))
+            .json(&json!({"assigned_access_levels":levels}))
+    };
+    server
+        .put(target)
+        .add_cookie(env.auth_cookie(&admin))
+        .json(&json!({"assigned_access_levels":["architect"], "can_write":true}))
+        .await
+        .assert_status_ok();
+    let stale = env
+        .app_state
+        .user_repo
+        .find_user_by_id("staff")
+        .await
+        .unwrap()
+        .unwrap();
+    put("staff", json!([]))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    assert!(roles
+        .replace_for_user("delegate", 0, vec![grant("developer")])
+        .await
+        .unwrap());
+    put("staff", json!(["architect", "developer"]))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    assert!(roles
+        .replace_for_user("delegate", 1, vec![grant("developer"), grant("internal")])
+        .await
+        .unwrap());
+    for id in ["delegate", "admin"] {
+        put(id, json!(["internal"]))
+            .await
+            .assert_status(StatusCode::FORBIDDEN);
+    }
+    for levels in [
+        json!([]),
+        json!(["developer"]),
+        json!(["architect", "public"]),
+    ] {
+        put("staff", levels)
+            .await
+            .assert_status(StatusCode::FORBIDDEN);
+    }
+    server
+        .put(target)
+        .add_cookie(env.auth_cookie(&actor))
+        .json(&json!({"assigned_access_levels":["architect"], "can_write":false}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    let response = put("staff", json!(["architect", "developer"])).await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["can_write"], true);
+    assert!(body.get("provider_sub").is_none());
+    assert!(matches!(
+        env.app_state
+            .user_repo
+            .set_user_access_levels(&stale, &(&stale).into(), vec![])
+            .await,
+        Err(lekton::error::AppError::Conflict(_))
+    ));
+    put("staff", json!(["architect"])).await.assert_status_ok();
+    let events = env.db.collection::<Document>("audit_events");
+    assert_eq!(events.count_documents(doc! {"actor_id":"delegate","action":"users.manage_access",
+        "target_user_id":"staff","outcome":"requested","change.before.assigned_access_levels":["architect"],
+        "change.after.assigned_access_levels":["architect","developer"]}).await.unwrap(),1);
+    assert_eq!(
+        events
+            .count_documents(doc! {"outcome":"denied","change":{"$exists":true}})
+            .await
+            .unwrap(),
+        0
+    );
+    let users = server
+        .get("/api/v1/admin/users")
+        .add_cookie(env.auth_cookie(&actor))
+        .await;
+    assert!(!users.text().contains("admin@test.com"));
+    assert!(!users.text().contains("provider_sub"));
+    assert!(roles.replace_for_user("delegate", 2, vec![]).await.unwrap());
+    put("staff", json!(["architect", "developer"]))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+}

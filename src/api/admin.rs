@@ -1,17 +1,7 @@
 //! Admin API endpoints.
 //!
-//! All routes require an authenticated admin user (`is_admin = true`).
-//!
-//! | Method | Path                                        | Description                         |
-//! |--------|---------------------------------------------|-------------------------------------|
-//! | GET    | `/api/v1/admin/access-levels`               | List all access levels              |
-//! | POST   | `/api/v1/admin/access-levels`               | Create a new access level           |
-//! | PUT    | `/api/v1/admin/access-levels/{name}`        | Update an access level              |
-//! | DELETE | `/api/v1/admin/access-levels/{name}`        | Delete an access level              |
-//! | GET    | `/api/v1/admin/users`                       | List all users                      |
-//! | GET    | `/api/v1/admin/users/{user_id}/permissions` | Get user's permissions              |
-//! | PUT    | `/api/v1/admin/users/{user_id}/permissions` | Replace a user's permission set     |
-//! | DELETE | `/api/v1/admin/users/{user_id}/permissions/{level}` | Remove one permission         |
+//! Catalog and user assignments share the access policy with Leptos.
+//! Service tokens remain restricted to administrators.
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -19,12 +9,14 @@ use axum::Json;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
-use super::access::{change_level, LevelEdit};
+use super::access::{change_level, change_user, AccessPolicy, LevelEdit};
 use crate::app::AppState;
+use crate::auth::authorization::Permission;
 use crate::auth::extractor::RequiredAuthUser;
 use crate::db::audit_repository::Channel;
 use crate::db::auth_models::{AccessLevelEntity, User};
 use crate::error::AppError;
+use crate::server::users::AdminUserInfo;
 
 // ── Guard helper ──────────────────────────────────────────────────────────────
 
@@ -61,8 +53,9 @@ pub async fn list_access_levels_handler(
     State(state): State<AppState>,
     RequiredAuthUser(user): RequiredAuthUser,
 ) -> Result<Json<Vec<AccessLevelEntity>>, AppError> {
-    require_admin(&user)?;
-    let levels = state.access_level_repo.list_all().await?;
+    let levels = AccessPolicy::load(&state, &user, Permission::UsersRead)
+        .await?
+        .levels;
     Ok(Json(levels))
 }
 
@@ -110,14 +103,37 @@ pub async fn delete_access_level_handler(
 
 // ── User management ───────────────────────────────────────────────────────────
 
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum UserView {
+    Full(User),
+    Access(AdminUserInfo),
+}
+
+impl UserView {
+    fn new(user: User, admin: bool) -> Self {
+        if admin {
+            Self::Full(user)
+        } else {
+            Self::Access(AdminUserInfo::new(user, false))
+        }
+    }
+}
+
 /// `GET /api/v1/admin/users`
 pub async fn list_users_handler(
     State(state): State<AppState>,
     RequiredAuthUser(user): RequiredAuthUser,
-) -> Result<Json<Vec<User>>, AppError> {
-    require_admin(&user)?;
+) -> Result<Json<Vec<UserView>>, AppError> {
+    let policy = AccessPolicy::load(&state, &user, Permission::UsersRead).await?;
     let users = state.user_repo.list_users().await?;
-    Ok(Json(users))
+    Ok(Json(
+        users
+            .into_iter()
+            .filter(|u| policy.admin || !u.is_admin)
+            .map(|u| UserView::new(u, policy.admin))
+            .collect(),
+    ))
 }
 
 /// `GET /api/v1/admin/users/{user_id}`
@@ -125,14 +141,17 @@ pub async fn get_user_handler(
     State(state): State<AppState>,
     RequiredAuthUser(caller): RequiredAuthUser,
     Path(user_id): Path<String>,
-) -> Result<Json<User>, AppError> {
-    require_admin(&caller)?;
+) -> Result<Json<UserView>, AppError> {
+    let policy = AccessPolicy::load(&state, &caller, Permission::UsersRead).await?;
     let user = state
         .user_repo
         .find_user_by_id(&user_id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("User '{user_id}' not found")))?;
-    Ok(Json(user))
+    if user.is_admin && !policy.admin {
+        return Err(AppError::Forbidden("Cannot inspect administrator".into()));
+    }
+    Ok(Json(UserView::new(user, policy.admin)))
 }
 
 /// Request body for assigning access levels to a user.
@@ -142,13 +161,13 @@ pub struct SetUserAccessLevelsRequest {
     pub assigned_access_levels: Vec<String>,
     /// May create or update published documents.
     #[serde(default)]
-    pub can_write: bool,
+    pub can_write: Option<bool>,
     /// May read draft documents.
     #[serde(default)]
-    pub can_read_draft: bool,
+    pub can_read_draft: Option<bool>,
     /// May create or update draft documents.
     #[serde(default)]
-    pub can_write_draft: bool,
+    pub can_write_draft: Option<bool>,
 }
 
 /// `PUT /api/v1/admin/users/{user_id}/access-levels`
@@ -160,49 +179,9 @@ pub async fn set_user_access_levels_handler(
     RequiredAuthUser(caller): RequiredAuthUser,
     Path(user_id): Path<String>,
     Json(req): Json<SetUserAccessLevelsRequest>,
-) -> Result<Json<User>, AppError> {
-    require_admin(&caller)?;
-
-    // Verify the target user exists
-    state
-        .user_repo
-        .find_user_by_id(&user_id)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("User '{user_id}' not found")))?;
-
-    // Validate that all assigned levels exist
-    for level in &req.assigned_access_levels {
-        if !state.access_level_repo.exists(level).await? {
-            return Err(AppError::BadRequest(format!(
-                "Access level '{level}' does not exist"
-            )));
-        }
-    }
-
-    // Compute effective set (transitive closure through inheritance DAG)
-    let effective = state
-        .access_level_repo
-        .compute_effective_levels(&req.assigned_access_levels)
-        .await?;
-
-    state
-        .user_repo
-        .set_user_access_levels(
-            &user_id,
-            req.assigned_access_levels,
-            effective,
-            req.can_write,
-            req.can_read_draft,
-            req.can_write_draft,
-        )
-        .await?;
-
-    let updated = state
-        .user_repo
-        .find_user_by_id(&user_id)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("User '{user_id}' not found")))?;
-    Ok(Json(updated))
+) -> Result<Json<UserView>, AppError> {
+    let (updated, admin) = change_user(&state, &caller, Channel::Rest, user_id, req).await?;
+    Ok(Json(UserView::new(updated, admin)))
 }
 
 // ── Service token management ─────────────────────────────────────────────────

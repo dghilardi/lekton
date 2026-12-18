@@ -250,7 +250,7 @@ mod tests {
                 .find(|u| {
                     u.id == expected.id
                         && u.is_admin == expected.is_admin
-                        && UserAccess::from(*u) == UserAccess::from(expected)
+                        && UserAccess::from(&**u) == UserAccess::from(expected)
                 })
                 .ok_or_else(|| AppError::Conflict("Account changed".into()))?;
             u.assigned_access_levels

@@ -90,6 +90,17 @@ struct BrokenAudit;
 
 #[async_trait::async_trait]
 impl lekton::db::audit_repository::AuditRepository for BrokenAudit {
+    async fn history(
+        &self,
+        _: lekton::db::audit_repository::AuditFilter,
+        _: Option<String>,
+    ) -> Result<
+        lekton::db::audit_repository::AuditPage<lekton::db::audit_repository::AuditRecord>,
+        lekton::error::AppError,
+    > {
+        unreachable!("role writes must not read audit history")
+    }
+
     async fn role_history(
         &self,
         _: Option<String>,

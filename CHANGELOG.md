@@ -24,6 +24,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Read role changes, user access assignments and access level operations in one paginated audit query. Migration 027 adds an index for level names.
+
 - Show User Management and Access Levels to scoped Access Administrators and restrict the available controls to their grants.
 
 - Let Access Administrators create empty access levels under the name they choose, and delete unused levels they control. Names still used by older records are refused, and the creator receives an audited, revocable grant on each new level.

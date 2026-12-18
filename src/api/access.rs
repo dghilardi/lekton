@@ -5,7 +5,7 @@ use crate::auth::authorization::{Grant, Permission, Role, Scope};
 use crate::auth::models::AuthenticatedUser;
 use crate::db::audit_repository::{
     AccessChange, AccessEvent, AccessTarget, AuditEvent, CatalogChange, CatalogOperation, Channel,
-    Outcome,
+    Outcome, UserAccessChange,
 };
 use crate::db::auth_models::AccessLevelEntity;
 use crate::error::AppError;
@@ -502,10 +502,10 @@ pub(crate) async fn change_user(
             .record(
                 state,
                 Outcome::Requested,
-                Some(AccessChange::User {
+                Some(AccessChange::User(UserAccessChange {
                     before,
                     after: after.clone(),
-                }),
+                })),
             )
             .await?;
         let updated = state

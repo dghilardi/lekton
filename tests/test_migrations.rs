@@ -749,6 +749,7 @@ async fn migration_026_adds_audit_indexes_alongside_feedback_deliveries() {
     for id in [
         "025_migrate_feedback_claims_to_deliveries",
         "026_add_role_audit_indexes",
+        "027_add_audit_level_index",
     ] {
         assert_eq!(
             migrations
@@ -765,6 +766,7 @@ async fn migration_026_adds_audit_indexes_alongside_feedback_deliveries() {
         "action_1_timestamp_-1__id_-1",
         "action_1_actor_id_1_timestamp_-1__id_-1",
         "action_1_target_user_id_1_timestamp_-1__id_-1",
+        "action_1_target_level_1_timestamp_-1__id_-1",
         "request_id_1",
     ] {
         assert!(names.iter().any(|n| n == name), "missing {name}: {names:?}");

@@ -145,12 +145,21 @@ grant on the level, recording each role change under the deletion's request
 ID. The check and the deletion are not atomic: a concurrent write can still
 leave a dangling reference, which only a Super Admin can reclaim.
 
-#### Audit of administrative role changes
+#### Administrative audit history
 
-Super Admins and global Auditors may read role events. A source grant cannot
-expose changes spanning other sources. Check the current grants on each
-page. Support exact actor, target user and request ID filters and return up
-to 25 records ordered by descending timestamp and MongoDB document ID.
+Only Super Admins and global Auditors may read this history. A source
+grant cannot expose operations spanning other sources. Check the current
+grants on each page, including requests using filters or cursors.
+
+The `list_audit` server function returns role changes, user access
+assignments and access level catalog operations in a single timeline.
+Select only these three actions and decode their typed fields. Exclude
+other actions until they have an explicit disclosure policy. Support
+exact filters by action type, actor ID, target user ID, target level name
+and request ID. A level name matches the catalog target, not a value
+inside a user assignment. Return up to 25 records ordered by descending
+timestamp and MongoDB document ID. Keep `list_role_audit` restricted to
+role changes for existing clients.
 
 The account menu links to `/admin/audit` for eligible sessions. The panel
 distinguishes proposals from confirmed changes and lets readers isolate

@@ -140,6 +140,21 @@ mod inner {
                 "ghilardi.davide@gmail.com",
                 add_role_audit_indexes,
             )
+            .register(
+                "027_add_audit_level_index",
+                "ghilardi.davide@gmail.com",
+                add_audit_level_index,
+            )
+    }
+
+    async fn add_audit_level_index(db: Database) -> Result<(), mongodb::error::Error> {
+        let index = mongodb::IndexModel::builder()
+            .keys(bson::doc! {"action":1, "target_level":1, "timestamp":-1, "_id":-1})
+            .build();
+        db.collection::<bson::Document>("audit_events")
+            .create_index(index)
+            .await?;
+        Ok(())
     }
 
     async fn add_role_audit_indexes(db: Database) -> Result<(), mongodb::error::Error> {

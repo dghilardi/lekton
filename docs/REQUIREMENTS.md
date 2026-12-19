@@ -227,6 +227,17 @@ metadata to delegates only for readable, current, unarchived documents
 within scope. Keep the reporter's personal search separate from management.
 Revocation and expiry affect the next tool call with the same PAT.
 
+#### MCP feedback writes
+
+Require `feedback.claim` on the current target for each workflow step.
+Adding, linking and cancelling a delivery also require permission on
+its source. Preserve claimant checks and reserve the cancellation override
+for Super Admins. Return only deliveries the caller can manage.
+
+Require `feedback.reopen` on the target and all pending delivery sources
+for stale cleanup. Preserve the existing cleanup exception for unbounded
+machine PATs. Machine credentials gain no new role-based capabilities.
+
 ### 4.2. Ingestion Pipeline (The "write" path)
 
 The system supports two methods of ingestion:

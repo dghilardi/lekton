@@ -30,6 +30,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Scope documentation feedback queries and stale-claim cleanup to current document owners before counting or paging results.
+
 - Expand Role History into an Audit Log with filters for roles, user access and catalog changes. Select a request ID to review related events together.
 
 - Read role changes, user access assignments and access level operations in one paginated audit query. Migration 027 adds an index for level names.

@@ -4,6 +4,8 @@ use crate::db::documentation_feedback_models::{
     DocumentationFeedback, DocumentationFeedbackKind, DocumentationFeedbackStatus, SyncReference,
 };
 use crate::error::AppError;
+#[cfg(feature = "ssr")]
+use mongodb::bson::{doc, Document};
 
 #[derive(Debug, Clone, Default)]
 pub struct DocumentationFeedbackListParams {
@@ -24,6 +26,32 @@ pub struct DocumentationFeedbackPage {
     pub per_page: u64,
 }
 
+impl DocumentationFeedbackListParams {
+    fn page_size(&self) -> u64 {
+        self.per_page.clamp(1, 100)
+    }
+
+    fn empty_page(&self) -> DocumentationFeedbackPage {
+        DocumentationFeedbackPage {
+            items: Vec::new(),
+            total: 0,
+            page: self.page,
+            per_page: self.page_size(),
+        }
+    }
+
+    #[cfg(feature = "ssr")]
+    fn filter(&self) -> Document {
+        build_filter(
+            self.query.as_deref(),
+            self.kind,
+            self.status,
+            None,
+            self.delivery_source_id.as_deref(),
+        )
+    }
+}
+
 #[async_trait]
 pub trait DocumentationFeedbackRepository: Send + Sync {
     async fn create(&self, feedback: DocumentationFeedback) -> Result<(), AppError>;
@@ -40,6 +68,17 @@ pub trait DocumentationFeedbackRepository: Send + Sync {
         &self,
         params: DocumentationFeedbackListParams,
     ) -> Result<DocumentationFeedbackPage, AppError>;
+
+    /// Only targets with one granted owner across all releases. Implementations
+    /// without document lookup must never fall back to the global list.
+    async fn list_scoped(
+        &self,
+        params: DocumentationFeedbackListParams,
+        _sources: &[String],
+    ) -> Result<DocumentationFeedbackPage, AppError> {
+        Ok(params.empty_page())
+    }
+
     async fn resolve(&self, id: &str, resolution_note: Option<String>) -> Result<(), AppError>;
     async fn mark_duplicate(
         &self,
@@ -65,6 +104,15 @@ pub trait DocumentationFeedbackRepository: Send + Sync {
         &self,
         cutoff: chrono::DateTime<chrono::Utc>,
     ) -> Result<u64, AppError>;
+
+    /// Require both the target and every pending delivery to be in scope.
+    async fn reopen_stale_claims_scoped(
+        &self,
+        _cutoff: chrono::DateTime<chrono::Utc>,
+        _sources: &[String],
+    ) -> Result<u64, AppError> {
+        Ok(0)
+    }
 
     /// Where the last delivery-completing sync of `source_id` stopped.
     async fn last_sync_reference(&self, source_id: &str)
@@ -104,6 +152,76 @@ impl MongoDocumentationFeedbackRepository {
             sync_references: db.collection("source_sync_references"),
         }
     }
+
+    async fn reopen_matching(&self, filter: Document) -> Result<u64, AppError> {
+        let result = self
+            .collection
+            .update_many(
+                filter,
+                doc! {
+                    "$set": { "status": "open", "deliveries.$[pending].status": "cancelled" },
+                    "$unset": { "claimed_by": "", "claimed_at": "" },
+                    "$inc": { "revision": 1 },
+                },
+            )
+            .array_filters(vec![doc! { "pending.status": "pending" }])
+            .await
+            .map_err(|e| {
+                AppError::Database(format!("reopen_stale_claims documentation_feedback: {e}"))
+            })?;
+
+        Ok(result.modified_count)
+    }
+}
+
+#[cfg(feature = "ssr")]
+fn stale_filter(cutoff: chrono::DateTime<chrono::Utc>) -> Document {
+    doc! {
+        "status": { "$in": ["in_progress", "in_review"] },
+        "claimed_at": { "$lt": bson::DateTime::from_chrono(cutoff) },
+    }
+}
+
+#[cfg(feature = "ssr")]
+fn valid_sources(sources: &[String]) -> Vec<&str> {
+    use crate::auth::authorization::Scope;
+
+    sources
+        .iter()
+        .filter(|id| Scope::Source(id.to_string()).is_well_formed())
+        .map(String::as_str)
+        .collect()
+}
+
+/// Mirror MCP's docs URI parsing and find_all_by_slug. Group *before* checking
+/// grants so even a single missing or conflicting owner makes a slug global.
+#[cfg(feature = "ssr")]
+fn scoped_pipeline(mut filter: Document, sources: &[&str]) -> Vec<Document> {
+    const PREFIX: &str = "lekton://docs/";
+    filter.insert(
+        "target_resource_uri",
+        doc! { "$regex": format!("^{PREFIX}") },
+    );
+    vec![
+        doc! { "$match": filter },
+        doc! { "$set": { "target_slug": { "$replaceOne": {
+            "input": "$target_resource_uri", "find": PREFIX, "replacement": ""
+        } } } },
+        // Match Rust's !slug.trim().is_empty() without trimming the lookup key.
+        // Unicode White_Space consists of separators, U+0009..000D and U+0085.
+        doc! { "$match": { "target_slug": { "$regex": r"[^\p{Z}\x09-\x0D\x{85}]" } } },
+        doc! { "$lookup": {
+            "from": "documents",
+            "localField": "target_slug",
+            "foreignField": "slug",
+            "pipeline": [
+                { "$group": { "_id": "$source_id" } },
+            ],
+            "as": "owners",
+        } },
+        doc! { "$match": { "owners": { "$size": 1 }, "owners._id": { "$in": sources } } },
+        doc! { "$unset": ["target_slug", "owners"] },
+    ]
 }
 
 #[cfg(feature = "ssr")]
@@ -155,16 +273,9 @@ impl DocumentationFeedbackRepository for MongoDocumentationFeedbackRepository {
     ) -> Result<DocumentationFeedbackPage, AppError> {
         use futures::TryStreamExt;
 
-        const MAX_PER_PAGE: u64 = 100;
-        let per_page = params.per_page.clamp(1, MAX_PER_PAGE);
-        let skip = params.page * per_page;
-        let filter = build_filter(
-            params.query.as_deref(),
-            params.kind,
-            params.status,
-            None,
-            params.delivery_source_id.as_deref(),
-        );
+        let per_page = params.page_size();
+        let skip = params.page.saturating_mul(per_page);
+        let filter = params.filter();
 
         let total = self
             .collection
@@ -175,7 +286,7 @@ impl DocumentationFeedbackRepository for MongoDocumentationFeedbackRepository {
         let cursor = self
             .collection
             .find(filter)
-            .sort(mongodb::bson::doc! { "created_at": -1 })
+            .sort(doc! { "created_at": -1, "id": 1 })
             .skip(skip)
             .limit(per_page as i64)
             .await
@@ -192,6 +303,55 @@ impl DocumentationFeedbackRepository for MongoDocumentationFeedbackRepository {
             page: params.page,
             per_page,
         })
+    }
+
+    async fn list_scoped(
+        &self,
+        params: DocumentationFeedbackListParams,
+        sources: &[String],
+    ) -> Result<DocumentationFeedbackPage, AppError> {
+        use futures::TryStreamExt;
+
+        #[derive(serde::Deserialize)]
+        struct PageRow {
+            item: Option<DocumentationFeedback>,
+            total: u64,
+        }
+
+        let sources = valid_sources(sources);
+        if sources.is_empty() {
+            return Ok(params.empty_page());
+        }
+
+        let per_page = params.page_size();
+        let skip = i64::try_from(params.page.saturating_mul(per_page)).unwrap_or(i64::MAX);
+        let mut pipeline = scoped_pipeline(params.filter(), &sources);
+        pipeline.push(doc! { "$facet": {
+            "count": [{ "$count": "total" }],
+            "item": [
+                { "$sort": { "created_at": -1, "id": 1 } },
+                { "$skip": skip },
+                { "$limit": per_page as i64 },
+            ],
+        } });
+        // Return individual rows so the page need not fit in one 16 MiB BSON
+        // document. Preserve the count even for a page beyond the last item.
+        pipeline.push(doc! { "$unwind": { "path": "$item", "preserveNullAndEmptyArrays": true } });
+        pipeline.push(doc! { "$project": {
+            "item": 1,
+            "total": { "$ifNull": [{ "$first": "$count.total" }, 0] },
+        } });
+        let mut cursor = self
+            .collection
+            .aggregate(pipeline)
+            .with_type::<PageRow>()
+            .await?;
+        let mut page = params.empty_page();
+        while let Some(row) = cursor.try_next().await? {
+            page.total = row.total;
+            page.items.extend(row.item);
+        }
+        Ok(page)
     }
 
     async fn resolve(&self, id: &str, resolution_note: Option<String>) -> Result<(), AppError> {
@@ -283,29 +443,42 @@ impl DocumentationFeedbackRepository for MongoDocumentationFeedbackRepository {
         &self,
         cutoff: chrono::DateTime<chrono::Utc>,
     ) -> Result<u64, AppError> {
-        use mongodb::bson::{doc, DateTime};
+        self.reopen_matching(stale_filter(cutoff)).await
+    }
 
-        let cutoff = DateTime::from_millis(cutoff.timestamp_millis());
-        let result = self
-            .collection
-            .update_many(
-                doc! {
-                    "status": { "$in": ["in_progress", "in_review"] },
-                    "claimed_at": { "$lt": cutoff },
-                },
-                doc! {
-                    "$set": { "status": "open", "deliveries.$[pending].status": "cancelled" },
-                    "$unset": { "claimed_by": "", "claimed_at": "" },
-                    "$inc": { "revision": 1 },
-                },
-            )
-            .array_filters(vec![doc! { "pending.status": "pending" }])
-            .await
-            .map_err(|e| {
-                AppError::Database(format!("reopen_stale_claims documentation_feedback: {e}"))
-            })?;
+    async fn reopen_stale_claims_scoped(
+        &self,
+        cutoff: chrono::DateTime<chrono::Utc>,
+        sources: &[String],
+    ) -> Result<u64, AppError> {
+        use futures::TryStreamExt;
 
-        Ok(result.modified_count)
+        let sources = valid_sources(sources);
+        if sources.is_empty() {
+            return Ok(0);
+        }
+        let mut filter = stale_filter(cutoff);
+        filter.insert(
+            "deliveries",
+            doc! { "$not": { "$elemMatch": {
+                "status": "pending", "source_id": { "$nin": sources.as_slice() }
+            } } },
+        );
+        let mut pipeline = scoped_pipeline(filter.clone(), &sources);
+        // Each projection is a compare-and-set predicate for one claim. Repeat
+        // the eligibility checks at write time, including the delivery guard.
+        pipeline.push(doc! { "$project": {
+            "_id": 1, "revision": 1, "target_resource_uri": 1,
+            "claimed_at": 1, "claimed_by": 1, "status": 1
+        } });
+        let mut batches = self.collection.aggregate(pipeline).await?.try_chunks(100);
+        let mut reopened = 0;
+        while let Some(claims) = batches.try_next().await.map_err(|e| e.1)? {
+            let mut batch = filter.clone();
+            batch.insert("$or", claims);
+            reopened += self.reopen_matching(batch).await?;
+        }
+        Ok(reopened)
     }
 
     async fn last_sync_reference(

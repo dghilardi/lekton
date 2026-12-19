@@ -190,6 +190,21 @@ uses the same request ID. Check the current graph if the outcome is missing
 or unknown. The panel distinguishes an absent level from a level with
 no parents.
 
+#### Documentation feedback scope
+
+Use the exact source ID of the document named by the feedback target URI.
+All releases of its slug must have the same owner. A missing target, an
+unknown URI, an orphan or conflicting owners require a global grant.
+Related resources, slug prefixes and delivery repositories cannot confer
+access. Read current grants on each request and combine only live grants
+covering the requested permission.
+
+Apply ownership and search filters before counting and paging in MongoDB.
+A scoped cleanup skips the whole claim if reopening it would cancel a
+pending delivery outside the caller's grants. Check the feedback revision
+again on write. Changes to documents and feedback in different collections
+are not atomic.
+
 ### 4.2. Ingestion Pipeline (The "write" path)
 
 The system supports two methods of ingestion:

@@ -10,6 +10,8 @@ use mongodb::bson::{doc, Document};
 #[derive(Debug, Clone, Default)]
 pub struct DocumentationFeedbackListParams {
     pub query: Option<String>,
+    /// Searches that expose totals must only include disclosed fields.
+    pub search_references: bool,
     pub kind: Option<DocumentationFeedbackKind>,
     pub status: Option<DocumentationFeedbackStatus>,
     /// Filter to items with a delivery to this source id.
@@ -41,13 +43,14 @@ impl DocumentationFeedbackListParams {
     }
 
     #[cfg(feature = "ssr")]
-    fn filter(&self) -> Document {
+    fn filter(&self, include_references: bool) -> Document {
         build_filter(
             self.query.as_deref(),
             self.kind,
             self.status,
             None,
             self.delivery_source_id.as_deref(),
+            include_references,
         )
     }
 }
@@ -252,7 +255,7 @@ impl DocumentationFeedbackRepository for MongoDocumentationFeedbackRepository {
     ) -> Result<Vec<DocumentationFeedback>, AppError> {
         use futures::TryStreamExt;
 
-        let filter = build_filter(Some(query), kind, status, created_by, None);
+        let filter = build_filter(Some(query), kind, status, created_by, None, true);
         let cursor = self
             .collection
             .find(filter)
@@ -275,7 +278,7 @@ impl DocumentationFeedbackRepository for MongoDocumentationFeedbackRepository {
 
         let per_page = params.page_size();
         let skip = params.page.saturating_mul(per_page);
-        let filter = params.filter();
+        let filter = params.filter(params.search_references);
 
         let total = self
             .collection
@@ -325,7 +328,7 @@ impl DocumentationFeedbackRepository for MongoDocumentationFeedbackRepository {
 
         let per_page = params.page_size();
         let skip = i64::try_from(params.page.saturating_mul(per_page)).unwrap_or(i64::MAX);
-        let mut pipeline = scoped_pipeline(params.filter(), &sources);
+        let mut pipeline = scoped_pipeline(params.filter(false), &sources);
         pipeline.push(doc! { "$facet": {
             "count": [{ "$count": "total" }],
             "item": [
@@ -526,6 +529,7 @@ fn build_filter(
     status: Option<DocumentationFeedbackStatus>,
     created_by: Option<&str>,
     delivery_source_id: Option<&str>,
+    include_references: bool,
 ) -> mongodb::bson::Document {
     use mongodb::bson::{doc, Bson};
 
@@ -551,27 +555,35 @@ fn build_filter(
         let trimmed = query.trim();
         if !trimmed.is_empty() {
             let escaped = regex_escape(trimmed);
-            filter_parts.push(doc! {
-                "$or": [
-                    { "id": { "$regex": &escaped, "$options": "i" } },
-                    { "title": { "$regex": &escaped, "$options": "i" } },
-                    { "summary": { "$regex": &escaped, "$options": "i" } },
-                    { "related_resources": { "$elemMatch": { "$regex": &escaped, "$options": "i" } } },
-                    { "search_queries": { "$elemMatch": { "$regex": &escaped, "$options": "i" } } },
-                    { "user_goal": { "$regex": &escaped, "$options": "i" } },
-                    { "missing_information": { "$regex": &escaped, "$options": "i" } },
-                    { "impact": { "$regex": &escaped, "$options": "i" } },
-                    { "suggested_target_resource": { "$regex": &escaped, "$options": "i" } },
-                    { "target_resource_uri": { "$regex": &escaped, "$options": "i" } },
-                    { "problem_summary": { "$regex": &escaped, "$options": "i" } },
-                    { "proposal": { "$regex": &escaped, "$options": "i" } },
-                    { "supporting_resources": { "$elemMatch": { "$regex": &escaped, "$options": "i" } } },
-                    { "expected_benefit": { "$regex": &escaped, "$options": "i" } },
-                    { "created_by": { "$regex": &escaped, "$options": "i" } },
-                    { "related_feedback_ids": { "$elemMatch": { "$regex": &escaped, "$options": "i" } } },
-                    { "duplicate_of": { "$regex": &escaped, "$options": "i" } }
-                ]
-            });
+            let mut fields = vec![
+                "id",
+                "title",
+                "summary",
+                "search_queries",
+                "user_goal",
+                "missing_information",
+                "impact",
+                "problem_summary",
+                "proposal",
+                "expected_benefit",
+                "created_by",
+            ];
+            if include_references {
+                fields.extend([
+                    "related_resources",
+                    "suggested_target_resource",
+                    "target_resource_uri",
+                    "supporting_resources",
+                    "related_feedback_ids",
+                    "duplicate_of",
+                ]);
+            }
+            // MongoDB regex matches strings as well as individual array elements.
+            let alternatives: Vec<_> = fields
+                .into_iter()
+                .map(|field| doc! { (field): { "$regex": &escaped, "$options": "i" } })
+                .collect();
+            filter_parts.push(doc! { "$or": alternatives });
         }
     }
 
@@ -613,7 +625,7 @@ mod tests {
     #[cfg(feature = "ssr")]
     #[test]
     fn build_filter_scopes_to_created_by_when_provided() {
-        let filter = build_filter(None, None, None, Some("alice@example.com"), None);
+        let filter = build_filter(None, None, None, Some("alice@example.com"), None, true);
         let bson_str = filter.to_string();
         assert!(
             bson_str.contains("created_by") && bson_str.contains("alice@example.com"),
@@ -624,7 +636,7 @@ mod tests {
     #[cfg(feature = "ssr")]
     #[test]
     fn build_filter_no_created_by_for_admins() {
-        let filter = build_filter(None, None, None, None, None);
+        let filter = build_filter(None, None, None, None, None, true);
         let bson_str = filter.to_string();
         assert!(
             !bson_str.contains("created_by"),

@@ -610,7 +610,9 @@ created by mistake. Deleting a level removes every grant on it.
 
 Open **Audit Log** in the account menu as a Super Admin or global Auditor.
 The timeline shows role changes, user access assignments, access level
-operations and feedback management events in UTC. Search by exact actor ID, target user ID or request ID.
+operations, feedback and source metadata changes in UTC. Search by exact
+actor ID, target user ID or request ID. Select **Sources** to see metadata
+saves and deletions without exposing repository URLs or contacts.
 Select **Access levels** to search the catalog by exact level name.
 
 Select a request ID to clear the other filters and see all related events.

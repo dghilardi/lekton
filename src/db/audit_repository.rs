@@ -61,6 +61,28 @@ pub struct FeedbackEvent {
     pub affected: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceOperation {
+    Save,
+    Delete,
+}
+
+/// Source metadata administration. Keep field values, URLs and contacts out.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SourceEvent {
+    #[serde(with = "crate::db::bson_datetime")]
+    pub timestamp: DateTime<Utc>,
+    pub request_id: String,
+    pub actor_id: String,
+    pub channel: Channel,
+    pub action: Permission,
+    pub operation: SourceOperation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
+    pub outcome: Outcome,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuditEvent {
     #[serde(with = "crate::db::bson_datetime")]
@@ -147,6 +169,7 @@ pub enum AuditKind {
     UserAccess,
     Catalog,
     Feedback,
+    Source,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -191,6 +214,12 @@ pub enum AuditDetails {
         operation: CatalogOperation,
         change: Option<CatalogChange>,
     },
+    #[serde(rename = "sources.manage")]
+    Source {
+        operation: SourceOperation,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_id: Option<String>,
+    },
     // FeedbackAction supplies and validates the action tag for this whole family.
     #[serde(untagged)]
     Feedback {
@@ -225,6 +254,12 @@ pub trait AuditRepository: Send + Sync {
     async fn append_feedback(&self, _event: FeedbackEvent) -> Result<(), AppError> {
         Err(AppError::Database(
             "Feedback audit storage unavailable".into(),
+        ))
+    }
+
+    async fn append_source(&self, _event: SourceEvent) -> Result<(), AppError> {
+        Err(AppError::Database(
+            "Source audit storage unavailable".into(),
         ))
     }
 
@@ -281,6 +316,14 @@ impl AuditRepository for MongoAuditRepository {
         Ok(())
     }
 
+    async fn append_source(&self, event: SourceEvent) -> Result<(), AppError> {
+        self.events
+            .clone_with_type::<SourceEvent>()
+            .insert_one(event)
+            .await?;
+        Ok(())
+    }
+
     async fn role_history(
         &self,
         actor_id: Option<String>,
@@ -319,6 +362,7 @@ fn action_filter(kind: Option<AuditKind>) -> Result<bson::Document, AppError> {
         Some(AuditKind::Roles) => Ok(doc! {"action":"users.assign_roles"}),
         Some(AuditKind::UserAccess) => Ok(doc! {"action":"users.manage_access"}),
         Some(AuditKind::Catalog) => Ok(doc! {"action":"access_levels.manage"}),
+        Some(AuditKind::Source) => Ok(doc! {"action":"sources.manage"}),
         Some(AuditKind::Feedback) | None => {
             let mut actions = Vec::new();
             if kind.is_none() {
@@ -327,6 +371,7 @@ fn action_filter(kind: Option<AuditKind>) -> Result<bson::Document, AppError> {
                         "users.assign_roles",
                         "users.manage_access",
                         "access_levels.manage",
+                        "sources.manage",
                     ]
                     .map(bson::Bson::from),
                 );
@@ -554,6 +599,65 @@ mod tests {
             AuditDetails::Roles { change: None, .. }
         ));
         assert!(bson::deserialize_from_document::<AuditRecord>(row("other")).is_err());
+    }
+
+    #[test]
+    fn source_events_round_trip_without_raw_fields_and_are_filterable() {
+        for (kind, sources_only) in [(Some(AuditKind::Source), true), (None, false)] {
+            let filter = action_filter(kind).unwrap();
+            if sources_only {
+                assert_eq!(filter, bson::doc! {"action": "sources.manage"});
+            } else {
+                let all = filter
+                    .get_document("action")
+                    .unwrap()
+                    .get_array("$in")
+                    .unwrap();
+                assert!(all.contains(&bson::Bson::from("sources.manage")));
+            }
+        }
+        for (operation, code, source_id) in [
+            (SourceOperation::Save, "save", Some("alpha".to_owned())),
+            (SourceOperation::Delete, "delete", None),
+        ] {
+            let event = SourceEvent {
+                timestamp: DateTime::from_timestamp_millis(42).unwrap(),
+                request_id: "r1".into(),
+                actor_id: "admin".into(),
+                channel: Channel::Web,
+                action: Permission::SourcesManage,
+                operation,
+                source_id: source_id.clone(),
+                outcome: Outcome::Requested,
+            };
+            let mut row = bson::serialize_to_document(&event).unwrap();
+            let mut expected = bson::doc! {
+                "timestamp": bson::DateTime::from_millis(42),
+                "request_id": "r1", "actor_id": "admin", "channel": "web",
+                "action": "sources.manage", "operation": code, "outcome": "requested",
+            };
+            if let Some(id) = &source_id {
+                expected.insert("source_id", id.as_str());
+            }
+            assert_eq!(row.len(), expected.len());
+            for (key, value) in &expected {
+                assert_eq!(row.get(key), Some(value), "{key}");
+            }
+            row.insert("repository_url", "https://example.invalid");
+            let record: AuditRecord = bson::deserialize_from_document(row).unwrap();
+            let json = serde_json::to_value(&record).unwrap();
+            assert_eq!(json["action"], "sources.manage");
+            assert!(json.get("repository_url").is_none());
+            let decoded: AuditRecord = serde_json::from_value(json).unwrap();
+            assert!(matches!(decoded.details, AuditDetails::Source {
+                operation: saved, source_id: id
+            } if saved == operation && id == source_id));
+        }
+        let bad = bson::doc! {
+            "timestamp": bson::DateTime::now(), "request_id": "r", "actor_id": "a",
+            "channel": "web", "outcome": "applied", "action": "sources.manage", "operation": "promote",
+        };
+        assert!(bson::deserialize_from_document::<AuditRecord>(bad).is_err());
     }
 
     #[test]

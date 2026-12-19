@@ -161,9 +161,11 @@ inside a user assignment. Return up to 25 records ordered by descending
 timestamp and MongoDB document ID. Keep `list_role_audit` restricted to
 role changes for existing clients.
 
-The account menu links to `/admin/audit` for eligible sessions. The panel
-distinguishes proposals from confirmed changes and lets readers isolate
-the events for a single request.
+The account menu links to **Audit Log** at `/admin/audit` for eligible
+sessions. The panel shows UTC timestamps, actor, target, channel and
+outcome. Readers can compare previous and proposed values. Selecting a
+request ID resets pagination and clears all other filters to include
+related actions such as the automatic grant on a newly created level.
 
 Authenticated role changes append typed records to `audit_events`. Records
 identify the actor, target user, action, channel, UTC time and request ID.
@@ -185,7 +187,8 @@ current account before creating, updating or deleting a level. Both record
 The required intent includes observed and proposed parent lists and indicates
 whether the label or description changed. Free text is excluded. The outcome
 uses the same request ID. Check the current graph if the outcome is missing
-or unknown. Role History only returns role assignments.
+or unknown. The panel distinguishes an absent level from a level with
+no parents.
 
 ### 4.2. Ingestion Pipeline (The "write" path)
 

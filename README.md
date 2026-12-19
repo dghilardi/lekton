@@ -623,9 +623,12 @@ metadata deletion. Removing metadata does not remove documents or grants.
 
 Open **Audit Log** in the account menu as a Super Admin or global Auditor.
 The timeline shows role changes, user access assignments, access level
-operations, feedback and source metadata changes in UTC. Search by exact
-actor ID, target user ID or request ID. Select **Sources** to see metadata
-saves and deletions without exposing repository URLs or contacts.
+operations, feedback, source metadata and credential changes in UTC. Search
+by exact actor ID, target user ID or request ID. Select **Sources** to see
+metadata saves and deletions without exposing repository URLs or contacts.
+Select **Credentials** to see PAT and service token changes and refusals; the
+target user ID finds the PATs of one owner. Events never show token values,
+names or scopes.
 Select **Access levels** to search the catalog by exact level name.
 
 Select a request ID to clear the other filters and see all related events.

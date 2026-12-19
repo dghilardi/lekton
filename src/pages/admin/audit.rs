@@ -1,7 +1,7 @@
 use crate::auth::refresh_client::with_auth_retry;
 use crate::db::audit_repository::{
     AuditDetails, AuditFilter, AuditKind, AuditRecord, CatalogChange, CatalogOperation,
-    FeedbackAction, Outcome, SourceOperation,
+    CredentialKind, CredentialOperation, FeedbackAction, Outcome, SourceOperation,
 };
 use crate::db::auth_models::UserAccess;
 use crate::db::role_repository::Assignments;
@@ -141,6 +141,37 @@ fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoVie
             ),
             None,
         ),
+        AuditDetails::Credential {
+            operation,
+            credential_id,
+            credential_kind,
+            target_user_id,
+        } => {
+            let kind = match credential_kind {
+                Some(CredentialKind::Pat) => "Personal token",
+                Some(CredentialKind::Machine) => "Machine token",
+                Some(CredentialKind::Service) => "Service token",
+                None => "Token",
+            };
+            let target = match credential_id {
+                Some(id) => format!("{kind} {id}"),
+                None => format!("{kind} · no ID recorded"),
+            };
+            let target = match target_user_id {
+                Some(owner) => format!("{target} · Owner {owner}"),
+                None => target,
+            };
+            (
+                match operation {
+                    CredentialOperation::Create => "Create token",
+                    CredentialOperation::Activate => "Activate token",
+                    CredentialOperation::Deactivate => "Deactivate token",
+                    CredentialOperation::Delete => "Delete token",
+                },
+                target,
+                None,
+            )
+        }
         AuditDetails::Feedback {
             action,
             feedback_id,
@@ -266,6 +297,7 @@ pub fn AuditHistory() -> impl IntoView {
                     (Some(AuditKind::Catalog), "Access levels"),
                     (Some(AuditKind::Feedback), "Feedback"),
                     (Some(AuditKind::Source), "Sources"),
+                    (Some(AuditKind::Credential), "Credentials"),
                 ].into_iter().map(|(value, label)| view! {
                     <button type="button" class="btn btn-sm"
                         class:btn-primary=move || kind() == value
@@ -393,6 +425,39 @@ mod tests {
             assert!(html.contains("Reopen stale feedback"));
             assert!(html.contains(&format!("{count} affected")));
         }
+    }
+
+    #[test]
+    fn credential_events_show_kind_id_and_owner_only() {
+        let html = render(
+            AuditDetails::Credential {
+                operation: CredentialOperation::Deactivate,
+                credential_id: Some("tok-7".into()),
+                credential_kind: Some(CredentialKind::Pat),
+                target_user_id: Some("alice".into()),
+            },
+            Outcome::Applied,
+        );
+        for text in [
+            "Deactivate token",
+            "Personal token tok-7 · Owner alice",
+            "Applied",
+        ] {
+            assert!(html.contains(text), "{html}");
+        }
+        assert!(!html.contains("<details"));
+        let html = render(
+            AuditDetails::Credential {
+                operation: CredentialOperation::Create,
+                credential_id: None,
+                credential_kind: None,
+                target_user_id: None,
+            },
+            Outcome::Denied,
+        );
+        assert!(html.contains("Create token"));
+        assert!(html.contains("Token · no ID recorded"));
+        assert!(html.contains("Denied"));
     }
 
     #[test]

@@ -6,6 +6,8 @@ pub mod assets;
 #[cfg(feature = "ssr")]
 pub mod auth;
 #[cfg(feature = "ssr")]
+pub(crate) mod credential_audit;
+#[cfg(feature = "ssr")]
 pub mod deliveries;
 #[cfg(feature = "ssr")]
 pub mod document_upload;

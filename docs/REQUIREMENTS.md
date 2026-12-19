@@ -268,6 +268,14 @@ without metadata. Delegates see external contacts. Linked user records
 remain available to administrators, including legacy unbounded machine
 PATs on MCP. This grants no additional document or user directory access.
 
+#### Source metadata audit
+
+Record `sources.manage` with save or delete, actor, time, channel, request ID,
+outcome and the verified source ID when available. Exclude metadata values,
+URLs and contacts. Require a persisted intent before writing. A missing or
+unknown outcome needs reconciliation. Only Super Admins and global Auditors
+can read these events.
+
 ### 4.2. Ingestion Pipeline (The "write" path)
 
 The system supports two methods of ingestion:

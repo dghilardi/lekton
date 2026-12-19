@@ -1,7 +1,7 @@
 use crate::auth::refresh_client::with_auth_retry;
 use crate::db::audit_repository::{
     AuditDetails, AuditFilter, AuditKind, AuditRecord, CatalogChange, CatalogOperation,
-    FeedbackAction, Outcome,
+    FeedbackAction, Outcome, SourceOperation,
 };
 use crate::db::auth_models::UserAccess;
 use crate::db::role_repository::Assignments;
@@ -127,6 +127,20 @@ fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoVie
             format!("Level {target_level}"),
             change.map(|c| catalog(c).into_any()),
         ),
+        AuditDetails::Source {
+            operation,
+            source_id,
+        } => (
+            match operation {
+                SourceOperation::Save => "Save source metadata",
+                SourceOperation::Delete => "Delete source metadata",
+            },
+            source_id.map_or_else(
+                || "No source ID recorded".into(),
+                |id| format!("Source {id}"),
+            ),
+            None,
+        ),
         AuditDetails::Feedback {
             action,
             feedback_id,
@@ -216,7 +230,8 @@ pub fn AuditHistory() -> impl IntoView {
     let apply = move |selected| {
         let value = |s: RwSignal<String>| Some(s.get_untracked()).filter(|v| !v.is_empty());
         let catalog = selected == Some(AuditKind::Catalog);
-        let feedback = selected == Some(AuditKind::Feedback);
+        // Feedback and source events have no user or level target to filter on.
+        let feedback = matches!(selected, Some(AuditKind::Feedback | AuditKind::Source));
         if feedback || catalog != (filters.with_untracked(|f| f.kind) == Some(AuditKind::Catalog)) {
             target.set(String::new());
         }
@@ -250,6 +265,7 @@ pub fn AuditHistory() -> impl IntoView {
                     (Some(AuditKind::UserAccess), "User access"),
                     (Some(AuditKind::Catalog), "Access levels"),
                     (Some(AuditKind::Feedback), "Feedback"),
+                    (Some(AuditKind::Source), "Sources"),
                 ].into_iter().map(|(value, label)| view! {
                     <button type="button" class="btn btn-sm"
                         class:btn-primary=move || kind() == value
@@ -269,7 +285,7 @@ pub fn AuditHistory() -> impl IntoView {
                 <label class="grid gap-1 min-w-0 text-sm">
                     {move || if kind() == Some(AuditKind::Catalog) { "Level name" } else { "Target user ID" }}
                     <input class="input input-sm w-full" bind:value=target
-                        disabled=move || kind() == Some(AuditKind::Feedback) />
+                        disabled=move || matches!(kind(), Some(AuditKind::Feedback | AuditKind::Source)) />
                 </label>
                 <label class="grid gap-1 min-w-0 text-sm">"Request ID"
                     <input class="input input-sm w-full" bind:value=request />
@@ -377,6 +393,35 @@ mod tests {
             assert!(html.contains("Reopen stale feedback"));
             assert!(html.contains(&format!("{count} affected")));
         }
+    }
+
+    #[test]
+    fn source_events_show_operation_and_id_only() {
+        let html = render(
+            AuditDetails::Source {
+                operation: SourceOperation::Save,
+                source_id: Some("alpha".into()),
+            },
+            Outcome::Applied,
+        );
+        for text in [
+            "Save source metadata",
+            "Source alpha",
+            "Applied",
+            "request-42",
+        ] {
+            assert!(html.contains(text), "{html}");
+        }
+        assert!(!html.contains("<details"));
+        let html = render(
+            AuditDetails::Source {
+                operation: SourceOperation::Delete,
+                source_id: None,
+            },
+            Outcome::Denied,
+        );
+        assert!(html.contains("Delete source metadata"));
+        assert!(html.contains("No source ID recorded"));
     }
 
     #[test]

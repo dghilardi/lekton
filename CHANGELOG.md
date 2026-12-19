@@ -30,6 +30,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Show source metadata saves and deletions in the Audit Log with a Sources filter.
+
 - Let Source Maintainers list their documentation sources and document counts through MCP and the web registry.
 
 - Show Documentation Feedback in the account menu for active delegates, with role-specific guidance when access is denied.

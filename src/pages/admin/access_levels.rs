@@ -16,6 +16,44 @@ use crate::app::{
 #[allow(unused_imports)]
 use crate::auth::refresh_client::with_auth_retry;
 
+/// One level in a pick list. A level the actor cannot hand out stays visible,
+/// readable and explained instead of fading out.
+#[component]
+pub(super) fn LevelChoice(
+    name: String,
+    locked: bool,
+    selected: RwSignal<Vec<String>>,
+) -> impl IntoView {
+    let checked_name = name.clone();
+    let toggled_name = name.clone();
+    view! {
+        <label
+            class="flex items-center gap-1"
+            class=("cursor-pointer", !locked)
+            class=("cursor-not-allowed", locked)
+            title=locked.then_some("You can only pick levels you manage, along with every level they inherit from")
+        >
+            <input
+                type="checkbox"
+                class="checkbox checkbox-xs disabled:opacity-50"
+                disabled=locked
+                prop:checked=move || selected.with(|v| v.contains(&checked_name))
+                on:change=move |e| {
+                    let checked = event_target_checked(&e);
+                    selected.update(|v| {
+                        v.retain(|x| x != &toggled_name);
+                        if checked {
+                            v.push(toggled_name.clone());
+                        }
+                    });
+                }
+            />
+            <span class="text-xs font-mono" class=("text-base-content/60", locked)>{name}</span>
+            {locked.then(|| view! { <span class="sr-only">" (locked)"</span> })}
+        </label>
+    }
+}
+
 // ── Access Level Manager ──────────────────────────────────────────────────────
 
 #[component]
@@ -62,7 +100,7 @@ pub fn AccessLevelManager() -> impl IntoView {
                 error_msg.set(None);
                 set_refresh.update(|c| *c += 1);
             }
-            Err(e) => error_msg.set(Some(e.to_string())),
+            Err(e) => error_msg.set(Some(crate::components::readable_error(&e))),
         }
     });
 
@@ -86,7 +124,7 @@ pub fn AccessLevelManager() -> impl IntoView {
                 error_msg.set(None);
                 set_refresh.update(|c| *c += 1);
             }
-            Err(e) => error_msg.set(Some(e.to_string())),
+            Err(e) => error_msg.set(Some(crate::components::readable_error(&e))),
         }
     });
 
@@ -108,7 +146,7 @@ pub fn AccessLevelManager() -> impl IntoView {
                     }>
                         {move || levels_resource.get().map(|result| match result {
                             Err(e) => view! {
-                                <div class="alert alert-error text-sm"><span>{e.to_string()}</span></div>
+                                <div class="alert alert-error text-sm"><span>{crate::components::readable_error(&e)}</span></div>
                             }.into_any(),
                             Ok(levels) => {
                                 let levels_for_inherit = levels.clone();
@@ -160,6 +198,11 @@ pub fn AccessLevelManager() -> impl IntoView {
                                                                 <button
                                                                     class="btn btn-ghost btn-xs"
                                                                     disabled=!can_receive
+                                                                    title=(!can_receive).then_some(if level.is_system {
+                                                                        "System levels cannot be edited"
+                                                                    } else {
+                                                                        "You cannot change a level you hold yourself"
+                                                                    })
                                                                     on:click=move |_| {
                                                                         if is_editing.get() {
                                                                             editing.set(None);
@@ -193,7 +236,7 @@ pub fn AccessLevelManager() -> impl IntoView {
                                                                                 leptos::task::spawn_local(async move {
                                                                                     match with_auth_retry(|| delete_admin_access_level(n.clone())).await {
                                                                                         Ok(_) => error_msg.set(None),
-                                                                                        Err(e) => error_msg.set(Some(e.to_string())),
+                                                                                        Err(e) => error_msg.set(Some(crate::components::readable_error(&e))),
                                                                                     }
                                                                                     set_refresh.update(|c| *c += 1);
                                                                                 });
@@ -232,31 +275,12 @@ pub fn AccessLevelManager() -> impl IntoView {
                                                                 </div>
                                                                 <div>
                                                                     <span class="label-text text-xs font-medium">"Inherits from"</span>
+                                                                    <Show when=move || !is_admin()>
+                                                                        <p class="text-xs text-base-content/75 mt-1">"You can add or remove levels you manage. A Super Admin changes the label and description."</p>
+                                                                    </Show>
                                                                     <div class="flex gap-3 flex-wrap mt-1">
-                                                                        {all_levels.iter().filter(|l| l.name != name).map(|l| {
-                                                                            let lname = l.name.clone();
-                                                                            let lname2 = lname.clone();
-                                                                            view! {
-                                                                                <label class="flex items-center gap-1 cursor-pointer">
-                                                                                    <input
-                                                                                        type="checkbox"
-                                                                                        class="checkbox checkbox-xs"
-                                                                                        disabled=!l.can_delegate
-                                                                                        prop:checked=move || edit_inherits.get().contains(&lname)
-                                                                                        on:change=move |e| {
-                                                                                            let checked = event_target_checked(&e);
-                                                                                            edit_inherits.update(|v| {
-                                                                                                if checked {
-                                                                                                    if !v.contains(&lname2) { v.push(lname2.clone()); }
-                                                                                                } else {
-                                                                                                    v.retain(|x| x != &lname2);
-                                                                                                }
-                                                                                            });
-                                                                                        }
-                                                                                    />
-                                                                                    <span class="text-xs font-mono">{l.name.clone()}</span>
-                                                                                </label>
-                                                                            }
+                                                                        {all_levels.iter().filter(|l| l.name != name).map(|l| view! {
+                                                                            <LevelChoice name=l.name.clone() locked=!l.can_delegate selected=edit_inherits />
                                                                         }).collect::<Vec<_>>()}
                                                                     </div>
                                                                 </div>

@@ -18,6 +18,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Show server errors in the access level and user panels without the framework and error-kind prefixes, explain why a level, an Edit button or one's own account is locked, and keep locked level checkboxes legible.
+
 - Keep the signed-in menu available while delegated navigation permissions load.
 
 - Require an administrator session to save portal CSS through the server function.

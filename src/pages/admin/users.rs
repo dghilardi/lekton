@@ -75,7 +75,7 @@ pub fn UserManager() -> impl IntoView {
         })
         .await;
         if let Err(e) = result {
-            error_msg.set(Some(e.to_string()));
+            error_msg.set(Some(crate::components::readable_error(&e)));
             return;
         }
 
@@ -95,7 +95,7 @@ pub fn UserManager() -> impl IntoView {
                 error_msg.set(None);
                 set_refresh.update(|c| *c += 1);
             }
-            Err(e) => error_msg.set(Some(e.to_string())),
+            Err(e) => error_msg.set(Some(crate::components::readable_error(&e))),
         }
     });
 
@@ -149,7 +149,7 @@ pub fn UserManager() -> impl IntoView {
                         </label>
                     </Show>
                     <Show when=move || !is_admin()>
-                        <p class="text-sm text-base-content/75 w-full">"You can change levels you manage for other users. Locked levels require additional grants."</p>
+                        <p class="text-sm text-base-content/75 w-full">"You can assign the levels you manage to other users. A level stays locked unless you manage it and every level it inherits from."</p>
                     </Show>
                 </div>
 
@@ -263,6 +263,7 @@ pub fn UserManager() -> impl IntoView {
                                                             <button
                                                                 class="btn btn-ghost btn-xs"
                                                                 disabled=move || !can_edit_access()
+                                                                title=move || (!can_edit_access()).then_some("Ask another administrator to change your own access")
                                                                 on:click=move |_| {
                                                                     if is_editing.get() {
                                                                         editing.set(None);
@@ -290,30 +291,8 @@ pub fn UserManager() -> impl IntoView {
                                                             <div>
                                                                 <span class="label-text text-xs font-medium">"Assigned access levels"</span>
                                                                 <div class="flex gap-3 flex-wrap mt-2">
-                                                                    {all_levels.iter().filter(|l| !l.is_system).map(|l| {
-                                                                        let lname = l.name.clone();
-                                                                        let lname2 = lname.clone();
-                                                                        view! {
-                                                                            <label class="flex items-center gap-1 cursor-pointer">
-                                                                                <input
-                                                                                    type="checkbox"
-                                                                                    class="checkbox checkbox-xs"
-                                                                                    disabled=!l.can_delegate
-                                                                                    prop:checked=move || edit_assigned.get().contains(&lname)
-                                                                                    on:change=move |e| {
-                                                                                        let checked = event_target_checked(&e);
-                                                                                        edit_assigned.update(|v| {
-                                                                                            if checked {
-                                                                                                if !v.contains(&lname2) { v.push(lname2.clone()); }
-                                                                                            } else {
-                                                                                                v.retain(|x| x != &lname2);
-                                                                                            }
-                                                                                        });
-                                                                                    }
-                                                                                />
-                                                                                <span class="text-xs font-mono">{l.name.clone()}</span>
-                                                                            </label>
-                                                                        }
+                                                                    {all_levels.iter().filter(|l| !l.is_system).map(|l| view! {
+                                                                        <super::access_levels::LevelChoice name=l.name.clone() locked=!l.can_delegate selected=edit_assigned />
                                                                     }).collect::<Vec<_>>()}
                                                                 </div>
                                                             </div>

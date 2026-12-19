@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ssr")]
 use crate::app::AppState;
 #[cfg(feature = "ssr")]
-use crate::server::{require_admin_user, require_any_user};
+use crate::server::require_any_user;
+#[cfg(feature = "ssr")]
+mod management;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FeedbackInfo {
@@ -217,7 +219,7 @@ pub async fn list_documentation_feedback(
     use crate::db::documentation_feedback_repository::DocumentationFeedbackListParams;
 
     let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
+    let access = management::reader(&state).await?;
 
     let kind = kind
         .map(|value| value.parse::<DocumentationFeedbackKind>())
@@ -228,18 +230,20 @@ pub async fn list_documentation_feedback(
         .transpose()
         .map_err(ServerFnError::new)?;
 
-    let result = state
-        .documentation_feedback_repo
-        .list(DocumentationFeedbackListParams {
+    let result = management::list(
+        &state,
+        &access,
+        DocumentationFeedbackListParams {
             query,
             kind,
             status,
             delivery_source_id: None,
+            search_references: access.admin,
             page,
             per_page: per_page.clamp(1, 50),
-        })
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?;
+        },
+    )
+    .await?;
 
     Ok(DocumentationFeedbackAdminListResult {
         items: result
@@ -257,30 +261,31 @@ pub async fn list_documentation_feedback(
 #[cfg(feature = "ssr")]
 const MAX_FEEDBACK_CHOICES: usize = 500;
 
-/// Every feedback item (most recent first, up to [`MAX_FEEDBACK_CHOICES`]),
-/// so an admin can pick a duplicate target by title instead of pasting an id.
+/// Most recent authorized targets for the duplicate picker.
 #[server(ListDocumentationFeedbackChoices, "/api")]
 pub async fn list_documentation_feedback_choices(
 ) -> Result<Vec<DocumentationFeedbackChoice>, ServerFnError> {
     use crate::db::documentation_feedback_repository::DocumentationFeedbackListParams;
 
     let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
+    let access = management::reader(&state).await?;
 
     let mut choices = Vec::new();
     for page in 0.. {
-        let result = state
-            .documentation_feedback_repo
-            .list(DocumentationFeedbackListParams {
+        let result = management::list(
+            &state,
+            &access,
+            DocumentationFeedbackListParams {
                 query: None,
                 kind: None,
                 status: None,
                 delivery_source_id: None,
+                search_references: access.admin,
                 page,
                 per_page: 100,
-            })
-            .await
-            .map_err(|e| ServerFnError::new(e.to_string()))?;
+            },
+        )
+        .await?;
         let fetched = result.items.len();
         choices.extend(
             result
@@ -310,17 +315,14 @@ pub async fn resolve_documentation_feedback(
     id: String,
     resolution_note: Option<String>,
 ) -> Result<(), ServerFnError> {
-    let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
-
-    state
-        .documentation_feedback_repo
-        .resolve(
-            &id,
-            resolution_note.filter(|value| !value.trim().is_empty()),
-        )
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))
+    management::edit(
+        id,
+        management::Edit::Resolve {
+            duplicate: None,
+            note: resolution_note,
+        },
+    )
+    .await
 }
 
 /// Complete a pending delivery by hand, e.g. when a squash merge dropped its
@@ -331,45 +333,14 @@ pub async fn complete_documentation_delivery(
     delivery_id: String,
     note: String,
 ) -> Result<(), ServerFnError> {
-    use crate::db::documentation_feedback_models::DeliveryCompletion;
-
-    let state = expect_context::<AppState>();
-    let user = require_admin_user(&state).await?;
-    let note = note.trim();
-    if note.is_empty() {
-        return Err(ServerFnError::new(
-            "A note is required to complete a delivery by hand",
-        ));
-    }
-
-    let repo = &state.documentation_feedback_repo;
-    let mut item = repo
-        .find_by_id(&feedback_id)
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?
-        .ok_or_else(|| ServerFnError::new("Feedback item not found"))?;
-    item.complete_delivery(
-        &delivery_id,
-        DeliveryCompletion {
-            completed_by: user.user_id,
-            source_id: None,
-            reference: None,
-            completed_at: chrono::Utc::now(),
-            note: Some(note.to_string()),
+    management::edit(
+        feedback_id,
+        management::Edit::Complete {
+            delivery: delivery_id,
+            note,
         },
     )
-    .map_err(|e| ServerFnError::new(e.to_string()))?;
-    if repo
-        .save_if_unchanged(item)
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?
-    {
-        Ok(())
-    } else {
-        Err(ServerFnError::new(
-            "The item changed in the meantime; reload and retry",
-        ))
-    }
+    .await
 }
 
 #[server(MarkDocumentationFeedbackDuplicate, "/api")]
@@ -378,33 +349,12 @@ pub async fn mark_documentation_feedback_duplicate(
     duplicate_of: String,
     resolution_note: Option<String>,
 ) -> Result<(), ServerFnError> {
-    let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
-
-    let duplicate_of = duplicate_of.trim().to_string();
-    if duplicate_of.is_empty() {
-        return Err(ServerFnError::new("Duplicate target id is required"));
-    }
-    if duplicate_of == id {
-        return Err(ServerFnError::new(
-            "A feedback item cannot duplicate itself",
-        ));
-    }
-
-    state
-        .documentation_feedback_repo
-        .find_by_id(&duplicate_of)
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?
-        .ok_or_else(|| ServerFnError::new("Duplicate target not found"))?;
-
-    state
-        .documentation_feedback_repo
-        .mark_duplicate(
-            &id,
-            &duplicate_of,
-            resolution_note.filter(|value| !value.trim().is_empty()),
-        )
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))
+    management::edit(
+        id,
+        management::Edit::Resolve {
+            duplicate: Some(duplicate_of),
+            note: resolution_note,
+        },
+    )
+    .await
 }

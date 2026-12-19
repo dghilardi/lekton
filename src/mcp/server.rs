@@ -29,7 +29,9 @@ use rmcp::{
 use crate::api::feedback_audit::FeedbackAudit;
 use crate::app::FeatureFlags;
 use crate::auth::authorization::{Permission, Scope};
-use crate::auth::guard::{feedback_scope, Authority, FeedbackAccess, PermissionGuard};
+use crate::auth::guard::{
+    feedback_scope, Authority, FeedbackAccess, PermissionGuard, SourceAccess,
+};
 use crate::auth::models::UserContext;
 use crate::db::audit_repository::{AuditRepository, FeedbackAction, Outcome};
 use crate::db::documentation_feedback_models::{
@@ -434,6 +436,12 @@ fn user_context(ctx: &RequestContext<RoleServer>) -> Result<UserContext, McpErro
         .ok_or_else(|| {
             McpError::internal_error("Missing user context — is PAT auth configured?", None)
         })
+}
+
+fn machine_admin(ctx: &RequestContext<RoleServer>) -> bool {
+    ctx.extensions
+        .get::<axum::http::request::Parts>()
+        .is_some_and(|p| p.extensions.get::<super::auth::MachineAdmin>().is_some())
 }
 
 fn app_err(e: AppError) -> McpError {
@@ -1615,68 +1623,29 @@ impl LektonMcpServer {
 
     #[tool(
         name = "list_sources",
-        description = "Lists the documentation import sources with their repository metadata (repo URL, mainline branch, maintainers) and per-source document counts. Admin only."
+        description = "Lists the documentation import sources with their repository metadata (repo URL, mainline branch, maintainers) and per-source document counts. Requires sources.read globally or on the listed sources. Delegates see external contacts only."
     )]
     async fn list_sources(
         &self,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        use std::collections::{BTreeMap, BTreeSet};
-
         let user_ctx = user_context(&ctx)?;
-        if !user_ctx.user.is_admin {
-            return Err(McpError::invalid_request(
-                "Admin privileges required for list_sources",
-                None,
-            ));
-        }
-
-        let counts = self
-            .document_repo
-            .list_source_ids()
-            .await
-            .map_err(app_err)?;
-        let stored = self.document_source_repo.list().await.map_err(app_err)?;
-
-        let mut count_map: BTreeMap<String, u64> = BTreeMap::new();
-        for c in counts {
-            count_map.insert(c.source_id, c.document_count);
-        }
-        let mut meta: BTreeMap<String, DocumentSource> = BTreeMap::new();
-        for s in stored {
-            meta.insert(s.id.clone(), s);
-        }
-        let ids: BTreeSet<String> = count_map.keys().chain(meta.keys()).cloned().collect();
-
-        let sources = ids
-            .into_iter()
-            .map(|id| {
-                let document_count = count_map.get(&id).copied().unwrap_or(0);
-                let m = meta.get(&id);
-                serde_json::json!({
-                    "id": id,
-                    "document_count": document_count,
-                    "has_metadata": m.is_some(),
-                    "review_enabled": m.map(|m| m.review_enabled).unwrap_or(false),
-                    "display_name": m.and_then(|m| m.display_name.clone()),
-                    "repo_url": m.and_then(|m| m.repo_url.clone()),
-                    "mainline_branch": m.and_then(|m| m.mainline_branch.clone()),
-                    "description": m.and_then(|m| m.description.clone()),
-                    "maintainers": m
-                        .map(|m| {
-                            m.maintainers
-                                .iter()
-                                .map(|mt| serde_json::json!({
-                                    "name": mt.name,
-                                    "email": mt.email,
-                                    "lekton_user_id": mt.lekton_user_id,
-                                }))
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default(),
-                })
-            })
-            .collect::<Vec<_>>();
+        let (authority, access) = if machine_admin(&ctx) {
+            (Authority::Administrator, SourceAccess::Global)
+        } else {
+            self.permissions
+                .source_access(&user_ctx.user, Permission::SourcesRead)
+                .await
+                .map_err(feedback_err)?
+        };
+        let sources = crate::server::sources::load_sources(
+            self.document_repo.as_ref(),
+            self.document_source_repo.as_ref(),
+            authority,
+            &access,
+        )
+        .await
+        .map_err(app_err)?;
 
         let json = serde_json::to_string_pretty(&sources)
             .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
@@ -1747,7 +1716,7 @@ impl LektonMcpServer {
         // Build a source_id → metadata map once for repo resolution.
         let source_map: HashMap<String, DocumentSource> = self
             .document_source_repo
-            .list()
+            .list(access.ids())
             .await
             .map_err(app_err)?
             .into_iter()
@@ -2020,11 +1989,7 @@ impl LektonMcpServer {
             FeedbackAction::ReopenStale,
         );
         let result = async {
-            let machine_admin = ctx
-                .extensions
-                .get::<axum::http::request::Parts>()
-                .is_some_and(|p| p.extensions.get::<super::auth::MachineAdmin>().is_some());
-            let access = if machine_admin {
+            let access = if machine_admin(&ctx) {
                 FeedbackAccess::Global
             } else {
                 self.permissions

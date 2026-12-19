@@ -319,11 +319,14 @@ pub trait DocumentRepository: Send + Sync {
 
     /// List distinct non-empty `source_id` values across all documents, each
     /// with its document count. Used by the source registry to discover which
-    /// import sources exist.
+    /// import sources exist. Restrict to exact IDs before grouping when supplied.
     ///
     /// Defaults to an empty list so test mocks need not implement it; the
     /// MongoDB backend overrides it with the real aggregation.
-    async fn list_source_ids(&self) -> Result<Vec<SourceDocCount>, AppError> {
+    async fn list_source_ids(
+        &self,
+        _ids: Option<&[String]>,
+    ) -> Result<Vec<SourceDocCount>, AppError> {
         Ok(vec![])
     }
 }
@@ -810,12 +813,19 @@ impl DocumentRepository for MongoDocumentRepository {
         Ok(documents)
     }
 
-    async fn list_source_ids(&self) -> Result<Vec<SourceDocCount>, AppError> {
+    async fn list_source_ids(
+        &self,
+        ids: Option<&[String]>,
+    ) -> Result<Vec<SourceDocCount>, AppError> {
         use futures::TryStreamExt;
         use mongodb::bson::doc;
 
+        let mut filter = doc! { "$type": "string", "$ne": "" };
+        if let Some(ids) = ids {
+            filter.insert("$in", ids.to_vec());
+        }
         let pipeline = vec![
-            doc! { "$match": { "source_id": { "$type": "string", "$ne": "" } } },
+            doc! { "$match": { "source_id": filter } },
             doc! { "$group": { "_id": "$source_id", "count": { "$sum": 1 } } },
             doc! { "$sort": { "_id": 1 } },
         ];

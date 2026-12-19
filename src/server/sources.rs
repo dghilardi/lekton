@@ -4,7 +4,14 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ssr")]
 use crate::app::AppState;
 #[cfg(feature = "ssr")]
-use crate::server::require_admin_user;
+use crate::auth::{
+    authorization::Permission,
+    guard::{Authority, PermissionGuard, SourceAccess},
+};
+#[cfg(feature = "ssr")]
+use crate::error::AppError;
+#[cfg(feature = "ssr")]
+use crate::server::{require_admin_user, require_any_user};
 
 /// A maintainer as exchanged with the admin UI.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,26 +39,55 @@ pub struct SourceInfo {
     pub review_enabled: bool,
 }
 
-/// List every documentation source: the union of source ids discovered on
+/// List authorized documentation sources: the union of source ids discovered on
 /// documents and any saved metadata records (metadata may outlive its
 /// documents). Ordered by id.
 #[server(ListSources, "/api")]
 pub async fn list_sources() -> Result<Vec<SourceInfo>, ServerFnError> {
-    use std::collections::BTreeMap;
-
     let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
+    let user = require_any_user(&state).await?;
+    if !state.features.sources {
+        return Err(ServerFnError::new("Source registry is disabled"));
+    }
+    let (authority, access) = PermissionGuard::from_state(&state)
+        .source_access(&user, Permission::SourcesRead)
+        .await
+        .map_err(source_error)?;
+    load_sources(
+        state.document_repo.as_ref(),
+        state.document_source_repo.as_ref(),
+        authority,
+        &access,
+    )
+    .await
+    .map_err(source_error)
+}
 
-    let discovered = state
-        .document_repo
-        .list_source_ids()
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?;
-    let stored = state
-        .document_source_repo
-        .list()
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?;
+#[cfg(feature = "ssr")]
+fn source_error(error: AppError) -> ServerFnError {
+    match error {
+        AppError::Forbidden(_) | AppError::NotFound(_) => {
+            ServerFnError::new("Source unavailable or outside your permissions")
+        }
+        AppError::BadRequest(message) => crate::server::bad_request(message),
+        other => {
+            tracing::error!(%other, "Source operation failed");
+            ServerFnError::new("Unable to process documentation sources")
+        }
+    }
+}
+
+/// Web and MCP share discovery, scoped counts and the same contact policy.
+#[cfg(feature = "ssr")]
+pub(crate) async fn load_sources(
+    documents: &dyn crate::db::repository::DocumentRepository,
+    metadata: &dyn crate::db::source_repository::DocumentSourceRepository,
+    authority: Authority,
+    access: &SourceAccess,
+) -> Result<Vec<SourceInfo>, AppError> {
+    use std::collections::BTreeMap;
+    let discovered = documents.list_source_ids(access.ids()).await?;
+    let stored = metadata.list(access.ids()).await?;
 
     // Merge counts and metadata by id (BTreeMap keeps the output id-sorted).
     let mut counts: BTreeMap<String, u64> = BTreeMap::new();
@@ -83,6 +119,9 @@ pub async fn list_sources() -> Result<Vec<SourceInfo>, ServerFnError> {
                     maintainers: m
                         .maintainers
                         .into_iter()
+                        .filter(|mt| {
+                            authority == Authority::Administrator || mt.lekton_user_id.is_none()
+                        })
                         .map(|mt| MaintainerDto {
                             name: mt.name,
                             email: mt.email,

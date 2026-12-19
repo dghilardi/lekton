@@ -693,3 +693,73 @@ async fn only_unbounded_machine_pats_keep_legacy_stale_reopening() {
     let result = call(&server, &legacy, REOPEN, json!({})).await.unwrap();
     assert_eq!(result["reopened"], 1);
 }
+
+#[tokio::test]
+async fn source_list_limits_counts_and_metadata_and_preserves_machine_admin() {
+    let mut env = TestEnv::start().await;
+    let agent = pat(&env, "agent", false).await;
+    let legacy = issue_pat(&env, "legacy", None, None).await;
+    let bounded = issue_pat(&env, "bounded", None, Some(vec!["public".into()])).await;
+    let list = "list_sources";
+    assert!(call(&mcp_server(&env), &legacy, list, json!({}))
+        .await
+        .is_err());
+    env.app_state.features.sources = true;
+    let server = mcp_server(&env);
+    for (slug, source) in [
+        ("one", "api"),
+        ("two", "api"),
+        ("three", "api/private"),
+        ("four", "API"),
+    ] {
+        env.repo
+            .create_or_update(document(slug, source))
+            .await
+            .unwrap();
+    }
+    let now = mongodb::bson::DateTime::now();
+    for id in ["saved", "secret"] {
+        env.db.collection::<Record>("document_sources").insert_one(doc!{
+            "id":id, "display_name":id,"created_at":now,"updated_at":now,
+            "maintainers":[{"email":"external@example.org"},{"lekton_user_id":"linked","email":"linked@example.org"}]
+        }).await.unwrap();
+    }
+    denied(&server, &bounded, list, json!({})).await;
+    set_grants(&env, vec![grant(Scope::Global)]).await;
+    denied(&server, &agent, list, json!({})).await;
+    let source = |scope| Grant {
+        role: Role::SourceMaintainer,
+        scope,
+        expires_at: None,
+    };
+    set_grants(
+        &env,
+        vec![
+            source(Scope::Source("api".into())),
+            source(Scope::Source("saved".into())),
+            Grant {
+                expires_at: Some(Utc::now() - Duration::seconds(1)),
+                ..source(Scope::Global)
+            },
+        ],
+    )
+    .await;
+    let rows = call(&server, &agent, list, json!({})).await.unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["id"], "api");
+    assert_eq!(rows[0]["document_count"], 2);
+    assert_eq!(rows[0]["has_metadata"], false);
+    assert_eq!(rows[1]["id"], "saved");
+    assert_eq!(rows[1]["document_count"], 0);
+    assert_eq!(rows[1]["maintainers"][0]["email"], "external@example.org");
+    assert!(!rows.to_string().contains("linked"));
+    set_grants(&env, vec![source(Scope::Global)]).await;
+    let global = call(&server, &agent, list, json!({})).await.unwrap();
+    assert_eq!(global.as_array().unwrap().len(), 5);
+    assert!(!global.to_string().contains("linked"));
+    set_grants(&env, vec![]).await;
+    denied(&server, &agent, list, json!({})).await;
+    let all = call(&server, &legacy, list, json!({})).await.unwrap();
+    assert_eq!(all.as_array().unwrap().len(), 5);
+    assert!(all.to_string().contains("linked"));
+}

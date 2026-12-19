@@ -91,10 +91,21 @@ impl PermissionGuard {
         user: &AuthenticatedUser,
         permission: Permission,
     ) -> Result<FeedbackAccess, AppError> {
+        self.source_access(user, permission)
+            .await
+            .map(|(_, access)| access)
+    }
+
+    pub async fn source_access(
+        &self,
+        user: &AuthenticatedUser,
+        permission: Permission,
+    ) -> Result<(Authority, SourceAccess), AppError> {
         let Some(grants) = self.current_grants(user).await? else {
-            return Ok(FeedbackAccess::Global);
+            return Ok((Authority::Administrator, SourceAccess::Global));
         };
-        FeedbackAccess::for_grants(&grants, permission, chrono::Utc::now())
+        let access = SourceAccess::for_grants(&grants, permission, chrono::Utc::now())?;
+        Ok((Authority::Delegated, access))
     }
 }
 
@@ -104,12 +115,21 @@ fn denied() -> AppError {
 
 /// Only server-derived values may select the global repository query.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FeedbackAccess {
+pub enum SourceAccess {
     Global,
     Sources(Vec<String>),
 }
 
-impl FeedbackAccess {
+pub type FeedbackAccess = SourceAccess;
+
+impl SourceAccess {
+    pub fn ids(&self) -> Option<&[String]> {
+        match self {
+            Self::Global => None,
+            Self::Sources(ids) => Some(ids),
+        }
+    }
+
     fn for_grants(
         grants: &[Grant],
         permission: Permission,
@@ -185,6 +205,19 @@ mod tests {
     use super::*;
     use crate::auth::authorization::Role;
     use chrono::Utc;
+
+    #[test]
+    fn source_management_requires_its_own_role() {
+        let grants = [Role::SourceMaintainer, Role::FeedbackManager].map(|role| Grant {
+            role,
+            scope: Scope::Source(format!("{role:?}")),
+            expires_at: None,
+        });
+        let access =
+            SourceAccess::for_grants(&grants, Permission::SourcesRead, Utc::now()).unwrap();
+        assert_eq!(access.ids().unwrap(), &["SourceMaintainer"]);
+        assert!(SourceAccess::Global.ids().is_none());
+    }
 
     #[test]
     fn feedback_sources_require_a_live_matching_grant_and_preserve_ids() {

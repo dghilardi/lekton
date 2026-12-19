@@ -563,8 +563,9 @@ role are inactive and must be removed before saving.
 The [role matrix](docs/REQUIREMENTS.md#administrative-permissions) describes
 the intended permissions. Global Auditors can read the audit log and global
 Platform Operators can reindex. In MCP, Feedback Managers and Source
-Maintainers can claim feedback for a document in their scope. Listing
-feedback requires a global grant. See [feedback deliveries](docs/adr/0001-feedback-deliveries.md).
+Maintainers can list and claim feedback on their sources. A report with
+no unique current owner requires a global grant. A feedback grant never
+grants document access. See [feedback deliveries](docs/adr/0001-feedback-deliveries.md).
 Other grants become effective as their endpoints migrate.
 Self-assignment and granting Super Admin are forbidden. This endpoint cannot
 change the account's administrator flag or content visibility.

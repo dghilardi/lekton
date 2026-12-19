@@ -105,10 +105,10 @@ fn section_access(
     admin: bool,
     hints: Option<crate::server::auth_fns::NavigationHints>,
     section: &str,
-    feedback_enabled: Option<bool>,
+    section_enabled: Option<bool>,
 ) -> SectionAccess {
-    if section == "documentation-feedback" {
-        match feedback_enabled {
+    if matches!(section, "documentation-feedback" | "sources") {
+        match section_enabled {
             None => return SectionAccess::Checking,
             Some(false) => return SectionAccess::Disabled,
             Some(true) => {}
@@ -121,6 +121,7 @@ fn section_access(
         "rag" => hints.map(|h| h.can_reindex),
         "audit" => hints.map(|h| h.can_read_audit),
         "users" | "access-levels" => hints.map(|h| h.can_manage_access),
+        "sources" => hints.map(|h| h.can_manage_sources),
         "documentation-feedback" => hints.map(|h| h.can_manage_feedback),
         _ => Some(false),
     };
@@ -155,7 +156,13 @@ pub fn AdminSettingsPage() -> impl IntoView {
             is_admin(),
             navigation.get(),
             &section,
-            features.get().map(|f| f.documentation_feedback),
+            features.get().map(|f| {
+                if section == "sources" {
+                    f.sources
+                } else {
+                    f.documentation_feedback
+                }
+            }),
         );
         (section, access)
     });
@@ -168,9 +175,11 @@ pub fn AdminSettingsPage() -> impl IntoView {
                 view! { <p role="status">"Checking permissions…"</p> }.into_any()
             }
             SectionAccess::Denied => {
-                let message = (section == "documentation-feedback").then_some(
-                    "Administrators, Feedback Managers and Source Maintainers can manage documentation feedback.",
-                );
+                let message = match section.as_str() {
+                    "documentation-feedback" => Some("Administrators, Feedback Managers and Source Maintainers can manage documentation feedback."),
+                    "sources" => Some("Ask an administrator for the Source Maintainer role on the sources you manage."),
+                    _ => None,
+                };
                 view! {
                     <leptos_meta::Title text=crate::components::page_title(&["Administration"]) />
                     <crate::components::RequireRole
@@ -182,7 +191,7 @@ pub fn AdminSettingsPage() -> impl IntoView {
             }
             SectionAccess::Allowed => view! {
                 <div class="animate-in fade-in slide-in-from-bottom-4 duration-500">
-                    <AdminSettingsContent section=section />
+                    <AdminSettingsContent section=section admin=is_admin() />
                 </div>
             }
             .into_any(),
@@ -192,7 +201,7 @@ pub fn AdminSettingsPage() -> impl IntoView {
 
 /// Only mount a panel after checking access to its section.
 #[component]
-fn AdminSettingsContent(section: String) -> impl IntoView {
+fn AdminSettingsContent(section: String, admin: bool) -> impl IntoView {
     // Created token (shown once in modal)
     let (created_token, set_created_token) = signal(Option::<CreateTokenResult>::None);
 
@@ -209,6 +218,7 @@ fn AdminSettingsContent(section: String) -> impl IntoView {
         "ai-usage" => "Who is spending on AI features, and how much.",
         "rag" => "Rebuild derived search and retrieval indexes from the canonical document store.",
         "upload" => "Upload a PDF and publish it as a page with a description and download link.",
+        "sources" if !admin => "Edit names, descriptions and external contacts for your sources. Administrators manage repositories, automation and linked users.",
         "sources" => "Attach repository metadata and maintainers to the import sources your documents come from.",
         "maintenance" => "Reclaim storage that the current configuration no longer uses.",
         _ => "Manage your instance configuration, service tokens, and theming.",
@@ -269,17 +279,7 @@ fn AdminSettingsContent(section: String) -> impl IntoView {
                             </Show>
                         }.into_any()
                     }
-                    "sources" => {
-                        let sources_enabled = crate::app::use_feature(|f| f.sources);
-                        view! {
-                            <Show
-                                when=move || sources_enabled.get()
-                                fallback=|| view! { <div class="alert alert-warning">"Source registry is disabled."</div> }
-                            >
-                                <SourcesAdminPanel />
-                            </Show>
-                        }.into_any()
-                    }
+                    "sources" => view! { <SourcesAdminPanel admin=admin /> }.into_any(),
                     "upload" => {
                         let upload_enabled = crate::app::use_feature(|f| f.document_upload);
                         view! {
@@ -429,6 +429,24 @@ mod delegated_navigation {
 
     fn can_open_section(admin: bool, hints: NavigationHints, section: &str) -> bool {
         section_access(admin, Some(hints), section, Some(true)) == SectionAccess::Allowed
+    }
+
+    #[test]
+    fn sources_require_the_registry_and_a_source_grant() {
+        let hints = NavigationHints {
+            can_manage_sources: true,
+            ..Default::default()
+        };
+        assert!(can_open_section(false, hints, "sources"));
+        assert!(!can_open_section(false, hints, "users"));
+        assert_eq!(
+            section_access(false, None, "sources", Some(true)),
+            SectionAccess::Checking
+        );
+        assert_eq!(
+            section_access(true, None, "sources", Some(false)),
+            SectionAccess::Disabled
+        );
     }
 
     #[test]

@@ -606,6 +606,19 @@ A level can be deleted only while nothing refers to it. Access
 Administrators can delete the unused levels they control, for example one
 created by mistake. Deleting a level removes every grant on it.
 
+#### Maintaining documentation sources
+
+Enable the registry with `LKN__FEATURES__SOURCES=true`. Assign **Source
+Maintainer** on an exact source ID, then open **Documentation Sources**
+from the account menu. A global grant covers all sources. The web panel
+and MCP `list_sources` include discovered sources and saved entries with
+zero documents.
+
+Source Maintainers can edit the display name, description and external
+contacts. A contact is informational and grants no permissions. Super Admins
+control linked users, repository URL, mainline branch, automated review and
+metadata deletion. Removing metadata does not remove documents or grants.
+
 #### Reviewing the audit log
 
 Open **Audit Log** in the account menu as a Super Admin or global Auditor.

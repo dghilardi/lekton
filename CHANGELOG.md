@@ -30,6 +30,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Show Documentation Sources in the account menu for Source Maintainers without loading the user directory.
+
 - Allow Source Maintainers to edit names, descriptions and external contacts. Record metadata writes and denied operations.
 
 - Show source metadata saves and deletions in the Audit Log with a Sources filter.

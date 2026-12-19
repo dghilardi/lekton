@@ -24,7 +24,9 @@ test.describe('Authentication', () => {
     const hints = '**/api/get_navigation_hints*';
     await page.route(hints, async route => {
       await pending;
-      await route.fulfill({ json: { can_reindex: true, can_read_audit: true, can_manage_access: true } });
+      await route.fulfill({ json: {
+        can_reindex: true, can_read_audit: true, can_manage_access: true, can_manage_feedback: true,
+      } });
     });
     const started = page.waitForRequest(hints);
     try {
@@ -37,6 +39,7 @@ test.describe('Authentication', () => {
       await expect(page.getByRole('link', { name: 'Audit Log' })).toHaveCount(0);
       await expect(page.getByRole('link', { name: 'User Management' })).toHaveCount(0);
       await expect(page.getByRole('link', { name: 'Access Levels' })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'Documentation Feedback' })).toHaveCount(0);
     } finally {
       release();
     }
@@ -44,6 +47,29 @@ test.describe('Authentication', () => {
     await expect(page.getByRole('link', { name: 'Audit Log' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'User Management' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Access Levels' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Documentation Feedback' })).toBeVisible();
+  });
+
+  test('feedback-only navigation opens the scoped list without the admin sidebar', async ({ page }) => {
+    await page.route('**/api/get_navigation_hints*', route => route.fulfill({
+      json: { can_reindex: false, can_read_audit: false, can_manage_access: false, can_manage_feedback: true },
+    }));
+    await page.route('**/api/list_documentation_feedback*', route => route.fulfill({
+      json: route.request().url().includes('feedback_choices')
+        ? []
+        : { items: [], total: 0, page: 0, per_page: 20 },
+    }));
+    await loginAsDemo(page);
+    await page.getByRole('button', { name: 'Open user menu' }).click();
+    const feedback = page.getByRole('link', { name: 'Documentation Feedback' });
+    await expect(feedback).toBeVisible();
+    await expect(page.locator('a[href^="/admin/"]')).toHaveCount(1);
+    await feedback.click();
+    await expect(page.getByRole('heading', { name: 'No matching feedback items' })).toBeVisible();
+    await expect(page.locator('a[href="/admin/tokens"]')).toHaveCount(0);
+
+    await page.goto('/admin/tokens');
+    await expect(page.getByRole('heading', { name: "You don't have access to this page" })).toBeVisible();
   });
 
   test('admin login shows admin badge', async ({ page }) => {

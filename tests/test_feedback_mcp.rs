@@ -16,12 +16,18 @@ use lekton::db::service_token_models::ServiceToken;
 use lekton::db::source_models::DocumentSource;
 use lekton::mcp::auth::{pat_auth_middleware, McpAuthState};
 use lekton::mcp::server::LektonMcpServer;
+use mongodb::bson::{doc, Document as Record};
 use rmcp::transport::streamable_http_server::{
     session::local::LocalSessionManager, tower::StreamableHttpService, StreamableHttpServerConfig,
 };
 use serde_json::{json, Value};
 
 const LIST: &str = "list_documentation_feedback";
+const CLAIM: &str = "claim_documentation_feedback";
+const ADD: &str = "create_documentation_delivery";
+const LINK: &str = "attach_delivery_pull_request";
+const CANCEL: &str = "cancel_documentation_delivery";
+const SUBMIT: &str = "submit_documentation_feedback_for_review";
 const REOPEN: &str = "reopen_stale_documentation_claims";
 
 /// Exercise the HTTP transport and PAT middleware on every call, including
@@ -37,6 +43,7 @@ fn mcp_server(env: &TestEnv) -> TestServer {
         state.document_source_repo.clone(),
         state.storage_client.clone(),
         PermissionGuard::from_state(state),
+        state.audit_repo.clone(),
         None,
         None,
         state.features,
@@ -335,4 +342,354 @@ async fn scoped_list_limits_counts_filters_and_metadata_and_rechecks_grants() {
         .unwrap();
     assert_eq!(all["total"], 3);
     assert!(all.to_string().contains("docs/restricted.md"));
+}
+
+#[tokio::test]
+async fn workflow_checks_both_sources_after_moves_and_audits_each_action() {
+    let env = TestEnv::start().await;
+    let server = mcp_server(&env);
+    let agent = pat(&env, "agent", false).await;
+    set_grants(&env, vec![grant(Scope::Source("mine".into()))]).await;
+    env.repo
+        .create_or_update(document("guide", "mine"))
+        .await
+        .unwrap();
+    let mut item = feedback("report", "guide");
+    item.deliveries.push(FeedbackDelivery {
+        status: DeliveryStatus::Cancelled,
+        ..delivery("foreign")
+    });
+    let repo = &env.documentation_feedback_repo;
+    repo.create(item).await.unwrap();
+    let id = json!({"feedback_id":"report"});
+    let add = json!({"feedback_id":"report", "source_id":"mine"});
+    let claimed = call(&server, &agent, CLAIM, id.clone()).await.unwrap();
+    assert_eq!(claimed["deliveries"], json!([]));
+    denied(
+        &server,
+        &agent,
+        ADD,
+        json!({"feedback_id":"report","source_id":"foreign"}),
+    )
+    .await;
+    denied(
+        &server,
+        &agent,
+        CANCEL,
+        json!({"delivery_id":"lkd_foreign"}),
+    )
+    .await;
+    let created = call(&server, &agent, ADD, add.clone()).await.unwrap();
+    assert_eq!(created["deliveries"].as_array().unwrap().len(), 1);
+    let delivery_id = &created["deliveries"][0]["id"];
+    let link =
+        json!({"delivery_id":delivery_id, "pull_request_url":"https://example.org/private-url"});
+    let cancel = json!({"delivery_id":delivery_id});
+
+    // Missing parameters are rejected by rmcp before the handler runs.
+    let malformed = call(&server, &agent, LINK, cancel.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(malformed["isError"], true);
+    let invalid = call(
+        &server,
+        &agent,
+        LINK,
+        json!({
+            "delivery_id":delivery_id, "pull_request_url":"invalid-url"
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(invalid["code"], -32602);
+
+    // An ambiguous target requires global permission even when the latest
+    // release and the delivery are both in scope.
+    env.repo
+        .create_or_update(Document {
+            release: Some("old".into()),
+            is_latest: false,
+            ..document("guide", "elsewhere")
+        })
+        .await
+        .unwrap();
+    denied(&server, &agent, CLAIM, id.clone()).await;
+    denied(&server, &agent, LINK, link.clone()).await;
+    let page = call(&server, &agent, LIST, json!({"status":"all"}))
+        .await
+        .unwrap();
+    assert_eq!(page["total"], 0);
+    env.repo
+        .create_or_update(document("guide", "elsewhere"))
+        .await
+        .unwrap();
+    for (name, args) in [
+        (ADD, add),
+        (LINK, link.clone()),
+        (CANCEL, cancel.clone()),
+        (SUBMIT, id.clone()),
+    ] {
+        denied(&server, &agent, name, args).await;
+    }
+    let unchanged = repo.find_by_id("report").await.unwrap().unwrap();
+    assert_eq!(unchanged.revision, 2);
+    assert_eq!(unchanged.deliveries.len(), 2);
+    assert!(unchanged.deliveries[1].pull_request_url.is_none());
+
+    set_grants(
+        &env,
+        vec![
+            grant(Scope::Source("mine".into())),
+            grant(Scope::Source("elsewhere".into())),
+        ],
+    )
+    .await;
+    for (name, args) in [(LINK, link), (SUBMIT, id), (CANCEL, cancel)] {
+        let response = call(&server, &agent, name, args).await.unwrap();
+        assert_eq!(response["deliveries"].as_array().unwrap().len(), 1);
+        assert!(!response.to_string().contains("foreign"));
+    }
+    let stored = repo.find_by_id("report").await.unwrap().unwrap();
+    assert_eq!(stored.deliveries[0].id, "lkd_foreign");
+    assert_eq!(stored.deliveries[1].status, DeliveryStatus::Cancelled);
+    assert_eq!(stored.status, DocumentationFeedbackStatus::InProgress);
+
+    let events = env.db.collection::<Record>("audit_events");
+    for loaded in [false, true] {
+        let event = events
+            .find_one(doc! {"action":"feedback.link_delivery",
+            "outcome":"rejected","feedback_id":{"$exists":loaded}})
+            .await
+            .unwrap()
+            .unwrap();
+        // Only a delivery resolved from storage may appear in the audit.
+        if loaded {
+            assert_eq!(
+                event.get_str("delivery_id").unwrap(),
+                delivery_id.as_str().unwrap()
+            );
+        } else {
+            assert!(!event.contains_key("delivery_id"));
+        }
+        assert!(!event.to_string().contains("invalid-url"));
+    }
+    for action in [
+        "feedback.claim",
+        "feedback.add_delivery",
+        "feedback.link_delivery",
+        "feedback.submit",
+        "feedback.cancel_delivery",
+    ] {
+        let applied = events
+            .find_one(
+                doc! {"actor_id":"agent", "channel":"mcp", "feedback_id":"report",
+                "action":action,"outcome":"applied"},
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!applied.contains_key("affected"));
+        assert!(!applied.to_string().contains("private-url"));
+        assert_eq!(
+            events
+                .count_documents(doc! {"action": action, "outcome":"requested",
+                "request_id": applied.get_str("request_id").unwrap()})
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(
+            events
+                .count_documents(doc! {"action":action, "outcome":"denied"})
+                .await
+                .unwrap()
+                > 0
+        );
+    }
+}
+
+#[tokio::test]
+async fn stale_reopening_requires_scope_over_target_and_pending_deliveries() {
+    let env = TestEnv::start().await;
+    let server = mcp_server(&env);
+    let agent = pat(&env, "agent", false).await;
+    let admin = pat(&env, "admin", true).await;
+    set_grants(&env, vec![grant(Scope::Source("mine".into()))]).await;
+    for source in ["mine", "other"] {
+        env.repo
+            .create_or_update(document(source, source))
+            .await
+            .unwrap();
+    }
+    let repo = &env.documentation_feedback_repo;
+    for (id, target, source) in [
+        ("ok", "mine", "mine"),
+        ("mixed", "mine", "other"),
+        ("outside", "other", "mine"),
+        ("missing", "unknown", "mine"),
+    ] {
+        let mut item = feedback(id, target);
+        item.claim("claimant", Utc::now() - Duration::days(30))
+            .unwrap();
+        let mut pending = delivery(source);
+        pending.id = format!("lkd_{id}");
+        item.add_delivery("claimant", pending).unwrap();
+        item.submit_for_review("claimant").unwrap();
+        repo.create(item).await.unwrap();
+    }
+
+    let mut fresh = feedback("fresh", "mine");
+    fresh.claim("claimant", Utc::now()).unwrap();
+    fresh.add_delivery("claimant", delivery("mine")).unwrap();
+    repo.create(fresh).await.unwrap();
+
+    let result = call(&server, &agent, REOPEN, json!({})).await.unwrap();
+    assert_eq!(result["reopened"], 1);
+    let reopened = repo.find_by_id("ok").await.unwrap().unwrap();
+    assert_eq!(reopened.status, DocumentationFeedbackStatus::Open);
+    assert!(reopened.claimed_by.is_none());
+    assert_eq!(reopened.deliveries[0].status, DeliveryStatus::Cancelled);
+    for id in ["mixed", "outside", "missing"] {
+        let item = repo.find_by_id(id).await.unwrap().unwrap();
+        assert_eq!(item.status, DocumentationFeedbackStatus::InReview);
+        assert_eq!(item.deliveries[0].status, DeliveryStatus::Pending);
+    }
+    // A global grant cannot substitute for claimant status. Only a
+    // current administrator may cancel another claimant's delivery.
+    set_grants(&env, vec![grant(Scope::Global)]).await;
+    let cancel = json!({"delivery_id":"lkd_mine"});
+    denied(&server, &agent, CANCEL, cancel.clone()).await;
+    let cancelled = call(&server, &admin, CANCEL, cancel).await.unwrap();
+    assert_eq!(cancelled["deliveries"][0]["status"], "cancelled");
+
+    set_grants(&env, vec![]).await;
+    denied(&server, &agent, REOPEN, json!({})).await;
+    let all = call(&server, &admin, REOPEN, json!({})).await.unwrap();
+    assert_eq!(all["reopened"], 3);
+    let events = env.db.collection::<Record>("audit_events");
+    for (actor, count) in [("agent", 1), ("admin", 3)] {
+        let filter = doc! {
+            "actor_id": actor,
+            "action": "feedback.reopen_stale",
+            "channel": "mcp",
+            "outcome": "applied",
+            "affected": count,
+            "feedback_id": {"$exists": false},
+        };
+        assert_eq!(events.count_documents(filter).await.unwrap(), 1);
+    }
+    assert_eq!(
+        events
+            .count_documents(doc! {"action":"feedback.reopen_stale","outcome":"requested"})
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        events
+            .count_documents(doc! {"action":"feedback.reopen_stale","outcome":"denied",
+            "affected":{"$exists":false}})
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn rejected_conflicting_and_unauditable_writes_leave_feedback_unchanged() {
+    let env = TestEnv::start().await;
+    let server = mcp_server(&env);
+    let admin = pat(&env, "admin", true).await;
+    let repo = &env.documentation_feedback_repo;
+    repo.create(feedback("report", "guide")).await.unwrap();
+    let events = env.db.collection::<Record>("audit_events");
+    call(
+        &server,
+        &admin,
+        CLAIM,
+        json!({"feedback_id":"raw-submitted-id"}),
+    )
+    .await
+    .unwrap_err();
+    let rejected = events
+        .find_one(doc! {"action":"feedback.claim","outcome":"rejected"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!rejected.contains_key("feedback_id"));
+    assert!(!rejected.to_string().contains("raw-submitted-id"));
+
+    // A legacy row deserializes as revision zero but does not match the
+    // conditional save's explicit revision. Exercise a deterministic conflict.
+    let rows = env.db.collection::<Record>("documentation_feedback");
+    rows.update_one(doc! {"id":"report"}, doc! {"$unset":{"revision":""}})
+        .await
+        .unwrap();
+    let args = json!({"feedback_id":"report"});
+    let conflict = call(&server, &admin, CLAIM, args.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(conflict["code"], -32600);
+    assert_eq!(
+        events
+            .count_documents(doc! {"feedback_id":"report","outcome":"conflict"})
+            .await
+            .unwrap(),
+        1
+    );
+    rows.update_one(doc! {"id":"report"}, doc! {"$set":{"revision":0_i64}})
+        .await
+        .unwrap();
+
+    // Reject a second requested event at the database, before the save.
+    events
+        .create_index(
+            mongodb::IndexModel::builder()
+                .keys(doc! {"outcome":1})
+                .options(
+                    mongodb::options::IndexOptions::builder()
+                        .unique(true)
+                        .build(),
+                )
+                .build(),
+        )
+        .await
+        .unwrap();
+    let error = call(&server, &admin, CLAIM, args).await.unwrap_err();
+    assert_eq!(error["code"], -32603);
+    assert_eq!(
+        events
+            .count_documents(doc! {"outcome":"unknown","feedback_id":"report"})
+            .await
+            .unwrap(),
+        1
+    );
+    let item = repo.find_by_id("report").await.unwrap().unwrap();
+    assert_eq!(item.status, DocumentationFeedbackStatus::Open);
+    assert_eq!(item.revision, 0);
+    assert_eq!(
+        events
+            .count_documents(doc! {"outcome":"applied"})
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn only_unbounded_machine_pats_keep_legacy_stale_reopening() {
+    let env = TestEnv::start().await;
+    let server = mcp_server(&env);
+    let bounded = issue_pat(&env, "bounded", None, Some(vec!["public".into()])).await;
+    let legacy = issue_pat(&env, "legacy", None, None).await;
+    let mut stale = feedback("stale", "unknown");
+    stale
+        .claim("claimant", Utc::now() - Duration::days(30))
+        .unwrap();
+    env.documentation_feedback_repo.create(stale).await.unwrap();
+    denied(&server, &bounded, REOPEN, json!({})).await;
+    denied(&server, &legacy, LIST, json!({})).await;
+    denied(&server, &legacy, CLAIM, json!({"feedback_id":"stale"})).await;
+    let result = call(&server, &legacy, REOPEN, json!({})).await.unwrap();
+    assert_eq!(result["reopened"], 1);
 }

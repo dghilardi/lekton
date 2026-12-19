@@ -26,6 +26,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Recheck target and delivery ownership for MCP feedback actions, delegate stale-claim cleanup and audit each operation.
+
 - Let Feedback Managers and Source Maintainers list in-scope reports over MCP. Filter delivery and document metadata before returning results.
 
 - Show administrative feedback events in the Audit Log. Track sync delivery completions without storing credentials or commit references.

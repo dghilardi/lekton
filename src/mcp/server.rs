@@ -26,10 +26,12 @@ use rmcp::{
     tool, tool_router, ErrorData as McpError, RoleServer, ServerHandler,
 };
 
+use crate::api::feedback_audit::FeedbackAudit;
 use crate::app::FeatureFlags;
 use crate::auth::authorization::{Permission, Scope};
-use crate::auth::guard::{Authority, FeedbackAccess, PermissionGuard};
+use crate::auth::guard::{feedback_scope, Authority, FeedbackAccess, PermissionGuard};
 use crate::auth::models::UserContext;
+use crate::db::audit_repository::{AuditRepository, FeedbackAction, Outcome};
 use crate::db::documentation_feedback_models::{
     DeliveryStatus, DocumentationFeedback, DocumentationFeedbackKind, DocumentationFeedbackStatus,
     FeedbackDelivery, DELIVERY_TRAILER,
@@ -349,6 +351,7 @@ pub struct LektonMcpServer {
     document_source_repo: Arc<dyn DocumentSourceRepository>,
     storage_client: Arc<dyn StorageClient>,
     permissions: PermissionGuard,
+    audit_repo: Arc<dyn AuditRepository>,
     /// Present only when the RAG feature is enabled — the `search_documents`
     /// tool requires it and is hidden otherwise.
     embedding_service: Option<Arc<dyn EmbeddingService>>,
@@ -370,6 +373,7 @@ impl LektonMcpServer {
         document_source_repo: Arc<dyn DocumentSourceRepository>,
         storage_client: Arc<dyn StorageClient>,
         permissions: PermissionGuard,
+        audit_repo: Arc<dyn AuditRepository>,
         embedding_service: Option<Arc<dyn EmbeddingService>>,
         vector_store: Option<Arc<dyn VectorStore>>,
         features: FeatureFlags,
@@ -383,6 +387,7 @@ impl LektonMcpServer {
             document_source_repo,
             storage_client,
             permissions,
+            audit_repo,
             embedding_service,
             vector_store,
             features,
@@ -409,13 +414,8 @@ impl LektonMcpServer {
             "search_documentation_feedback"
             | "report_missing_documentation"
             | "propose_documentation_improvement"
-            | "list_documentation_feedback"
-            | "claim_documentation_feedback"
-            | "create_documentation_delivery"
-            | "attach_delivery_pull_request"
-            | "cancel_documentation_delivery"
-            | "submit_documentation_feedback_for_review"
-            | "reopen_stale_documentation_claims" => self.features.documentation_feedback,
+            | "list_documentation_feedback" => self.features.documentation_feedback,
+            _ if feedback_write_action(name).is_some() => self.features.documentation_feedback,
             "list_sources" => self.features.sources,
             _ => true,
         }
@@ -642,22 +642,85 @@ fn visible_deliveries(
         .collect()
 }
 
-fn feedback_workflow_entry(item: &DocumentationFeedback) -> serde_json::Value {
+fn feedback_workflow_entry(
+    item: &DocumentationFeedback,
+    access: &FeedbackAccess,
+) -> serde_json::Value {
     serde_json::json!({
         "id": item.id,
         "status": item.status.as_str(),
         "claimed_by": item.claimed_by,
         "claimed_at": item.claimed_at.map(|d| d.to_rfc3339()),
-        "deliveries": item.deliveries.iter().map(delivery_entry).collect::<Vec<_>>(),
+        "deliveries": visible_deliveries(item, access),
     })
 }
 
-/// Workflow rule violations are the caller's to fix, not server faults.
+fn feedback_write_action(name: &str) -> Option<FeedbackAction> {
+    match name {
+        "claim_documentation_feedback" => Some(FeedbackAction::Claim),
+        "create_documentation_delivery" => Some(FeedbackAction::AddDelivery),
+        "attach_delivery_pull_request" => Some(FeedbackAction::LinkDelivery),
+        "cancel_documentation_delivery" => Some(FeedbackAction::CancelDelivery),
+        "submit_documentation_feedback_for_review" => Some(FeedbackAction::Submit),
+        "reopen_stale_documentation_claims" => Some(FeedbackAction::ReopenStale),
+        _ => None,
+    }
+}
+
+enum FeedbackTarget<'a> {
+    Item(&'a str),
+    Delivery(&'a str),
+}
+
+struct FeedbackWriteError(Outcome, McpError);
+
+impl From<AppError> for FeedbackWriteError {
+    fn from(err: AppError) -> Self {
+        let outcome = match &err {
+            AppError::Forbidden(_) => Outcome::Denied,
+            AppError::BadRequest(_) | AppError::NotFound(_) => Outcome::Rejected,
+            AppError::Conflict(_) => Outcome::Conflict,
+            _ => Outcome::Unknown,
+        };
+        Self(outcome, feedback_err(err))
+    }
+}
+
+impl From<McpError> for FeedbackWriteError {
+    fn from(err: McpError) -> Self {
+        let outcome = if err.code == ErrorCode::INVALID_PARAMS {
+            Outcome::Rejected
+        } else {
+            Outcome::Unknown
+        };
+        Self(outcome, err)
+    }
+}
+
+async fn finish_feedback_write(
+    audit: FeedbackAudit<'_>,
+    result: Result<(serde_json::Value, Option<u64>), FeedbackWriteError>,
+) -> Result<CallToolResult, McpError> {
+    match result {
+        Ok((entry, affected)) => {
+            audit.finish(Outcome::Applied, affected).await;
+            Ok(CallToolResult::success(vec![Content::text(
+                entry.to_string(),
+            )]))
+        }
+        Err(FeedbackWriteError(outcome, error)) => {
+            audit.finish(outcome, None).await;
+            Err(error)
+        }
+    }
+}
+
 fn feedback_err(err: AppError) -> McpError {
     match err {
-        AppError::BadRequest(msg) | AppError::Forbidden(msg) | AppError::NotFound(msg) => {
+        AppError::BadRequest(msg) | AppError::Forbidden(msg) | AppError::Conflict(msg) => {
             McpError::invalid_request(msg, None)
         }
+        AppError::NotFound(msg) => McpError::invalid_params(msg, None),
         other => app_err(other),
     }
 }
@@ -1814,18 +1877,18 @@ impl LektonMcpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let user_ctx = user_context(&ctx)?;
-        let mut item = self.load_feedback(&params.feedback_id).await?;
-        let scope = self.feedback_scope(&item).await?;
-        self.require(&user_ctx, Permission::FeedbackClaim, &scope)
-            .await?;
-        item.claim(&user_ctx.user.user_id, chrono::Utc::now())
-            .map_err(feedback_err)?;
-        self.save_feedback(item).await
+        self.update_feedback(
+            &user_ctx,
+            FeedbackAction::Claim,
+            FeedbackTarget::Item(&params.feedback_id),
+            |item, _, _| Ok(item.claim(&user_ctx.user.user_id, chrono::Utc::now())?),
+        )
+        .await
     }
 
     #[tool(
         name = "create_documentation_delivery",
-        description = "Plan one change of a claimed documentation-feedback item in one repository. Returns a delivery id and the `Lekton-Delivery: lkd_…` commit trailer: put it on its own line in the commit message. When `lekton-sync` uploads that commit the delivery is completed. Only the claimant can call it. Requires `feedback.claim` globally or on `source_id`."
+        description = "Plan one change of a claimed documentation-feedback item in one repository. Returns a delivery id and the `Lekton-Delivery: lkd_…` commit trailer: put it on its own line in the commit message. When `lekton-sync` uploads that commit the delivery is completed. Only the claimant can call it. Requires `feedback.claim` globally or on both the target source and `source_id`."
     )]
     async fn create_documentation_delivery(
         &self,
@@ -1833,37 +1896,45 @@ impl LektonMcpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let user_ctx = user_context(&ctx)?;
-        let source = Scope::Source(params.source_id.trim().to_string());
-        if !source.is_well_formed() {
-            return Err(McpError::invalid_params("source_id is required", None));
-        }
-        let pull_request_url = params
-            .pull_request_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|url| !url.is_empty())
-            .map(pull_request_url)
-            .transpose()?;
-        self.require(&user_ctx, Permission::FeedbackClaim, &source)
-            .await?;
-        let Scope::Source(source_id) = source else {
-            unreachable!("built as a source scope above")
-        };
-        let mut item = self.load_feedback(&params.feedback_id).await?;
-        item.add_delivery(
-            &user_ctx.user.user_id,
-            FeedbackDelivery {
-                id: format!("lkd_{}", uuid::Uuid::new_v4().simple()),
-                source_id,
-                status: DeliveryStatus::Pending,
-                pull_request_url,
-                created_by: user_ctx.user.user_id.clone(),
-                created_at: chrono::Utc::now(),
-                completion: None,
+        self.update_feedback(
+            &user_ctx,
+            FeedbackAction::AddDelivery,
+            FeedbackTarget::Item(&params.feedback_id),
+            |item, access, _| {
+                let source_id = params.source_id.trim().to_owned();
+                let scope = Scope::Source(source_id.clone());
+                if !scope.is_well_formed() {
+                    return Err(McpError::invalid_params("source_id is required", None).into());
+                }
+                if !access.allows(&scope) {
+                    return Err(AppError::Forbidden(
+                        "Requires feedback.claim on the delivery source".into(),
+                    )
+                    .into());
+                }
+                let pull_request_url = params
+                    .pull_request_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty())
+                    .map(pull_request_url)
+                    .transpose()?;
+                item.add_delivery(
+                    &user_ctx.user.user_id,
+                    FeedbackDelivery {
+                        id: format!("lkd_{}", uuid::Uuid::new_v4().simple()),
+                        source_id,
+                        status: DeliveryStatus::Pending,
+                        pull_request_url,
+                        created_by: user_ctx.user.user_id.clone(),
+                        created_at: chrono::Utc::now(),
+                        completion: None,
+                    },
+                )?;
+                Ok(())
             },
         )
-        .map_err(feedback_err)?;
-        self.save_feedback(item).await
+        .await
     }
 
     #[tool(
@@ -1876,12 +1947,18 @@ impl LektonMcpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let user_ctx = user_context(&ctx)?;
-        let url = pull_request_url(params.pull_request_url.trim())?;
         let delivery_id = params.delivery_id.trim();
-        let mut item = self.load_delivery_feedback(&user_ctx, delivery_id).await?.0;
-        item.attach_pull_request(&user_ctx.user.user_id, delivery_id, &url)
-            .map_err(feedback_err)?;
-        self.save_feedback(item).await
+        self.update_feedback(
+            &user_ctx,
+            FeedbackAction::LinkDelivery,
+            FeedbackTarget::Delivery(delivery_id),
+            |item, _, _| {
+                let url = pull_request_url(params.pull_request_url.trim())?;
+                item.attach_pull_request(&user_ctx.user.user_id, delivery_id, &url)?;
+                Ok(())
+            },
+        )
+        .await
     }
 
     #[tool(
@@ -1895,14 +1972,15 @@ impl LektonMcpServer {
     ) -> Result<CallToolResult, McpError> {
         let user_ctx = user_context(&ctx)?;
         let delivery_id = params.delivery_id.trim();
-        let (mut item, authority) = self.load_delivery_feedback(&user_ctx, delivery_id).await?;
-        item.cancel_delivery(
-            &user_ctx.user.user_id,
-            authority == Authority::Administrator,
-            delivery_id,
+        self.update_feedback(
+            &user_ctx,
+            FeedbackAction::CancelDelivery,
+            FeedbackTarget::Delivery(delivery_id),
+            |item, _, admin| {
+                Ok(item.cancel_delivery(&user_ctx.user.user_id, admin, delivery_id)?)
+            },
         )
-        .map_err(feedback_err)?;
-        self.save_feedback(item).await
+        .await
     }
 
     #[tool(
@@ -1915,18 +1993,18 @@ impl LektonMcpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let user_ctx = user_context(&ctx)?;
-        let mut item = self.load_feedback(&params.feedback_id).await?;
-        let scope = self.feedback_scope(&item).await?;
-        self.require(&user_ctx, Permission::FeedbackClaim, &scope)
-            .await?;
-        item.submit_for_review(&user_ctx.user.user_id)
-            .map_err(feedback_err)?;
-        self.save_feedback(item).await
+        self.update_feedback(
+            &user_ctx,
+            FeedbackAction::Submit,
+            FeedbackTarget::Item(&params.feedback_id),
+            |item, _, _| Ok(item.submit_for_review(&user_ctx.user.user_id)?),
+        )
+        .await
     }
 
     #[tool(
         name = "reopen_stale_documentation_claims",
-        description = "Reopen documentation-feedback items claimed (in_progress or in_review) longer than the given number of hours without being resolved — abandoned deliveries. Clears the claim and cancels pending deliveries so the item returns to the open queue. Intended to be called at the start of an agent run. Admin only."
+        description = "Reopen documentation-feedback items claimed (in_progress or in_review) longer than the given number of hours without being resolved — abandoned deliveries. Clears the claim and cancels pending deliveries so the item returns to the open queue. Requires `feedback.reopen` globally or on the target and every pending delivery source."
     )]
     async fn reopen_stale_documentation_claims(
         &self,
@@ -1934,125 +2012,132 @@ impl LektonMcpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let user_ctx = user_context(&ctx)?;
-        if !user_ctx.user.is_admin {
-            return Err(McpError::invalid_request(
-                "Admin privileges required for reopen_stale_documentation_claims",
-                None,
-            ));
+        let audit = FeedbackAudit::new(
+            self.audit_repo.as_ref(),
+            &user_ctx.user.user_id,
+            "mcp",
+            FeedbackAction::ReopenStale,
+        );
+        let result = async {
+            let machine_admin = ctx
+                .extensions
+                .get::<axum::http::request::Parts>()
+                .is_some_and(|p| p.extensions.get::<super::auth::MachineAdmin>().is_some());
+            let access = if machine_admin {
+                FeedbackAccess::Global
+            } else {
+                self.permissions
+                    .feedback_access(&user_ctx.user, Permission::FeedbackReopen)
+                    .await?
+            };
+            let hours = params.older_than_hours.clamp(1, 24 * 365) as i64;
+            let cutoff = chrono::Utc::now() - chrono::Duration::hours(hours);
+            let repo = &self.documentation_feedback_repo;
+            audit.request().await.map_err(app_err)?;
+            let reopened = match access {
+                FeedbackAccess::Global => repo.reopen_stale_claims(cutoff).await?,
+                FeedbackAccess::Sources(sources) => {
+                    repo.reopen_stale_claims_scoped(cutoff, &sources).await?
+                }
+            };
+            Ok((
+                serde_json::json!({
+                    "reopened": reopened,
+                    "older_than_hours": hours,
+                    "cutoff": cutoff.to_rfc3339(),
+                }),
+                Some(reopened),
+            ))
         }
-
-        let hours = params.older_than_hours.clamp(1, 24 * 365) as i64;
-        let cutoff = chrono::Utc::now() - chrono::Duration::hours(hours);
-        let reopened = self
-            .documentation_feedback_repo
-            .reopen_stale_claims(cutoff)
-            .await
-            .map_err(app_err)?;
-
-        let json = serde_json::to_string_pretty(&serde_json::json!({
-            "reopened": reopened,
-            "older_than_hours": hours,
-            "cutoff": cutoff.to_rfc3339(),
-        }))
-        .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        .await;
+        finish_feedback_write(audit, result).await
     }
 }
 
 impl LektonMcpServer {
-    async fn require(
+    /// Recheck the current target even for delivery IDs. A claim can outlive
+    /// either the original source assignment or the claimant's grants.
+    async fn update_feedback(
         &self,
         user_ctx: &UserContext,
-        permission: Permission,
-        target: &Scope,
-    ) -> Result<Authority, McpError> {
-        self.permissions
-            .require(&user_ctx.user, permission, target)
-            .await
-            .map_err(|err| match err {
-                AppError::Forbidden(_) => McpError::invalid_request(
-                    format!("Requires {permission:?} on {target:?}"),
-                    None,
-                ),
-                other => app_err(other),
-            })
-    }
-
-    async fn load_feedback(&self, id: &str) -> Result<DocumentationFeedback, McpError> {
-        let id = id.trim();
-        self.documentation_feedback_repo
-            .find_by_id(id)
-            .await
-            .map_err(app_err)?
-            .ok_or_else(|| {
-                McpError::invalid_params(format!("Documentation feedback '{id}' not found"), None)
-            })
-    }
-
-    /// The item and the caller's authority over the delivery's source.
-    async fn load_delivery_feedback(
-        &self,
-        user_ctx: &UserContext,
-        delivery_id: &str,
-    ) -> Result<(DocumentationFeedback, Authority), McpError> {
-        let item = self
-            .documentation_feedback_repo
-            .find_by_delivery_id(delivery_id)
-            .await
-            .map_err(app_err)?
-            .ok_or_else(|| {
-                McpError::invalid_params(format!("Delivery '{delivery_id}' not found"), None)
+        action: FeedbackAction,
+        target: FeedbackTarget<'_>,
+        update: impl FnOnce(
+                &mut DocumentationFeedback,
+                &FeedbackAccess,
+                bool,
+            ) -> Result<(), FeedbackWriteError>
+            + Send,
+    ) -> Result<CallToolResult, McpError> {
+        let user = &user_ctx.user;
+        let mut audit = FeedbackAudit::new(self.audit_repo.as_ref(), &user.user_id, "mcp", action);
+        let result = async {
+            let access = self
+                .permissions
+                .feedback_access(user, Permission::FeedbackClaim)
+                .await?;
+            let repo = &self.documentation_feedback_repo;
+            let mut item = match target {
+                FeedbackTarget::Item(id) => repo.find_by_id(id.trim()).await?,
+                FeedbackTarget::Delivery(id) => repo.find_by_delivery_id(id).await?,
+            }
+            .ok_or_else(|| match access {
+                FeedbackAccess::Global => {
+                    AppError::NotFound("Documentation feedback not found".into())
+                }
+                FeedbackAccess::Sources(_) => {
+                    AppError::Forbidden("Requires feedback.claim on the target source".into())
+                }
             })?;
-        let source_id = item
-            .deliveries
-            .iter()
-            .find(|d| d.id == delivery_id)
-            .map(|d| d.source_id.clone())
-            .unwrap_or_default();
-        let authority = self
-            .require(
-                user_ctx,
-                Permission::FeedbackClaim,
-                &Scope::Source(source_id),
-            )
-            .await?;
-        Ok((item, authority))
-    }
+            audit.target(&item.id);
+            let scope = feedback_scope(self.document_repo.as_ref(), &item).await?;
+            if !access.allows(&scope) {
+                return Err(AppError::Forbidden(
+                    "Requires feedback.claim on the target source".into(),
+                )
+                .into());
+            }
+            if let FeedbackTarget::Delivery(id) = target {
+                let delivery = item
+                    .deliveries
+                    .iter()
+                    .find(|d| d.id == id)
+                    .ok_or_else(|| AppError::NotFound("Delivery not found".into()))?;
+                audit.delivery(&delivery.id);
+                if !access.allows(&Scope::Source(delivery.source_id.clone())) {
+                    return Err(AppError::Forbidden(
+                        "Requires feedback.claim on the delivery source".into(),
+                    )
+                    .into());
+                }
+            }
 
-    /// The source of the item's target document, or global when it has none.
-    async fn feedback_scope(&self, item: &DocumentationFeedback) -> Result<Scope, McpError> {
-        let Some(slug) = item
-            .target_resource_uri
-            .as_deref()
-            .and_then(|uri| slug_from_docs_uri(uri).ok())
-        else {
-            return Ok(Scope::Global);
-        };
-        let source_id = self
-            .document_repo
-            .find_by_slug(slug)
-            .await
-            .map_err(app_err)?
-            .and_then(|doc| doc.source_id);
-        Ok(source_id.map_or(Scope::Global, Scope::Source))
-    }
-
-    async fn save_feedback(&self, item: DocumentationFeedback) -> Result<CallToolResult, McpError> {
-        let entry = feedback_workflow_entry(&item);
-        if !self
-            .documentation_feedback_repo
-            .save_if_unchanged(item)
-            .await
-            .map_err(app_err)?
-        {
-            return Err(McpError::invalid_request(
-                "The feedback item changed in the meantime; retry",
-                None,
-            ));
+            // Global delegates still have to be the claimant to cancel.
+            let admin = action == FeedbackAction::CancelDelivery
+                && user.is_admin
+                && self
+                    .permissions
+                    .require(user, Permission::FeedbackClaim, &scope)
+                    .await?
+                    == Authority::Administrator;
+            update(&mut item, &access, admin)?;
+            if action == FeedbackAction::AddDelivery {
+                if let Some(delivery) = item.deliveries.last() {
+                    audit.delivery(&delivery.id);
+                }
+            }
+            let entry = feedback_workflow_entry(&item, &access);
+            audit.request().await.map_err(app_err)?;
+            if !repo.save_if_unchanged(item).await? {
+                return Err(AppError::Conflict(
+                    "The feedback item changed in the meantime; retry".into(),
+                )
+                .into());
+            }
+            Ok((entry, None))
         }
-        let json = serde_json::to_string_pretty(&entry)
-            .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        .await;
+        finish_feedback_write(audit, result).await
     }
 
     async fn load_document_markdown(&self, doc: &Document) -> Result<String, McpError> {
@@ -2222,8 +2307,23 @@ impl ServerHandler for LektonMcpServer {
                 None,
             ));
         }
+        // rmcp returns an error *result* for malformed arguments without
+        // invoking the typed handler. Handler failures use Err and already
+        // have an audit outcome.
+        let write = match feedback_write_action(&request.name) {
+            Some(action) => Some((action, user_context(&context)?.user.user_id)),
+            None => None,
+        };
         let ctx = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        self.tool_router.call(ctx).await
+        let result = self.tool_router.call(ctx).await?;
+        if let Some((action, actor)) = write {
+            if result.is_error == Some(true) {
+                FeedbackAudit::new(self.audit_repo.as_ref(), &actor, "mcp", action)
+                    .finish(Outcome::Rejected, None)
+                    .await;
+            }
+        }
+        Ok(result)
     }
 
     async fn get_prompt(
@@ -2456,6 +2556,19 @@ mod tests {
 
     use crate::auth::models::AuthenticatedUser;
     use crate::db::user_prompt_preference_repository::UserPromptPreference;
+
+    #[test]
+    fn feedback_audit_distinguishes_denial_validation_conflict_and_storage_failure() {
+        for (error, expected) in [
+            (AppError::Forbidden("scope".into()), Outcome::Denied),
+            (AppError::BadRequest("state".into()), Outcome::Rejected),
+            (AppError::NotFound("delivery".into()), Outcome::Rejected),
+            (AppError::Conflict("revision".into()), Outcome::Conflict),
+            (AppError::Database("save".into()), Outcome::Unknown),
+        ] {
+            assert_eq!(FeedbackWriteError::from(error).0, expected);
+        }
+    }
 
     #[test]
     fn paginate_windows_results_and_reports_has_more() {

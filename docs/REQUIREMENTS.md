@@ -259,6 +259,15 @@ usable during lookup. Do not mount the panel until the grant is known.
 A disabled feature returns the not-found page. The navigation hint never
 authorizes a server function.
 
+#### Source registry reads
+
+When the registry is enabled, require live `sources.read` permission.
+Filter both document counts and stored metadata by exact source ID before
+merging the results. Include metadata-only sources and discovered sources
+without metadata. Delegates see external contacts. Linked user records
+remain available to administrators, including legacy unbounded machine
+PATs on MCP. This grants no additional document or user directory access.
+
 ### 4.2. Ingestion Pipeline (The "write" path)
 
 The system supports two methods of ingestion:

@@ -15,8 +15,8 @@ pub trait DocumentSourceRepository: Send + Sync {
     /// Fetch the metadata for a single source id.
     async fn find_by_id(&self, id: &str) -> Result<Option<DocumentSource>, AppError>;
 
-    /// List all stored source-metadata records, ordered by id.
-    async fn list(&self) -> Result<Vec<DocumentSource>, AppError>;
+    /// List metadata ordered by id, optionally limited to exact source IDs.
+    async fn list(&self, ids: Option<&[String]>) -> Result<Vec<DocumentSource>, AppError>;
 
     /// Remove the metadata for a source id (does not touch its documents).
     async fn delete(&self, id: &str) -> Result<(), AppError>;
@@ -82,13 +82,13 @@ impl DocumentSourceRepository for MongoDocumentSourceRepository {
             .map_err(|e| AppError::Database(format!("find document_source by id: {e}")))
     }
 
-    async fn list(&self) -> Result<Vec<DocumentSource>, AppError> {
+    async fn list(&self, ids: Option<&[String]>) -> Result<Vec<DocumentSource>, AppError> {
         use futures::TryStreamExt;
         use mongodb::bson::doc;
 
         let cursor = self
             .collection
-            .find(doc! {})
+            .find(ids.map_or_else(Default::default, |ids| doc! {"id":{"$in":ids}}))
             .sort(doc! { "id": 1 })
             .await
             .map_err(|e| AppError::Database(format!("list document_sources: {e}")))?;

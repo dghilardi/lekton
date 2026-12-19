@@ -75,7 +75,7 @@ test('OpenAPI fits narrow screens, follows theme and reuses its library across r
   await selectTheme(page, 'dark');
   await expect(page.locator('#scalar-api-reference .dark-mode').first()).toBeVisible();
   const operation = page.locator('#scalar-api-reference a.endpoint').first();
-  await expect(operation).toHaveAttribute('tabindex', '0');
+  await expect(operation).toHaveAttribute('href', /#tag\//);
   await operation.focus();
   await operation.press('Enter');
   await expect(page).toHaveURL(/#tag\//);

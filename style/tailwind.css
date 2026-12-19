@@ -1360,6 +1360,20 @@ html.lekton-play .lekton-splash {
      * their secondary text must follow the portal theme, not Scalar's dark palette. */
     --scalar-color-2: color-mix(in oklch, var(--color-base-content) 75%, var(--color-base-100));
     --scalar-color-3: color-mix(in oklch, var(--color-base-content) 70%, var(--color-base-100));
+    /* Scalar derives syntax colours from its mode (lighter inside .dark-mode),
+     * but these surfaces follow the portal theme: use the tuned palette below as is. */
+    --scalar-code-keyword: var(--scalar-color-purple);
+    --scalar-code-string: var(--scalar-color-blue);
+    --scalar-code-number: var(--scalar-color-orange);
+    --scalar-code-function: var(--scalar-color-orange);
+    --scalar-code-builtin: var(--scalar-color-blue);
+    --scalar-code-type: var(--scalar-color-1);
+    --scalar-code-parameter: var(--scalar-color-red);
+    --scalar-code-property: var(--scalar-color-green);
+    --scalar-code-comment: var(--scalar-color-2);
+    --scalar-code-punctuation: var(--scalar-color-2);
+    --scalar-code-addition: var(--scalar-color-green);
+    --scalar-code-deletion: var(--scalar-color-red);
 }
 /* Scalar's method and syntax colours keep their hue at AA contrast on the
  * portal surfaces: deeper shades on light, lighter ones on dark (as for the

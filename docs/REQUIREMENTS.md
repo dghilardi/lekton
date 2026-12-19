@@ -251,6 +251,14 @@ requires permission on the delivery source and a non-empty note. Recheck
 on every submission. Return the same error for unknown and inaccessible
 reports. Require audit intent and save at the observed revision.
 
+#### Delegated feedback navigation
+
+Show **Documentation Feedback** to Feedback Managers and Source Maintainers
+with a live read grant while the feature is enabled. Keep the signed-in menu
+usable during lookup. Do not mount the panel until the grant is known.
+A disabled feature returns the not-found page. The navigation hint never
+authorizes a server function.
+
 ### 4.2. Ingestion Pipeline (The "write" path)
 
 The system supports two methods of ingestion:

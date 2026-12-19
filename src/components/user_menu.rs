@@ -13,6 +13,7 @@ pub fn UserMenu() -> impl IntoView {
         .0;
     let navigation = expect_context::<crate::app::DelegatedNavigation>().0;
     let has_indexes = crate::app::use_feature(|f| f.search || f.rag || f.schema_registry);
+    let feedback_enabled = crate::app::use_feature(|f| f.documentation_feedback);
     let login_href = crate::components::use_login_href();
     let prompt_library_enabled = crate::app::use_feature(|f| f.prompt_library);
 
@@ -80,6 +81,9 @@ pub fn UserMenu() -> impl IntoView {
                                 </Show>
                                 <Show when=move || !is_admin && navigation.get().is_some_and(|h| h.can_reindex) && has_indexes.get()>
                                     <li><a href="/admin/rag">"Index Management"</a></li>
+                                </Show>
+                                <Show when=move || !is_admin && feedback_enabled.get() && navigation.get().is_some_and(|h| h.can_manage_feedback)>
+                                    <li><a href="/admin/documentation-feedback">"Documentation Feedback"</a></li>
                                 </Show>
                                 <li>
                                     <a href="/profile">

@@ -1,6 +1,7 @@
 use crate::auth::refresh_client::with_auth_retry;
 use crate::db::audit_repository::{
-    AuditDetails, AuditFilter, AuditKind, AuditRecord, CatalogChange, CatalogOperation, Outcome,
+    AuditDetails, AuditFilter, AuditKind, AuditRecord, CatalogChange, CatalogOperation,
+    FeedbackAction, Outcome,
 };
 use crate::db::auth_models::UserAccess;
 use crate::db::role_repository::Assignments;
@@ -126,6 +127,37 @@ fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoVie
             format!("Level {target_level}"),
             change.map(|c| catalog(c).into_any()),
         ),
+        AuditDetails::Feedback {
+            action,
+            feedback_id,
+            delivery_id,
+            affected,
+        } => {
+            let label = match action {
+                FeedbackAction::Resolve => "Resolve feedback",
+                FeedbackAction::Duplicate => "Mark feedback as duplicate",
+                FeedbackAction::CompleteDelivery => "Complete feedback delivery",
+                FeedbackAction::Claim => "Claim feedback",
+                FeedbackAction::AddDelivery => "Add feedback delivery",
+                FeedbackAction::LinkDelivery => "Link feedback delivery",
+                FeedbackAction::CancelDelivery => "Cancel feedback delivery",
+                FeedbackAction::Submit => "Submit feedback",
+                FeedbackAction::ReopenStale => "Reopen stale feedback",
+                FeedbackAction::SyncDelivery => "Sync feedback delivery",
+            };
+            let count = affected.filter(|_| event.outcome == Outcome::Applied);
+            let target = match (feedback_id, count) {
+                (Some(id), Some(n)) => format!("Feedback {id} · {n} affected"),
+                (Some(id), None) => format!("Feedback {id}"),
+                (None, Some(n)) => format!("{n} affected"),
+                (None, None) => "No feedback ID recorded".into(),
+            };
+            let target = match delivery_id {
+                Some(id) => format!("{target} · Delivery {id}"),
+                None => target,
+            };
+            (label, target, None)
+        }
     };
     let id = event.request_id.clone();
     view! {
@@ -184,14 +216,19 @@ pub fn AuditHistory() -> impl IntoView {
     let apply = move |selected| {
         let value = |s: RwSignal<String>| Some(s.get_untracked()).filter(|v| !v.is_empty());
         let catalog = selected == Some(AuditKind::Catalog);
-        if catalog != (filters.with_untracked(|f| f.kind) == Some(AuditKind::Catalog)) {
+        let feedback = selected == Some(AuditKind::Feedback);
+        if feedback || catalog != (filters.with_untracked(|f| f.kind) == Some(AuditKind::Catalog)) {
             target.set(String::new());
         }
         cursors.set(Vec::new());
         filters.set(AuditFilter {
             kind: selected,
             actor_id: value(actor),
-            target_user_id: if catalog { None } else { value(target) },
+            target_user_id: if catalog || feedback {
+                None
+            } else {
+                value(target)
+            },
             target_level: if catalog { value(target) } else { None },
             request_id: value(request),
         });
@@ -212,6 +249,7 @@ pub fn AuditHistory() -> impl IntoView {
                     (Some(AuditKind::Roles), "Roles"),
                     (Some(AuditKind::UserAccess), "User access"),
                     (Some(AuditKind::Catalog), "Access levels"),
+                    (Some(AuditKind::Feedback), "Feedback"),
                 ].into_iter().map(|(value, label)| view! {
                     <button type="button" class="btn btn-sm"
                         class:btn-primary=move || kind() == value
@@ -230,7 +268,8 @@ pub fn AuditHistory() -> impl IntoView {
                 </label>
                 <label class="grid gap-1 min-w-0 text-sm">
                     {move || if kind() == Some(AuditKind::Catalog) { "Level name" } else { "Target user ID" }}
-                    <input class="input input-sm w-full" bind:value=target />
+                    <input class="input input-sm w-full" bind:value=target
+                        disabled=move || kind() == Some(AuditKind::Feedback) />
                 </label>
                 <label class="grid gap-1 min-w-0 text-sm">"Request ID"
                     <input class="input input-sm w-full" bind:value=request />
@@ -290,6 +329,54 @@ mod tests {
             |_| {},
         )
         .to_html()
+    }
+
+    #[test]
+    fn feedback_requests_and_refusals_do_not_claim_an_applied_change() {
+        let details = AuditDetails::Feedback {
+            action: FeedbackAction::CompleteDelivery,
+            feedback_id: Some("fb-42".into()),
+            delivery_id: Some("lkd_42".into()),
+            affected: Some(1),
+        };
+        for (outcome, badge) in [
+            (Outcome::Requested, "Requested"),
+            (Outcome::Denied, "Denied"),
+        ] {
+            let html = render(details.clone(), outcome);
+            for label in [
+                "Complete feedback delivery",
+                "Feedback fb-42",
+                "Delivery lkd_42",
+                badge,
+                "request-42",
+            ] {
+                assert!(html.contains(label), "{html}");
+            }
+            assert!(!html.contains("Applied"));
+            assert!(!html.contains("affected"));
+            assert!(!html.contains("<details"));
+        }
+        let html = render(details, Outcome::Applied);
+        assert!(html.contains("Applied"));
+        assert!(html.contains("Feedback fb-42 · 1 affected"));
+    }
+
+    #[test]
+    fn bulk_feedback_shows_applied_counts_including_zero_without_an_id() {
+        for count in [0, 3] {
+            let html = render(
+                AuditDetails::Feedback {
+                    action: FeedbackAction::ReopenStale,
+                    feedback_id: None,
+                    delivery_id: None,
+                    affected: Some(count),
+                },
+                Outcome::Applied,
+            );
+            assert!(html.contains("Reopen stale feedback"));
+            assert!(html.contains(&format!("{count} affected")));
+        }
     }
 
     #[test]

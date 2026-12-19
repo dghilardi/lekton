@@ -26,6 +26,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Show administrative feedback events in the Audit Log. Track sync delivery completions without storing credentials or commit references.
+
 - Scope documentation feedback queries and stale-claim cleanup to current document owners before counting or paging results.
 
 - Expand Role History into an Audit Log with filters for roles, user access and catalog changes. Select a request ID to review related events together.

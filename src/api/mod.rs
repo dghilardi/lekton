@@ -11,6 +11,8 @@ pub mod deliveries;
 pub mod document_upload;
 pub mod errors;
 #[cfg(feature = "ssr")]
+pub(crate) mod feedback_audit;
+#[cfg(feature = "ssr")]
 pub mod health;
 pub mod ingest;
 #[cfg(feature = "ssr")]

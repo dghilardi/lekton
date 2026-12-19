@@ -598,8 +598,8 @@ created by mistake. Deleting a level removes every grant on it.
 #### Reviewing the audit log
 
 Open **Audit Log** in the account menu as a Super Admin or global Auditor.
-The timeline shows role changes, user access assignments and access level
-operations in UTC. Search by exact actor ID, target user ID or request ID.
+The timeline shows role changes, user access assignments, access level
+operations and feedback management events in UTC. Search by exact actor ID, target user ID or request ID.
 Select **Access levels** to search the catalog by exact level name.
 
 Select a request ID to clear the other filters and see all related events.

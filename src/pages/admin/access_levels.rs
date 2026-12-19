@@ -214,7 +214,14 @@ pub fn AccessLevelManager() -> impl IntoView {
                                                                         }
                                                                     }
                                                                 >
-                                                                    {move || if is_editing.get() { "✕" } else { "Edit" }}
+                                                                    {move || if is_editing.get() {
+                                                                        "✕"
+                                                                    } else if is_admin() {
+                                                                        "Edit"
+                                                                    } else {
+                                                                        // Delegates can only change what a level inherits.
+                                                                        "Inheritance"
+                                                                    }}
                                                                 </button>
                                                                 {if level.can_delete {
                                                                     let del_name = name_for_del.clone();
@@ -251,13 +258,13 @@ pub fn AccessLevelManager() -> impl IntoView {
 
                                                         <Show when=move || is_editing.get()>
                                                             <div class="border-t border-base-200 p-4 bg-base-200/40 space-y-3">
+                                                                <Show when=is_admin>
                                                                 <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                                                                     <label class="form-control">
                                                                         <span class="label-text text-xs font-medium">"Label"</span>
                                                                         <input
                                                                             type="text"
                                                                             class="input input-sm input-bordered mt-1 w-full"
-                                                                            disabled=move || !is_admin()
                                                                             prop:value=move || edit_label.get()
                                                                             on:input=move |e| edit_label.set(event_target_value(&e))
                                                                         />
@@ -267,16 +274,16 @@ pub fn AccessLevelManager() -> impl IntoView {
                                                                         <input
                                                                             type="text"
                                                                             class="input input-sm input-bordered mt-1 w-full"
-                                                                            disabled=move || !is_admin()
                                                                             prop:value=move || edit_description.get()
                                                                             on:input=move |e| edit_description.set(event_target_value(&e))
                                                                         />
                                                                     </label>
                                                                 </div>
+                                                                </Show>
                                                                 <div>
                                                                     <span class="label-text text-xs font-medium">"Inherits from"</span>
                                                                     <Show when=move || !is_admin()>
-                                                                        <p class="text-xs text-base-content/75 mt-1">"You can add or remove levels you manage. A Super Admin changes the label and description."</p>
+                                                                        <p class="text-xs text-base-content/75 mt-1">"Choose what this level inherits. You can add or remove only levels you manage."</p>
                                                                     </Show>
                                                                     <div class="flex gap-3 flex-wrap mt-1">
                                                                         {all_levels.iter().filter(|l| l.name != name).map(|l| view! {

@@ -8,6 +8,8 @@ All notable changes to this project will be documented in this file.
 
 - The English and Italian project pages now show the demo portal in both themes, illustrate how document access affects an MCP client and separate local setup from optional services.
 
+- The role editor highlights new and removed roles, offers **Undo** for removals and counts unsaved changes beside **Save roles**. Expiries are picked as a date and last through the end of that UTC day. Access Administrators open a level's **Inheritance** instead of an **Edit** form whose name fields they could not change.
+
 - **Breaking:** an access level can be deleted only when no document, prompt, schema, user, other level or service token still refers to it. Deleting it also removes every Access Administrator grant on it.
 
 - Require an exact, existing non-system level for each Access Administrator grant. Replace inactive global grants in the role editor.

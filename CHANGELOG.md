@@ -30,6 +30,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Check both reports before marking a duplicate and both sources before completing a delivery in the web app. Exclude hidden references from delegated search totals.
+
 - Recheck target and delivery ownership for MCP feedback actions, delegate stale-claim cleanup and audit each operation.
 
 - Let Feedback Managers and Source Maintainers list in-scope reports over MCP. Filter delivery and document metadata before returning results.

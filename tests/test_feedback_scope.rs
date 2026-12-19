@@ -156,6 +156,7 @@ async fn target_scope_precedes_count_and_pagination_and_combines_with_list_filte
 
     let mut filtered = Params {
         query: Some(" [api] ".into()),
+        search_references: false,
         kind: Some(Kind::Improvement),
         status: Some(Status::InProgress),
         delivery_source_id: Some("b".into()),

@@ -535,8 +535,11 @@ Most write endpoints are driven by the [`lekton-sync`](cli/README.md) CLI in CI/
 
 In **User Management**, open **Roles** for another account. Choose a role
 and its scope. For a single source, enter the exact source ID. Optionally
-set an expiry in UTC. **Add role** and **Remove** edit a local draft.
-**Save roles** applies the whole draft. Remove expired entries before saving.
+pick the last day the role stays valid; it expires at the end of that day,
+UTC. **Add role**, **Remove** and **Undo** edit a local draft, with new and
+removed roles highlighted and the number of unsaved changes beside
+**Save roles**, which applies the whole draft. Remove expired entries before
+saving.
 If another administrator saved first, reload and reconcile the changes.
 
 A Super Admin can also read `GET /api/v1/admin/users/{id}/roles` and send the
@@ -568,8 +571,9 @@ change the account's administrator flag or content visibility.
 
 Open **User Management** in the account menu to assign levels, or
 **Access Levels** to create a level or change inheritance. To share
-`infra-docs` with `cloud-developer`, edit `cloud-developer` and select
-`infra-docs` under **Inherits from**. **Delete** appears on the levels you
+`infra-docs` with `cloud-developer`, open **Inheritance** on
+`cloud-developer` (**Edit** for a Super Admin) and select `infra-docs` under
+**Inherits from**. **Delete** appears on the levels you
 control and succeeds only while nothing uses them.
 
 An Access Administrator can replace an ordinary user's assigned levels

@@ -1,6 +1,6 @@
 use crate::auth::authorization::{Grant, Role, Scope, ScopeKind};
 use crate::db::role_repository::Assignments;
-use chrono::{NaiveDateTime, Utc};
+use chrono::{Days, NaiveDate, NaiveTime, Utc};
 use leptos::prelude::*;
 
 const ROLES: [(Role, &str); 6] = [
@@ -27,7 +27,14 @@ pub(super) fn describe(grant: &Grant) -> String {
     };
     let expiry = grant
         .expires_at
-        .map(|t| format!(" · until {}", t.format("%Y-%m-%d %H:%M:%S UTC")))
+        .map(|t| {
+            // Expiries picked by date end at the following UTC midnight.
+            if t.time() == NaiveTime::MIN {
+                format!(" · through {} UTC", (t - Days::new(1)).format("%Y-%m-%d"))
+            } else {
+                format!(" · until {}", t.format("%Y-%m-%d %H:%M UTC"))
+            }
+        })
         .unwrap_or_default();
     format!("{name} · {scope}{expiry}")
 }
@@ -47,8 +54,12 @@ fn new_grant(
     let expires_at = if end.is_empty() {
         None
     } else {
-        let expiry = NaiveDateTime::parse_from_str(end, "%Y-%m-%dT%H:%M")
-            .map_err(|_| "Enter a date and time in UTC.")?
+        // The grant stays valid for the whole chosen day.
+        let expiry = NaiveDate::parse_from_str(end, "%Y-%m-%d")
+            .ok()
+            .and_then(|day| day.checked_add_days(Days::new(1)))
+            .ok_or("Enter a valid date.")?
+            .and_time(NaiveTime::MIN)
             .and_utc();
         if expiry <= Utc::now() {
             return Err("Choose a future expiry.");
@@ -60,6 +71,30 @@ fn new_grant(
         scope,
         expires_at,
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Change {
+    Kept,
+    Added,
+    Removed,
+}
+
+/// Saved grants in their order, then new ones, each with what saving would do.
+fn changes(saved: &[Grant], draft: &[Grant]) -> Vec<(Grant, Change)> {
+    let kept_or_removed = saved.iter().map(|g| {
+        let change = if draft.contains(g) {
+            Change::Kept
+        } else {
+            Change::Removed
+        };
+        (g.clone(), change)
+    });
+    let added = draft
+        .iter()
+        .filter(|g| !saved.contains(g))
+        .map(|g| (g.clone(), Change::Added));
+    kept_or_removed.chain(added).collect()
 }
 
 #[derive(Clone)]
@@ -176,8 +211,19 @@ pub fn RoleEditor(user_id: String, levels: Vec<String>) -> impl IntoView {
         }
     };
     let pending = action.pending();
-    let unchanged =
-        move || saved.with(|s| s.as_ref().is_none_or(|a| draft.with(|g| g == &a.grants)));
+    let rows = move || {
+        saved.with(|s| {
+            let saved = s.as_ref().map_or(&[][..], |a| &a.grants[..]);
+            draft.with(|d| changes(saved, d))
+        })
+    };
+    let pending_changes = move || {
+        rows()
+            .iter()
+            .filter(|(_, change)| *change != Change::Kept)
+            .count()
+    };
+    let unchanged = move || pending_changes() == 0;
     view! {
         <section class="border-t border-base-200 p-4 space-y-3 text-sm" aria-label="Administrative roles">
             <h4 class="font-medium">"Administrative roles"</h4>
@@ -185,20 +231,41 @@ pub fn RoleEditor(user_id: String, levels: Vec<String>) -> impl IntoView {
             <Show when=move || saved.with(Option::is_some)>
                 <fieldset disabled=move || pending.get() || conflict.get() class="space-y-3 min-w-0">
                     <ul class="divide-y divide-base-200">
-                        {move || draft.get().into_iter().enumerate().map(|(i,g)| view! {
-                            <li class="flex items-center justify-between gap-2 py-2">
-                                <span class="break-all">{describe(&g)}
-                                    {g.expires_at.is_some_and(|end| end <= Utc::now()).then_some(" (expired, remove before saving)")}
-                                </span>
-                                <button class="btn btn-ghost btn-xs" on:click=move |_| {
-                                    draft.update(|v| { v.remove(i); });
-                                    success.set(false);
-                                    error.set(None);
-                                }>"Remove"</button>
-                            </li>
+                        {move || rows().into_iter().map(|(g, change)| {
+                            let removed = change == Change::Removed;
+                            let expired = !removed && g.expires_at.is_some_and(|end| end <= Utc::now());
+                            let text = describe(&g);
+                            view! {
+                                <li class="flex items-center justify-between gap-2 py-2 px-2 -mx-2 rounded"
+                                    class=("bg-success/10", change == Change::Added)
+                                    class=("bg-error/10", removed)>
+                                    <span class="min-w-0 break-words" class=("line-through", removed) class=("text-base-content/60", removed)>
+                                        {text}
+                                        {expired.then_some(" (expired, remove before saving)")}
+                                    </span>
+                                    <span class="flex items-center gap-2 shrink-0">
+                                        {match change {
+                                            Change::Added => Some(view! { <span class="badge badge-success badge-sm">"New"</span> }),
+                                            Change::Removed => Some(view! { <span class="badge badge-error badge-sm">"Removed"</span> }),
+                                            Change::Kept => None,
+                                        }}
+                                        <button class="btn btn-ghost btn-xs" on:click=move |_| {
+                                            draft.update(|v| {
+                                                if removed {
+                                                    v.push(g.clone());
+                                                } else {
+                                                    v.retain(|x| x != &g);
+                                                }
+                                            });
+                                            success.set(false);
+                                            error.set(None);
+                                        }>{if removed { "Undo" } else { "Remove" }}</button>
+                                    </span>
+                                </li>
+                            }
                         }).collect_view()}
                     </ul>
-                    {move || draft.with(Vec::is_empty).then_some("No roles assigned.")}
+                    {move || rows().is_empty().then_some("No roles assigned.")}
                     <form class="flex flex-wrap gap-2 items-end" on:submit=add>
                         <label class="grid gap-1 text-xs min-w-0">"Role"
                             <select class="select select-sm" required on:change=move |ev| {
@@ -240,17 +307,25 @@ pub fn RoleEditor(user_id: String, levels: Vec<String>) -> impl IntoView {
                                 <input class="input input-sm" required bind:value=source />
                             </label>
                         </Show>
-                        <label class="grid gap-1 text-xs min-w-0">"Expires (UTC, optional)"
-                            <input class="input input-sm" type="datetime-local" bind:value=expiry />
+                        <label class="grid gap-1 text-xs min-w-0">"Valid through (UTC date, optional)"
+                            <input class="input input-sm" type="date"
+                                min=Utc::now().date_naive().to_string() bind:value=expiry />
                         </label>
                         <button class="btn btn-sm" type="submit">"Add role"</button>
                     </form>
-                    <button class="btn btn-primary btn-sm" disabled=unchanged on:click=move |_| {
-                        if let Some(mut data) = saved.get() {
-                            data.grants = draft.get();
-                            action.dispatch(Some(data));
-                        }
-                    }>"Save roles"</button>
+                    <div class="flex items-center gap-3">
+                        <button class="btn btn-primary btn-sm" disabled=unchanged on:click=move |_| {
+                            if let Some(mut data) = saved.get() {
+                                data.grants = draft.get();
+                                action.dispatch(Some(data));
+                            }
+                        }>"Save roles"</button>
+                        {move || match pending_changes() {
+                            0 => None,
+                            1 => Some("1 unsaved change".to_owned()),
+                            n => Some(format!("{n} unsaved changes")),
+                        }.map(|text| view! { <span class="badge badge-warning">{text}</span> })}
+                    </div>
                 </fieldset>
             </Show>
             <div role="status">
@@ -282,14 +357,40 @@ mod tests {
         .unwrap();
         assert!(describe(&access).contains("Access level infra"));
         let source = Scope::Source("alpha".into());
-        let grant = new_grant(Role::Auditor, source.clone(), "2099-12-01T22:30", &[]).unwrap();
+        let grant = new_grant(Role::Auditor, source.clone(), "2099-12-01", &[]).unwrap();
         assert_eq!(
             grant.expires_at.unwrap().to_rfc3339(),
-            "2099-12-01T22:30:00+00:00"
+            "2099-12-02T00:00:00+00:00"
         );
+        assert!(describe(&grant).ends_with(" · through 2099-12-01 UTC"));
+        let mut exact = grant.clone();
+        exact.expires_at = Some("2099-12-01T16:36:34Z".parse().unwrap());
+        assert!(describe(&exact).ends_with(" · until 2099-12-01 16:36 UTC"));
+        let today = Utc::now().date_naive().to_string();
+        assert!(new_grant(Role::Auditor, Scope::Global, &today, &[]).is_ok());
         assert!(new_grant(Role::Auditor, source.clone(), "", &[grant]).is_err());
         assert!(new_grant(Role::PlatformOperator, source, "", &[]).is_err());
         assert!(new_grant(Role::Auditor, Scope::Source("".into()), "", &[]).is_err());
-        assert!(new_grant(Role::Auditor, Scope::Global, "2000-01-01T00:00", &[]).is_err());
+        assert!(new_grant(Role::Auditor, Scope::Global, "2000-01-01", &[]).is_err());
+        assert!(new_grant(Role::Auditor, Scope::Global, "2099-12-01T22:30", &[]).is_err());
+    }
+
+    #[test]
+    fn changes_mark_added_and_removed_grants() {
+        let grant = |id: &str| Grant {
+            role: Role::Auditor,
+            scope: Scope::Source(id.into()),
+            expires_at: None,
+        };
+        let saved = [grant("a"), grant("b")];
+        let draft = [grant("b"), grant("c")];
+        let kinds: Vec<_> = changes(&saved, &draft)
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect();
+        assert_eq!(kinds, [Change::Removed, Change::Kept, Change::Added]);
+        assert!(changes(&saved, &saved)
+            .iter()
+            .all(|(_, c)| *c == Change::Kept));
     }
 }

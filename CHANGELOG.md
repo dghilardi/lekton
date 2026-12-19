@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Updated `metrics-exporter-prometheus` to 0.19 and `metrics` to 0.25 together, so the application and the Prometheus exporter keep sharing one metrics recorder.
+
 - The English and Italian project pages now show the demo portal in both themes, illustrate how document access affects an MCP client and separate local setup from optional services.
 
 - The role editor highlights new and removed roles, offers **Undo** for removals and counts unsaved changes beside **Save roles**. Expiries are picked as a date and last through the end of that UTC day. Access Administrators open a level's **Inheritance** instead of an **Edit** form whose name fields they could not change.

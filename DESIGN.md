@@ -31,7 +31,7 @@ typography:
     lineHeight: 1.8
   website-display:
     fontFamily: "\"Plus Jakarta Sans\", \"Geist\", ui-sans-serif, system-ui, sans-serif"
-    fontSize: "clamp(2rem, 3.5vw, 3.4rem)"
+    fontSize: "clamp(2rem, 3.65vw, 3.65rem)"
     fontWeight: 700
     lineHeight: 1.12
     letterSpacing: "-0.025em"
@@ -104,7 +104,7 @@ components:
 
 **Creative North Star: "Existing Lekton default identity"**
 
-Lekton uses the existing portal identity: warm light surfaces, cool blue-slate dark surfaces, amber actions, and readable developer-oriented typography. The public website extends this identity with the minimal presentation approved on 2026-10-03. Its factual content and illustrative interface keep the product understandable without inflated marketing claims.
+Lekton uses the existing portal identity: warm light surfaces, cool blue-slate dark surfaces, amber actions, and readable developer-oriented typography. The public website extends this identity with the minimal presentation approved on 2026-10-03. Its demo screenshots and illustrative MCP exchange keep the product understandable without inflated marketing claims.
 
 `style/tailwind.css` is the implementation authority for default colors, font stacks, spacing, and radii. `website/theme.mjs` extracts the shared font, surface, primary, and radius tokens at build time; this document records their current values rather than creating an independent palette. Application installations can override their styles through `public/custom.css`.
 
@@ -146,7 +146,7 @@ The public website uses `website-display` for its opening heading and `website-h
 
 The application’s established layout tokens are a sidebar width of (16rem), content maximum of (72rem), and header height of (3.75rem). Its shared spacing steps are captured in the frontmatter.
 
-**Public website:** the container caps at (83.75rem) with fluid side margins. Desktop opening content and portal preview use a (44% / 53%) split with a (3%) gap. Capability and setup sections use equal columns; thin separators organize the page. At (800px) and below, major sections stack in source order. At (520px) and below, navigation wraps onto a second header row and the illustrative portal becomes denser. At (360px) and below, the repository → sync → portal workflow stacks vertically with downward arrows. Technical blocks scroll horizontally when needed. These are website-specific compositions.
+**Public website:** the container caps at (83.75rem) with fluid side margins. Desktop opening content and portal preview use a (39% / 57%) split with a (4%) gap. Capability and setup sections use equal columns; thin separators organize the page. At (800px) and below, major sections stack in source order. At (620px) and below, navigation wraps onto a second header row and screenshot labels omit their icons. At (360px) and below, the repository → sync → portal workflow stacks vertically with downward arrows. Technical blocks scroll horizontally when needed. These are website-specific compositions.
 
 ## Elevation & Depth
 
@@ -161,10 +161,10 @@ Controls use the established field radius, selector items use the selector radiu
 - **Primary and secondary actions:** small corners, compact semibold labels; primary actions pair theme-sensitive amber with its content color. Website secondary actions use an outline and a subtle tonal hover. Keyboard focus is an amber outline.
 - **Theme control:** a compact icon button cycles system → light → dark → system. Both surfaces use `lekton-theme` in local storage; system mode clears the saved override and follows the OS preference. The website switches its embedded preview together with the page.
 - **Navigation:** website links use plain text and amber hover; locale links remain ordinary URLs. Application menu items use compact padding and an amber-tinted active background, with `aria-current="page"` identifying selection.
-- **Fields:** application inputs, textareas, and selects retain the shared sans family and short border/shadow transitions. The website’s preview search is a static illustrative label, not an interactive field.
+- **Fields:** application inputs, textareas, and selects retain the shared sans family and short border/shadow transitions. Native radio groups select a screenshot and a demo account on the website.
 - **Chips and badges:** the website’s CLI chip has a tonal surface, outline, and mono label. Application badges retain their compact uppercase typography and semantic variants.
 - **Containers:** the website portal frame is outlined; its production note is a quiet tonal group. Application cards retain their existing hover depth.
-- **Technical blocks:** website code has a mono language header, optional copy action, visible status feedback, and scrollable content. Amber highlights YAML keys in the illustrative preview.
+- **Technical blocks:** website code has a mono language header, optional copy action, visible status feedback, and scrollable content. Long commands wrap on small screens.
 - **Disclosure rows:** native `details` and `summary` reveal capability or sync content; a small chevron rotates on expansion. Content remains accessible without JavaScript. Website transitions are disabled for reduced motion.
 
 ## Do's and Don'ts
@@ -174,7 +174,7 @@ Controls use the established field radius, selector items use the selector radiu
 - **Do** inherit default theme tokens from `style/tailwind.css` and regenerate the website theme at build time.
 - **Do** use the same Plus Jakarta Sans and Fira Code font stacks across application and public website.
 - **Do** retain visible keyboard focus, responsive reading order, and reduced-motion support on the website.
-- **Do** distinguish the website’s illustrative portal preview from the running application.
+- **Do** distinguish the portal screenshots and simulated MCP responses from the running application.
 
 ### Don't:
 

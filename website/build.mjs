@@ -1,4 +1,4 @@
-import { readFile, writeFile, mkdir, rm, copyFile } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rm, copyFile, cp } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -20,6 +20,7 @@ const escape = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;
 await rm(destination, { recursive: true, force: true });
 await mkdir(resolve(destination, 'assets'), { recursive: true });
 await writeFile(resolve(destination, 'assets/theme.css'), theme);
+await cp(resolve(root, 'website/screens'), resolve(destination, 'assets/screens'), { recursive: true });
 for (const name of ['site.css', 'site.js', 'theme-init.js', 'favicon.svg', 'social.png']) {
   await copyFile(resolve(root, 'website', name), resolve(destination, 'assets', name));
 }

@@ -22,8 +22,9 @@ use `npm run dev:website -- --port 4174`.
 
 The generated `website/dist/` directory is ignored by Git. It contains static
 HTML for both languages, shared assets, a sitemap and `.nojekyll`. Language links and native
-expandable content work without JavaScript. JavaScript adds theme selection and
-command copying; the system theme still applies when JavaScript is unavailable.
+expandable content, the screenshot gallery and the account selector work without
+JavaScript. JavaScript adds theme selection, enlarged screenshots and command
+copying. The system theme still applies when JavaScript is unavailable.
 
 ## Content and visual identity
 
@@ -37,10 +38,24 @@ command copying; the system theme still applies when JavaScript is unavailable.
 - `website/theme-init.js` applies the theme before paint. `website/site.js` uses
   the application's system → light → dark cycle and `lekton-theme` storage key.
 
-The portal illustration is HTML rather than an application screenshot. Its
-caption labels it as illustrative; its navigation and search field are static.
-Keep examples and claims aligned with the implementation and configuration.
-In particular, search and RAG require their feature flags and configured services.
+The gallery uses unedited PNG screenshots under `website/screens/`. To refresh
+them, load the repository demo with search enabled, sign in as the demo admin
+and capture both themes in Chromium at 1100 × 710 CSS pixels (device scale 1).
+The current captures come from the Linux x86_64 release of Lekton 0.45.1.
+
+| File prefix | Page or action |
+| --- | --- |
+| `doc` | `/docs/deployment-guide` |
+| `api` | `/schemas/payment-service-api` with the stable v2 selected |
+| `prompt` | `/prompts` |
+| `search` | Open search on the deployment guide and type `Docker` |
+
+Use the suffixes `-light.png` and `-dark.png`. Both locales show the actual
+English portal with localized captions. The MCP example switches between two
+illustrative answers entirely in the browser. The demo admin can read the
+deployment guide and the public account can only read the introductory guide.
+Keep this example aligned with the demo loader. Search and RAG require their
+feature flags and configured services.
 The header, closing action and footer link to the complete GitHub Releases page,
 so visitors can choose a version and the matching assets instead of being forced
 to the latest release.

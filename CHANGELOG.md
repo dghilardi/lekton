@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- The English and Italian project pages now show the demo portal in both themes, illustrate how document access affects an MCP client and separate local setup from optional services.
+
 - **Breaking:** an access level can be deleted only when no document, prompt, schema, user, other level or service token still refers to it. Deleting it also removes every Access Administrator grant on it.
 
 - Require an exact, existing non-system level for each Access Administrator grant. Replace inactive global grants in the role editor.

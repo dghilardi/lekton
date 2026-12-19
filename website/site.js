@@ -6,6 +6,9 @@
   const syncTheme = () => {
     const mode = root.dataset.themeMode;
     root.dataset.theme = mode === 'system' ? (preference.matches ? 'dark' : 'light') : mode;
+    for (const source of document.querySelectorAll('.gallery source')) {
+      source.media = root.dataset.theme === 'dark' ? 'all' : 'not all';
+    }
     toggle.setAttribute('aria-label', toggle.dataset[`${mode}Label`]);
     toggle.title = toggle.dataset[`${mode}Label`];
   };
@@ -22,6 +25,24 @@
   });
   preference.addEventListener('change', syncTheme);
   syncTheme();
+
+  const viewer = document.querySelector('.viewer');
+  const zoom = document.querySelector('.zoom');
+  if (viewer.showModal) {
+    zoom.hidden = false;
+    zoom.addEventListener('click', () => {
+      const screenshot = document.querySelector('.gallery :checked + label + figure img');
+      const image = new Image();
+      image.alt = screenshot.alt;
+      image.src = screenshot.currentSrc || screenshot.src;
+      viewer.append(image);
+      viewer.showModal();
+    });
+    viewer.addEventListener('close', () => viewer.querySelector('img')?.remove());
+    viewer.addEventListener('click', event => {
+      if (event.target === viewer) viewer.close();
+    });
+  }
 
   for (const button of document.querySelectorAll('[data-copy]')) {
     button.hidden = false;

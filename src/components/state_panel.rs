@@ -144,6 +144,11 @@ pub fn readable_error(error: &ServerFnError) -> String {
         }
         _ => "",
     };
+    // The error kind helps logs; the sentence after it is what readers need.
+    let message = ["Conflict: ", "Bad request: ", "Forbidden: ", "Not found: "]
+        .iter()
+        .find_map(|kind| message.strip_prefix(kind))
+        .unwrap_or(message);
     // Variants other than plain server errors carry framework detail; so does
     // an empty message.
     if message.is_empty() {
@@ -162,6 +167,12 @@ mod tests {
         assert_eq!(
             readable_error(&ServerFnError::ServerError("Schema not found".into())),
             "Schema not found"
+        );
+        assert_eq!(
+            readable_error(&ServerFnError::ServerError(
+                "Conflict: Access level 'docs' is still used by users".into()
+            )),
+            "Access level 'docs' is still used by users"
         );
         assert_eq!(
             readable_error(&ServerFnError::Request("connection refused".into())),

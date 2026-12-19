@@ -156,7 +156,7 @@ pub(crate) async fn change_level(
                 let used = repo.references(&name).await?;
                 if !used.is_empty() {
                     return Err(AppError::Conflict(format!(
-                        "Access level '{name}' is still used by {}",
+                        "Access level '{name}' is still used by {}. Remove it from them before deleting it.",
                         used.join(", ")
                     )));
                 }

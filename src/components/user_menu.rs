@@ -13,6 +13,7 @@ pub fn UserMenu() -> impl IntoView {
         .0;
     let navigation = expect_context::<crate::app::DelegatedNavigation>().0;
     let has_indexes = crate::app::use_feature(|f| f.search || f.rag || f.schema_registry);
+    let sources_enabled = crate::app::use_feature(|f| f.sources);
     let feedback_enabled = crate::app::use_feature(|f| f.documentation_feedback);
     let login_href = crate::components::use_login_href();
     let prompt_library_enabled = crate::app::use_feature(|f| f.prompt_library);
@@ -59,7 +60,18 @@ pub fn UserMenu() -> impl IntoView {
                                     view! { <span /> }.into_any()
                                 }}
                             </div>
-                            <ul tabindex="0" class="dropdown-content menu bg-base-100 rounded-box z-[1] w-52 p-2 shadow border border-base-200 mt-2">
+                            <ul tabindex="0" class="dropdown-content menu bg-base-100 rounded-box z-[1] w-52 p-2 shadow border border-base-200 mt-2"
+                                on:click=|_| {
+                                    // Client-side navigation keeps the header mounted. Release
+                                    // focus so the dropdown doesn't cover the page's actions.
+                                    use leptos::wasm_bindgen::JsCast;
+                                    if let Some(link) = document().active_element()
+                                        .and_then(|el| el.dyn_into::<leptos::web_sys::HtmlAnchorElement>().ok())
+                                    {
+                                        let _ = link.blur();
+                                    }
+                                }
+                            >
                                 <li class="menu-title text-xs opacity-60 px-2 pb-1 truncate">{user.email.clone()}</li>
                                 <div class="divider my-1"></div>
                                 {move || if prompt_library_enabled.get() { view! {
@@ -81,6 +93,9 @@ pub fn UserMenu() -> impl IntoView {
                                 </Show>
                                 <Show when=move || !is_admin && navigation.get().is_some_and(|h| h.can_reindex) && has_indexes.get()>
                                     <li><a href="/admin/rag">"Index Management"</a></li>
+                                </Show>
+                                <Show when=move || !is_admin && sources_enabled.get() && navigation.get().is_some_and(|h| h.can_manage_sources)>
+                                    <li><a href="/admin/sources">"Documentation Sources"</a></li>
                                 </Show>
                                 <Show when=move || !is_admin && feedback_enabled.get() && navigation.get().is_some_and(|h| h.can_manage_feedback)>
                                     <li><a href="/admin/documentation-feedback">"Documentation Feedback"</a></li>

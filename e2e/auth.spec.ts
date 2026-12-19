@@ -72,6 +72,39 @@ test.describe('Authentication', () => {
     await expect(page.getByRole('heading', { name: "You don't have access to this page" })).toBeVisible();
   });
 
+  test('source navigation respects the feature flag and keeps account links private', async ({ page }) => {
+    const directory: string[] = [];
+    page.on('request', request => {
+      if (request.url().includes('list_admin_users')) directory.push(request.url());
+    });
+    await page.route('**/api/get_navigation_hints*', route => route.fulfill({
+      json: { can_reindex: false, can_read_audit: false, can_manage_sources: true, can_manage_feedback: true },
+    }));
+    await page.route('**/api/list_sources*', route => route.fulfill({
+      json: [{
+        id: 'api', display_name: 'API guides', document_count: 2, has_metadata: true,
+        maintainers: [], review_enabled: true,
+      }],
+    }));
+    await loginAsDemo(page);
+    await page.getByRole('button', { name: 'Open user menu' }).click();
+    await expect(page.getByRole('link', { name: 'Documentation Feedback' })).toBeVisible();
+    const sources = page.getByRole('link', { name: 'Documentation Sources' });
+    if (process.env.LKN__FEATURES__SOURCES === 'true') {
+      await sources.click();
+      await page.getByRole('button', { name: 'Edit API guides' }).click();
+      await expect(page.getByLabel('Display name')).toBeVisible();
+      await expect(page.getByText('Repository URL')).toHaveCount(0);
+      await expect(page.getByText('Delete metadata')).toHaveCount(0);
+      await expect(page.locator('main select')).toHaveCount(0);
+    } else {
+      await expect(sources).toHaveCount(0);
+      await page.goto('/admin/sources');
+      await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
+    }
+    expect(directory).toEqual([]);
+  });
+
   test('admin login shows admin badge', async ({ page }) => {
     await loginAsAdmin(page);
     // Should show "Admin" badge in user menu area (rendered by WASM LocalResource)

@@ -293,6 +293,13 @@ Only Super Admins can save repository URLs, mainline branches, linked users
 and automated review settings or delete metadata. Deletion leaves documents,
 grants and releases intact. A maintainer contact confers no permissions.
 
+#### Source registry navigation
+
+Gate the account menu and the direct route on the sources feature.
+Mount the source panel only after a live navigation hint or administrator
+check. Do not fetch the user directory or render privileged controls for
+delegates. Server functions independently enforce permissions.
+
 ### 4.2. Ingestion Pipeline (The "write" path)
 
 The system supports two methods of ingestion:

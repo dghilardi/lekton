@@ -67,6 +67,9 @@ pub async fn pat_auth_middleware(
         let _ = repo.touch_last_used(&token_id).await;
     });
 
+    if token.user_id.is_none() && token.access_levels.is_none() {
+        request.extensions_mut().insert(MachineAdmin);
+    }
     let user_ctx = match token.user_id.as_deref() {
         // PAT linked to a real user — load user document for effective levels
         Some(user_id) => {
@@ -120,6 +123,11 @@ pub async fn pat_auth_middleware(
     request.extensions_mut().insert(user_ctx);
     Ok(next.run(request).await)
 }
+
+/// An authenticated, unbounded historical machine PAT has no user record.
+/// Only handlers that already supported these credentials should use this.
+#[derive(Clone, Copy)]
+pub(super) struct MachineAdmin;
 
 fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
     headers

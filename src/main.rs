@@ -419,6 +419,7 @@ fn mcp_routes(
     let document_source_repo = app_state.document_source_repo.clone();
     let storage = app_state.storage_client.clone();
     let permissions = lekton::auth::guard::PermissionGuard::from_state(app_state);
+    let audit = app_state.audit_repo.clone();
 
     let mcp_config = if config.mcp.allowed_hosts.is_empty() {
         StreamableHttpServerConfig::default().disable_allowed_hosts()
@@ -447,6 +448,7 @@ fn mcp_routes(
                 document_source_repo.clone(),
                 storage.clone(),
                 permissions.clone(),
+                audit.clone(),
                 emb.clone(),
                 vs.clone(),
                 features,

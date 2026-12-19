@@ -238,6 +238,19 @@ Require `feedback.reopen` on the target and all pending delivery sources
 for stale cleanup. Preserve the existing cleanup exception for unbounded
 machine PATs. Machine credentials gain no new role-based capabilities.
 
+#### Web feedback management
+
+Apply `feedback.read` to lists and duplicate choices. For delegates,
+exclude reference fields from search and show a target link only for a
+readable current document. Hide unchecked related links and out-of-scope
+deliveries. A source delegate must not receive arbitrary related report IDs.
+
+Resolve with `feedback.resolve` on the stored target. Marking a duplicate
+also needs the same permission on the chosen report. Manual completion
+requires permission on the delivery source and a non-empty note. Recheck
+on every submission. Return the same error for unknown and inaccessible
+reports. Require audit intent and save at the observed revision.
+
 ### 4.2. Ingestion Pipeline (The "write" path)
 
 The system supports two methods of ingestion:

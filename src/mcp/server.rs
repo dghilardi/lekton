@@ -1733,6 +1733,7 @@ impl LektonMcpServer {
                 kind,
                 status,
                 delivery_source_id,
+                search_references: false,
                 page: params.page,
                 per_page: params.limit.clamp(1, 50),
             };

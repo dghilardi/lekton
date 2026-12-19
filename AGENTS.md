@@ -71,6 +71,7 @@ config/default.toml # Embedded default configuration (overridden by LKN__ env va
 -   **Formatting:** Run `cargo fmt --all` before finishing Rust changes. Prefer `just fmt` locally and keep the tree passing `cargo fmt --all --check`, because CI enforces formatting on pushes and pull requests.
 -   **Tests:** Every feature requires unit tests. Integration tests for API endpoints.
 -   **Documentation:** If you change an interface, update the relevant Markdown documentation.
+-   **Pull requests:** Follow [Writing a pull request](CONTRIBUTING.md#writing-a-pull-request) even when supplying the PR body directly. Include screenshots for UI changes and diagrams for changed flows or data models. Refresh them when the implementation changes.
 
 ## 🔗 Useful Links
 - [Requirements](docs/REQUIREMENTS.md)

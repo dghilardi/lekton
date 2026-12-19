@@ -570,6 +570,12 @@ Other grants become effective as their endpoints migrate.
 Self-assignment and granting Super Admin are forbidden. This endpoint cannot
 change the account's administrator flag or content visibility.
 
+With documentation feedback enabled, Feedback Managers and Source
+Maintainers can open **Documentation Feedback** from the account menu.
+They can resolve reports in scope, choose another authorized report as a
+duplicate target and complete an authorized delivery with a note.
+The Audit Log remains limited to global Auditors and Super Admins.
+
 Open **User Management** in the account menu to assign levels, or
 **Access Levels** to create a level or change inheritance. To share
 `infra-docs` with `cloud-developer`, open **Inheritance** on

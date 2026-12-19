@@ -219,6 +219,14 @@ Record conflicts separately from rejected input and denied access. An
 unknown or missing outcome requires checking the current feedback state.
 Keep audit access global even when feedback management is delegated.
 
+#### MCP feedback reads
+
+List reports with `feedback.read` on their current target. Restrict
+delivery filters and returned deliveries to granted sources. Show document
+metadata to delegates only for readable, current, unarchived documents
+within scope. Keep the reporter's personal search separate from management.
+Revocation and expiry affect the next tool call with the same PAT.
+
 ### 4.2. Ingestion Pipeline (The "write" path)
 
 The system supports two methods of ingestion:

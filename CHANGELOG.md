@@ -10,7 +10,7 @@ All notable changes to this project will be documented in this file.
 
 - Require an exact, existing non-system level for each Access Administrator grant. Replace inactive global grants in the role editor.
 
-- **Breaking:** documentation feedback is resolved through deliveries (ADR-0001). `claim_documentation_feedback` now takes only the item and makes the caller its only claimant. New MCP tools let the claimant plan one delivery per repository, each with its `Lekton-Delivery: lkd_…` commit trailer, attach pull requests, cancel deliveries and submit the item for review (`in_review`). Claiming needs `feedback.claim` globally or on the target document's source, and `list_documentation_feedback` needs `feedback.read` globally. Existing claims become one pending delivery each.
+- **Breaking:** documentation feedback is resolved through deliveries (ADR-0001). `claim_documentation_feedback` now takes only the item and makes the caller its only claimant. New MCP tools let the claimant plan one delivery per repository, each with its `Lekton-Delivery: lkd_…` commit trailer, attach pull requests, cancel deliveries and submit the item for review (`in_review`). Claiming needs `feedback.claim` globally or on the target document's source, and `list_documentation_feedback` needs `feedback.read` on the same scope. Existing claims become one pending delivery each.
 
 ### Removed
 
@@ -25,6 +25,8 @@ All notable changes to this project will be documented in this file.
 - Require an administrator session to save portal CSS through the server function.
 
 ### Added
+
+- Let Feedback Managers and Source Maintainers list in-scope reports over MCP. Filter delivery and document metadata before returning results.
 
 - Show administrative feedback events in the Audit Log. Track sync delivery completions without storing credentials or commit references.
 

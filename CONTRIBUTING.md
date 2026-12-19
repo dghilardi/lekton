@@ -15,6 +15,32 @@ First off, thank you for considering contributing to Lekton!
 4. Run `just fmt` and verify with `just fmt-check` before opening a Pull Request.
 5. Run tests before submitting a Pull Request.
 
+## Writing a pull request
+
+Explain what changed, why it matters and how you verified it. Link the relevant
+issue and identify any prerequisite PRs. In a stack, describe the changes in
+this PR and link to shared diagrams where useful.
+
+Choose the material that helps a reviewer check the change. Combine rows when
+a change spans several areas.
+
+| What changed | Include in the PR description |
+| --- | --- |
+| UI or user experience | Screenshots of the affected states on desktop and mobile. Show before and after when changing an existing interaction or layout. |
+| Workflow or service interaction | A Mermaid flowchart or sequence diagram showing the changed decisions, handoffs and relevant failure paths. |
+| Stored data or relationships | A Mermaid schema diagram showing the affected collections, embedded fields and references. Explain how existing records migrate and whether older clients can still read them. |
+| API or event payload | A small example of the old and new payloads and any compatibility impact. |
+| Roles or permissions | A compact table showing who can perform the action, on which resources, and one case that must be denied. |
+
+Keep diagrams focused on the changed behavior. A short explanation is enough
+for an isolated field, index or similarly small change. Skip unrelated sections.
+
+Capture the running app with demo data. Attach screenshots directly to the PR
+with descriptive alt text. Keep credentials and personal data out of all examples.
+Use fenced `mermaid` blocks for diagrams. Check the rendered PR and update
+visuals after revisions. If you cannot capture a relevant state, explain why
+and give the steps to reproduce it.
+
 ## Formatting
 
 Rust code is formatted with `rustfmt` across the entire workspace.

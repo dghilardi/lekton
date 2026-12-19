@@ -152,8 +152,8 @@ grant cannot expose operations spanning other sources. Check the current
 grants on each page, including requests using filters or cursors.
 
 The `list_audit` server function returns role changes, user access
-assignments and access level catalog operations in a single timeline.
-Select only these three actions and decode their typed fields. Exclude
+assignments, access level catalog operations and administrative feedback
+events in a single timeline. Decode only explicitly supported actions. Exclude
 other actions until they have an explicit disclosure policy. Support
 exact filters by action type, actor ID, target user ID, target level name
 and request ID. A level name matches the catalog target, not a value
@@ -204,6 +204,20 @@ A scoped cleanup skips the whole claim if reopening it would cancel a
 pending delivery outside the caller's grants. Check the feedback revision
 again on write. Changes to documents and feedback in different collections
 are not atomic.
+
+#### Feedback audit events
+
+Record the actor, channel, typed action, request ID, UTC timestamp and
+outcome. Use stored feedback and delivery IDs when available. Group the events
+from one sync under a single request ID. Include a count for applied
+batch operations. Exclude report text, notes, PR URLs, raw arguments and
+credentials. The sync actor is the token name. A retry of an already
+completed delivery must not produce another applied event.
+
+Persist intent before a write. If recording intent fails, skip the write.
+Record conflicts separately from rejected input and denied access. An
+unknown or missing outcome requires checking the current feedback state.
+Keep audit access global even when feedback management is delegated.
 
 ### 4.2. Ingestion Pipeline (The "write" path)
 

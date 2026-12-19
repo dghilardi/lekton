@@ -115,4 +115,47 @@ async fn sync_completes_deliveries_resolves_the_item_and_stores_the_reference() 
     assert_eq!(item.status, DocumentationFeedbackStatus::Resolved);
     let body: serde_json::Value = last_sync("test-token").await.json();
     assert_eq!(body["reference"]["value"], "c2");
+
+    let events = env
+        .app_state
+        .audit_repo
+        .history(Default::default(), None)
+        .await
+        .unwrap()
+        .events;
+    use lekton::db::audit_repository::{AuditDetails, FeedbackAction, Outcome};
+    assert!(events
+        .iter()
+        .any(|e| e.actor_id == "reader" && e.outcome == Outcome::Denied));
+    let writes: Vec<_> = events
+        .iter()
+        .filter(|e| e.outcome == Outcome::Applied)
+        .collect();
+    assert_eq!(writes.len(), 2);
+    // A retry of A and a successful B share the second sync request.
+    let retried = events
+        .iter()
+        .find(|e| e.outcome == Outcome::Rejected)
+        .unwrap();
+    assert!(matches!(&retried.details,AuditDetails::Feedback{delivery_id:Some(id),..} if id==A));
+    assert!(writes.iter().any(|e| e.request_id == retried.request_id
+        && matches!(&e.details,AuditDetails::Feedback{delivery_id:Some(id),..} if id==B)));
+    for write in writes {
+        assert!(
+            matches!(&write.details, AuditDetails::Feedback {action:FeedbackAction::SyncDelivery,feedback_id:Some(id),..} if id=="df_1")
+        );
+        assert!(events
+            .iter()
+            .any(|e| e.request_id == write.request_id && e.outcome == Outcome::Requested));
+    }
+    let raw = env.db.collection::<mongodb::bson::Document>("audit_events");
+    let row = raw
+        .find_one(mongodb::bson::doc! {"outcome":"denied"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!row.to_string().contains(&read_only));
+    assert!(!serde_json::to_string(&events)
+        .unwrap()
+        .contains("test-token"));
 }

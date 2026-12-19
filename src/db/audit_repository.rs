@@ -19,6 +19,48 @@ pub enum Outcome {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FeedbackAction {
+    #[serde(rename = "feedback.resolve")]
+    Resolve,
+    #[serde(rename = "feedback.duplicate")]
+    Duplicate,
+    #[serde(rename = "feedback.complete_delivery")]
+    CompleteDelivery,
+    #[serde(rename = "feedback.claim")]
+    Claim,
+    #[serde(rename = "feedback.add_delivery")]
+    AddDelivery,
+    #[serde(rename = "feedback.link_delivery")]
+    LinkDelivery,
+    #[serde(rename = "feedback.cancel_delivery")]
+    CancelDelivery,
+    #[serde(rename = "feedback.submit")]
+    Submit,
+    #[serde(rename = "feedback.reopen_stale")]
+    ReopenStale,
+    #[serde(rename = "feedback.sync_delivery")]
+    SyncDelivery,
+}
+
+/// Keep feedback text, resolution notes and delivery payloads out of the log.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FeedbackEvent {
+    #[serde(with = "crate::db::bson_datetime")]
+    pub timestamp: DateTime<Utc>,
+    pub request_id: String,
+    pub actor_id: String,
+    pub channel: String,
+    pub outcome: Outcome,
+    pub action: FeedbackAction,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feedback_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub affected: Option<u64>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuditEvent {
     #[serde(with = "crate::db::bson_datetime")]
@@ -104,6 +146,7 @@ pub enum AuditKind {
     Roles,
     UserAccess,
     Catalog,
+    Feedback,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -148,6 +191,17 @@ pub enum AuditDetails {
         operation: CatalogOperation,
         change: Option<CatalogChange>,
     },
+    // FeedbackAction supplies and validates the action tag for this whole family.
+    #[serde(untagged)]
+    Feedback {
+        action: FeedbackAction,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        feedback_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        delivery_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        affected: Option<u64>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -167,6 +221,12 @@ pub trait AuditRepository: Send + Sync {
     async fn append(&self, event: AuditEvent) -> Result<(), AppError>;
 
     async fn append_access(&self, event: AccessEvent) -> Result<(), AppError>;
+
+    async fn append_feedback(&self, _event: FeedbackEvent) -> Result<(), AppError> {
+        Err(AppError::Database(
+            "Feedback audit storage unavailable".into(),
+        ))
+    }
 
     async fn history(
         &self,
@@ -213,6 +273,14 @@ impl AuditRepository for MongoAuditRepository {
         Ok(())
     }
 
+    async fn append_feedback(&self, event: FeedbackEvent) -> Result<(), AppError> {
+        self.events
+            .clone_with_type::<FeedbackEvent>()
+            .insert_one(event)
+            .await?;
+        Ok(())
+    }
+
     async fn role_history(
         &self,
         actor_id: Option<String>,
@@ -243,6 +311,49 @@ impl AuditRepository for MongoAuditRepository {
 }
 
 #[cfg(feature = "ssr")]
+fn action_filter(kind: Option<AuditKind>) -> Result<bson::Document, AppError> {
+    use bson::doc;
+    use FeedbackAction::*;
+
+    match kind {
+        Some(AuditKind::Roles) => Ok(doc! {"action":"users.assign_roles"}),
+        Some(AuditKind::UserAccess) => Ok(doc! {"action":"users.manage_access"}),
+        Some(AuditKind::Catalog) => Ok(doc! {"action":"access_levels.manage"}),
+        Some(AuditKind::Feedback) | None => {
+            let mut actions = Vec::new();
+            if kind.is_none() {
+                actions.extend(
+                    [
+                        "users.assign_roles",
+                        "users.manage_access",
+                        "access_levels.manage",
+                    ]
+                    .map(bson::Bson::from),
+                );
+            }
+            for action in [
+                Resolve,
+                Duplicate,
+                CompleteDelivery,
+                Claim,
+                AddDelivery,
+                LinkDelivery,
+                CancelDelivery,
+                Submit,
+                ReopenStale,
+                SyncDelivery,
+            ] {
+                actions.push(
+                    bson::serialize_to_bson(&action)
+                        .map_err(|e| AppError::Database(e.to_string()))?,
+                );
+            }
+            Ok(doc! {"action":{"$in":actions}})
+        }
+    }
+}
+
+#[cfg(feature = "ssr")]
 impl MongoAuditRepository {
     async fn query<T: serde::de::DeserializeOwned>(
         &self,
@@ -252,14 +363,7 @@ impl MongoAuditRepository {
         use bson::{doc, Document};
         use futures::TryStreamExt;
         const PAGE: usize = 25;
-        let mut filter = match query.kind {
-            Some(AuditKind::Roles) => doc! {"action":"users.assign_roles"},
-            Some(AuditKind::UserAccess) => doc! {"action":"users.manage_access"},
-            Some(AuditKind::Catalog) => doc! {"action":"access_levels.manage"},
-            None => {
-                doc! {"action":{"$in":["users.assign_roles","users.manage_access","access_levels.manage"]}}
-            }
-        };
+        let mut filter = action_filter(query.kind)?;
         for (key, value) in [
             ("actor_id", query.actor_id),
             ("target_user_id", query.target_user_id),
@@ -326,6 +430,105 @@ fn parse_cursor(cursor: &str) -> Option<(bson::DateTime, bson::oid::ObjectId)> {
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feedback_actions_round_trip_through_storage_and_typed_history() {
+        use FeedbackAction::*;
+        let feedback = action_filter(Some(AuditKind::Feedback)).unwrap();
+        let all = action_filter(None).unwrap();
+        let actions = [
+            (Resolve, "feedback.resolve"),
+            (Duplicate, "feedback.duplicate"),
+            (CompleteDelivery, "feedback.complete_delivery"),
+            (Claim, "feedback.claim"),
+            (AddDelivery, "feedback.add_delivery"),
+            (LinkDelivery, "feedback.link_delivery"),
+            (CancelDelivery, "feedback.cancel_delivery"),
+            (Submit, "feedback.submit"),
+            (ReopenStale, "feedback.reopen_stale"),
+            (SyncDelivery, "feedback.sync_delivery"),
+        ];
+        assert_eq!(
+            feedback
+                .get_document("action")
+                .unwrap()
+                .get_array("$in")
+                .unwrap()
+                .len(),
+            actions.len()
+        );
+        for (action, code) in actions {
+            for filter in [&feedback, &all] {
+                let allowed = filter
+                    .get_document("action")
+                    .unwrap()
+                    .get_array("$in")
+                    .unwrap();
+                assert!(allowed.contains(&bson::Bson::from(code)), "{code}");
+            }
+            let event = FeedbackEvent {
+                timestamp: DateTime::from_timestamp_millis(42).unwrap(),
+                request_id: "r1".into(),
+                actor_id: "manager".into(),
+                channel: "mcp".into(),
+                outcome: Outcome::Applied,
+                action,
+                feedback_id: Some("fb-1".into()),
+                delivery_id: Some("lkd_a".into()),
+                affected: Some(1),
+            };
+            let mut row = bson::serialize_to_document(&event).unwrap();
+            assert_eq!(
+                row,
+                bson::doc! {
+                    "timestamp": bson::DateTime::from_millis(42),
+                    "request_id": "r1", "actor_id": "manager", "channel": "mcp",
+                    "outcome": "applied", "action": code, "feedback_id": "fb-1", "delivery_id": "lkd_a", "affected": 1_i64,
+                }
+            );
+            row.insert("private_field", "omitted");
+            let record: AuditRecord = bson::deserialize_from_document(row).unwrap();
+            let json = serde_json::to_value(record).unwrap();
+            assert_eq!(json["action"], code);
+            assert!(json.get("private_field").is_none());
+            let decoded: AuditRecord = serde_json::from_value(json).unwrap();
+            assert!(matches!(decoded.details, AuditDetails::Feedback {
+                action: saved, feedback_id: Some(id), delivery_id: Some(delivery), affected: Some(1)
+            } if saved == action && id == "fb-1" && delivery == "lkd_a"));
+        }
+    }
+
+    #[test]
+    fn feedback_intent_can_omit_id_and_count_but_requires_a_known_action() {
+        let event = FeedbackEvent {
+            timestamp: Utc::now(),
+            request_id: "r2".into(),
+            actor_id: "worker".into(),
+            channel: "job".into(),
+            outcome: Outcome::Requested,
+            action: FeedbackAction::ReopenStale,
+            delivery_id: None,
+            feedback_id: None,
+            affected: None,
+        };
+        let mut row = bson::serialize_to_document(&event).unwrap();
+        assert!(!row.contains_key("feedback_id"));
+        assert!(!row.contains_key("affected"));
+        let record: AuditRecord = bson::deserialize_from_document(row.clone()).unwrap();
+        assert_eq!(record.outcome, Outcome::Requested);
+        assert!(matches!(
+            record.details,
+            AuditDetails::Feedback {
+                action: FeedbackAction::ReopenStale,
+                delivery_id: None,
+                feedback_id: None,
+                affected: None
+            }
+        ));
+        row.insert("action", "feedback.read");
+        assert!(bson::deserialize_from_document::<AuditRecord>(row).is_err());
+    }
+
     #[test]
     fn action_distinguishes_denied_user_events_without_payloads() {
         let row = |action: &str| {

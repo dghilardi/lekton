@@ -11,7 +11,7 @@ use crate::auth::{
 #[cfg(feature = "ssr")]
 use crate::error::AppError;
 #[cfg(feature = "ssr")]
-use crate::server::{require_admin_user, require_any_user};
+use crate::server::require_any_user;
 
 /// A maintainer as exchanged with the admin UI.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,74 +156,206 @@ pub async fn save_source(
     repo_url: Option<String>,
     mainline_branch: Option<String>,
     description: Option<String>,
-    maintainers: Vec<MaintainerDto>,
+    #[server(default)] maintainers: Vec<MaintainerDto>,
     review_enabled: bool,
 ) -> Result<(), ServerFnError> {
-    use crate::db::source_models::{DocumentSource, Maintainer};
-
-    let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
-
-    let id = id.trim().to_string();
-    if id.is_empty() {
-        return Err(ServerFnError::new("source id cannot be empty"));
-    }
-
-    // Normalise blank strings to None, then validate/keep only real maintainers.
-    let mut cleaned = Vec::new();
-    for m in maintainers {
-        let maintainer = Maintainer {
-            name: blank_to_none(m.name),
-            email: blank_to_none(m.email),
-            lekton_user_id: blank_to_none(m.lekton_user_id),
-        };
-        // Skip fully-empty rows the UI may have left behind.
-        if maintainer.name.is_none()
-            && maintainer.email.is_none()
-            && maintainer.lekton_user_id.is_none()
-        {
-            continue;
-        }
-        if !maintainer.is_valid() {
-            return Err(ServerFnError::new(
-                "each maintainer needs an email or a linked Lekton user",
-            ));
-        }
-        cleaned.push(maintainer);
-    }
-
-    let now = chrono::Utc::now();
-    let source = DocumentSource {
+    write_source(
         id,
-        display_name: blank_to_none(display_name),
-        repo_url: blank_to_none(repo_url),
-        mainline_branch: blank_to_none(mainline_branch),
-        maintainers: cleaned,
-        description: blank_to_none(description),
-        review_enabled,
-        // created_at is only applied on insert (via $setOnInsert); updated_at wins.
-        created_at: now,
-        updated_at: now,
-    };
-
-    state
-        .document_source_repo
-        .upsert(source)
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))
+        SourceEdit::Save {
+            display_name,
+            description,
+            maintainers,
+            settings: Some(AdminSettings {
+                repo_url,
+                mainline_branch,
+                review_enabled,
+            }),
+        },
+    )
+    .await
 }
 
-/// Delete the metadata for a source id. Documents are left untouched.
+/// Delegated edits cannot supply repository settings or remove account links.
+#[server(SaveSourceDetails, "/api")]
+pub async fn save_source_details(
+    id: String,
+    display_name: Option<String>,
+    description: Option<String>,
+    #[server(default)] maintainers: Vec<MaintainerDto>,
+) -> Result<(), ServerFnError> {
+    write_source(
+        id,
+        SourceEdit::Save {
+            display_name,
+            description,
+            maintainers,
+            settings: None,
+        },
+    )
+    .await
+}
+
+/// Remove metadata only. Documents and release aliases are unaffected.
 #[server(DeleteSource, "/api")]
 pub async fn delete_source(id: String) -> Result<(), ServerFnError> {
-    let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
+    write_source(id, SourceEdit::Delete).await
+}
 
-    state
-        .document_source_repo
-        .delete(id.trim())
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))
+#[cfg(feature = "ssr")]
+struct AdminSettings {
+    repo_url: Option<String>,
+    mainline_branch: Option<String>,
+    review_enabled: bool,
+}
+
+#[cfg(feature = "ssr")]
+enum SourceEdit {
+    Save {
+        display_name: Option<String>,
+        description: Option<String>,
+        maintainers: Vec<MaintainerDto>,
+        settings: Option<AdminSettings>,
+    },
+    Delete,
+}
+
+#[cfg(feature = "ssr")]
+fn clean_contacts(
+    rows: Vec<MaintainerDto>,
+    allow_links: bool,
+) -> Result<Vec<crate::db::source_models::Maintainer>, AppError> {
+    use crate::db::source_models::Maintainer;
+    let mut cleaned = Vec::new();
+    for row in rows {
+        let contact = Maintainer {
+            name: blank_to_none(row.name),
+            email: blank_to_none(row.email),
+            lekton_user_id: blank_to_none(row.lekton_user_id),
+        };
+        if !allow_links && contact.lekton_user_id.is_some() {
+            return Err(AppError::Forbidden(
+                "Linked users require administrator access".into(),
+            ));
+        }
+        if contact == Maintainer::default() {
+            continue;
+        }
+        if !contact.is_valid() {
+            return Err(AppError::BadRequest(
+                "Each maintainer needs an email or a linked Lekton user".into(),
+            ));
+        }
+        cleaned.push(contact);
+    }
+    Ok(cleaned)
+}
+
+#[cfg(feature = "ssr")]
+async fn write_source(id: String, edit: SourceEdit) -> Result<(), ServerFnError> {
+    use crate::api::source_audit::SourceAudit;
+    use crate::auth::authorization::Scope;
+    use crate::db::audit_repository::{Outcome, SourceOperation};
+    use crate::db::source_models::DocumentSource;
+
+    let state = expect_context::<AppState>();
+    let user = require_any_user(&state).await?;
+    let operation = match edit {
+        SourceEdit::Save { .. } => SourceOperation::Save,
+        SourceEdit::Delete => SourceOperation::Delete,
+    };
+    let mut audit = SourceAudit::new(state.audit_repo.as_ref(), &user.user_id, operation);
+    let result = async {
+        let unavailable = || AppError::Forbidden("Source unavailable".into());
+        if !state.features.sources || !Scope::Source(id.clone()).is_well_formed() {
+            return Err(unavailable());
+        }
+        let (authority, access) = PermissionGuard::from_state(&state)
+            .source_access(&user, Permission::SourcesManage)
+            .await?;
+        let delegated_edit = matches!(edit, SourceEdit::Save { settings: None, .. });
+        if !delegated_edit && authority != Authority::Administrator {
+            return Err(unavailable());
+        }
+        let repo = state.document_source_repo.as_ref();
+        // A grant does not create a registry entry. Resolve its target from
+        // saved metadata or an exact source discovered during ingestion.
+        if !access.allows(&Scope::Source(id.clone())) {
+            return Err(unavailable());
+        }
+        let stored = repo.find_by_id(&id).await?;
+        let discovered_without_metadata = stored.is_none() && delegated_edit;
+        let target = match stored {
+            Some(row) => row.id,
+            None if matches!(edit, SourceEdit::Delete) => return Err(unavailable()),
+            // Full saves are admin-only and can register a source before ingestion.
+            None if !delegated_edit => id.clone(),
+            None => {
+                state
+                    .document_repo
+                    .list_source_ids(Some(std::slice::from_ref(&id)))
+                    .await?
+                    .into_iter()
+                    .find(|row| row.source_id == id)
+                    .ok_or_else(unavailable)?
+                    .source_id
+            }
+        };
+        if target != id {
+            return Err(unavailable());
+        }
+        audit.target(&target);
+        match edit {
+            SourceEdit::Delete => {
+                audit.request().await?;
+                repo.delete(&target).await
+            }
+            SourceEdit::Save {
+                display_name,
+                description,
+                maintainers,
+                settings,
+            } => {
+                let maintainers = clean_contacts(maintainers, settings.is_some())?;
+                let display_name = blank_to_none(display_name);
+                let description = blank_to_none(description);
+                audit.request().await?;
+                if let Some(settings) = settings {
+                    let now = chrono::Utc::now();
+                    repo.upsert(DocumentSource {
+                        id: target,
+                        display_name,
+                        description,
+                        maintainers,
+                        repo_url: blank_to_none(settings.repo_url),
+                        mainline_branch: blank_to_none(settings.mainline_branch),
+                        review_enabled: settings.review_enabled,
+                        created_at: now,
+                        updated_at: now,
+                    })
+                    .await
+                } else {
+                    repo.save_details(
+                        &target,
+                        display_name,
+                        description,
+                        maintainers,
+                        discovered_without_metadata,
+                    )
+                    .await
+                }
+            }
+        }
+    }
+    .await;
+    audit
+        .finish(match &result {
+            Ok(()) => Outcome::Applied,
+            Err(AppError::Forbidden(_) | AppError::NotFound(_)) => Outcome::Denied,
+            Err(AppError::BadRequest(_)) => Outcome::Rejected,
+            Err(_) => Outcome::Unknown,
+        })
+        .await;
+    result.map_err(source_error)
 }
 
 /// Trim a string and collapse the empty result to `None`.
@@ -232,4 +364,32 @@ fn blank_to_none(value: Option<String>) -> Option<String> {
     value
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::*;
+    #[test]
+    fn delegated_contacts_cannot_link_users() {
+        let linked = MaintainerDto {
+            lekton_user_id: Some("user".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            clean_contacts(vec![linked.clone()], false),
+            Err(AppError::Forbidden(_))
+        ));
+        assert_eq!(clean_contacts(vec![linked], true).unwrap().len(), 1);
+        assert!(clean_contacts(vec![MaintainerDto::default()], false)
+            .unwrap()
+            .is_empty());
+        assert!(clean_contacts(
+            vec![MaintainerDto {
+                name: Some("team".into()),
+                ..Default::default()
+            }],
+            false
+        )
+        .is_err());
+    }
 }

@@ -276,6 +276,23 @@ URLs and contacts. Require a persisted intent before writing. A missing or
 unknown outcome needs reconciliation. Only Super Admins and global Auditors
 can read these events.
 
+#### Source metadata writes
+
+Resolve each delegated target from the current registry or an exact document source ID.
+A grant alone cannot register a new ID. Require the registry feature and a
+live `sources.manage` grant for every delegated save. Source Maintainers
+may change the display name, description and external contacts. Apply the
+change in one database update that preserves current linked accounts,
+repository settings, automation and creation time. Linked accounts precede
+external contacts after a delegated edit. Update existing metadata without
+upsert so a concurrent deletion stays effective. Concurrent edits of the
+same descriptive fields use the last saved values.
+
+Super Admins may also register metadata before the first ingestion.
+Only Super Admins can save repository URLs, mainline branches, linked users
+and automated review settings or delete metadata. Deletion leaves documents,
+grants and releases intact. A maintainer contact confers no permissions.
+
 ### 4.2. Ingestion Pipeline (The "write" path)
 
 The system supports two methods of ingestion:

@@ -28,6 +28,8 @@ pub mod schemas;
 #[cfg(feature = "ssr")]
 pub mod search;
 #[cfg(feature = "ssr")]
+pub(crate) mod source_audit;
+#[cfg(feature = "ssr")]
 pub mod sse;
 #[cfg(feature = "ssr")]
 pub mod sync;

@@ -183,7 +183,7 @@ fn AdminSettingsContent(section: impl Fn() -> String + Send + Sync + 'static) ->
                            "navigation" => "Arrange the documentation navigation: order, nesting, and visibility.",
                            "css" => "Inject custom CSS to tune the portal's theme and branding at runtime.",
                            "access-levels" => "Manage content access levels and their inheritance hierarchy.",
-                           "audit" => "Review roles, user access and access levels. Select a request ID to see related events. Only Applied confirms success.",
+                           "audit" => "Review role, access and feedback changes. Select a request ID to see related events. Only Applied confirms success.",
                            "users" => "Assign access levels and permissions to registered users.",
                            "ai-usage" => "Who is spending on AI features, and how much.",
                            "rag" => "Rebuild derived search and retrieval indexes from the canonical document store.",

@@ -15,9 +15,11 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::api::credential_audit::{CredentialWriter, Holder};
 use crate::app::AppState;
 use crate::auth::extractor::RequiredAuthUser;
 use crate::auth::token_service::TokenService;
+use crate::db::audit_repository::Channel;
 use crate::db::service_token_models::ServiceToken;
 use crate::error::AppError;
 
@@ -139,13 +141,15 @@ pub async fn create_user_pat_handler(
         user_id: Some(user.user_id.clone()),
         can_write: false,
         access_levels: None,
-        created_by: user.user_id,
+        created_by: user.user_id.clone(),
         created_at: now,
         last_used_at: None,
         is_active: true,
     };
 
-    state.service_token_repo.create(token).await?;
+    CredentialWriter::new(&state, &user, Channel::Rest)
+        .create(token)
+        .await?;
 
     Ok((
         StatusCode::CREATED,
@@ -165,18 +169,9 @@ pub async fn toggle_user_pat_handler(
     Path(id): Path<String>,
     Json(req): Json<TogglePatRequest>,
 ) -> Result<StatusCode, AppError> {
-    // Verify ownership before toggling
-    let token = state
-        .service_token_repo
-        .find_by_id(&id)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("PAT '{id}' not found")))?;
-
-    if token.user_id.as_deref() != Some(&user.user_id) {
-        return Err(AppError::Forbidden("You do not own this token".into()));
-    }
-
-    state.service_token_repo.set_active(&id, req.active).await?;
+    CredentialWriter::new(&state, &user, Channel::Rest)
+        .set_active(&id, req.active, Holder::Owner)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -186,9 +181,8 @@ pub async fn delete_user_pat_handler(
     RequiredAuthUser(user): RequiredAuthUser,
     Path(id): Path<String>,
 ) -> Result<StatusCode, AppError> {
-    state
-        .service_token_repo
-        .delete_pat(&id, &user.user_id)
+    CredentialWriter::new(&state, &user, Channel::Rest)
+        .delete_own(&id)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -257,23 +251,8 @@ pub async fn admin_toggle_pat_handler(
     Path(id): Path<String>,
     Json(req): Json<TogglePatRequest>,
 ) -> Result<StatusCode, AppError> {
-    if !user.is_admin {
-        return Err(AppError::Forbidden("Admin privileges required".into()));
-    }
-
-    // Verify the token is a PAT (not a service token)
-    let token = state
-        .service_token_repo
-        .find_by_id(&id)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("PAT '{id}' not found")))?;
-
-    if !token.is_pat() {
-        return Err(AppError::BadRequest(
-            "This endpoint only manages PATs".into(),
-        ));
-    }
-
-    state.service_token_repo.set_active(&id, req.active).await?;
+    CredentialWriter::new(&state, &user, Channel::Rest)
+        .set_active(&id, req.active, Holder::AdminPat)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }

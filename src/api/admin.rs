@@ -224,7 +224,15 @@ pub async fn create_service_token_handler(
     RequiredAuthUser(user): RequiredAuthUser,
     Json(req): Json<CreateServiceTokenRequest>,
 ) -> Result<(StatusCode, Json<CreateServiceTokenResponse>), AppError> {
-    require_admin(&user)?;
+    let writer = crate::api::credential_audit::CredentialWriter::new(
+        &state,
+        &user,
+        crate::db::audit_repository::Channel::Rest,
+    );
+    // Record refusals before validating the request.
+    writer
+        .require_admin(crate::db::audit_repository::CredentialOperation::Create)
+        .await?;
 
     let name = req.name.trim().to_string();
     if name.is_empty() {
@@ -261,13 +269,13 @@ pub async fn create_service_token_handler(
         user_id: None,
         can_write: req.can_write,
         access_levels: None,
-        created_by: user.user_id,
+        created_by: user.user_id.clone(),
         created_at: Utc::now(),
         last_used_at: None,
         is_active: true,
     };
 
-    state.service_token_repo.create(token).await?;
+    writer.create(token).await?;
 
     Ok((
         StatusCode::CREATED,
@@ -312,8 +320,13 @@ pub async fn deactivate_service_token_handler(
     RequiredAuthUser(user): RequiredAuthUser,
     Path(id): Path<String>,
 ) -> Result<StatusCode, AppError> {
-    require_admin(&user)?;
-    state.service_token_repo.deactivate(&id).await?;
+    crate::api::credential_audit::CredentialWriter::new(
+        &state,
+        &user,
+        crate::db::audit_repository::Channel::Rest,
+    )
+    .set_active(&id, false, crate::api::credential_audit::Holder::Admin)
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

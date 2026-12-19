@@ -276,6 +276,18 @@ URLs and contacts. Require a persisted intent before writing. A missing or
 unknown outcome needs reconciliation. Only Super Admins and global Auditors
 can read these events.
 
+#### Credential audit
+
+Route every PAT and service token write, from REST and the web UI, through one
+audited writer. Record `credentials.manage` with create, activate, deactivate
+or delete, actor, time, channel, request ID, outcome, the token ID, its kind
+(`pat`, `machine`, `service`) and, for a PAT, its owner as `target_user_id`.
+Never record the raw token, its hash, its name or its scopes. Record refusals,
+including non-admin calls to admin operations, before request validation.
+Require a persisted intent before writing; a failed intent blocks the write.
+A missing or unknown outcome needs reconciliation. Only Super Admins and
+global Auditors can read these events.
+
 #### Source metadata writes
 
 Resolve each delegated target from the current registry or an exact document source ID.

@@ -28,7 +28,7 @@ use rmcp::{
 
 use crate::app::FeatureFlags;
 use crate::auth::authorization::{Permission, Scope};
-use crate::auth::guard::{Authority, PermissionGuard};
+use crate::auth::guard::{Authority, FeedbackAccess, PermissionGuard};
 use crate::auth::models::UserContext;
 use crate::db::documentation_feedback_models::{
     DeliveryStatus, DocumentationFeedback, DocumentationFeedbackKind, DocumentationFeedbackStatus,
@@ -629,6 +629,17 @@ fn delivery_entry(delivery: &FeedbackDelivery) -> serde_json::Value {
         "completed_at": delivery.completion.as_ref().map(|c| c.completed_at.to_rfc3339()),
         "commit_trailer": format!("{DELIVERY_TRAILER}: {}", delivery.id),
     })
+}
+
+fn visible_deliveries(
+    item: &DocumentationFeedback,
+    access: &FeedbackAccess,
+) -> Vec<serde_json::Value> {
+    item.deliveries
+        .iter()
+        .filter(|delivery| access.allows(&Scope::Source(delivery.source_id.clone())))
+        .map(delivery_entry)
+        .collect()
 }
 
 fn feedback_workflow_entry(item: &DocumentationFeedback) -> serde_json::Value {
@@ -1611,7 +1622,7 @@ impl LektonMcpServer {
 
     #[tool(
         name = "list_documentation_feedback",
-        description = "Lists documentation feedback (missing-info reports and improvement proposals), by default the open queue. Each item carries resolved repository targets (repo URL, mainline branch, source file path) for the documents it references, so an agent knows exactly which repository and file to act on, plus its claimant and deliveries. Requires `feedback.read` globally."
+        description = "Lists documentation feedback (missing-info reports and improvement proposals), by default the open queue. Each item carries resolved repository targets (repo URL, mainline branch, source file path) for the documents it references, so an agent knows exactly which repository and file to act on, plus its claimant and deliveries. Requires `feedback.read` globally or on the target source. Only authorized deliveries and visible document targets are returned."
     )]
     async fn list_documentation_feedback(
         &self,
@@ -1621,8 +1632,11 @@ impl LektonMcpServer {
         use std::collections::{HashMap, HashSet};
 
         let user_ctx = user_context(&ctx)?;
-        self.require(&user_ctx, Permission::FeedbackRead, &Scope::Global)
-            .await?;
+        let access = self
+            .permissions
+            .feedback_access(&user_ctx.user, Permission::FeedbackRead)
+            .await
+            .map_err(feedback_err)?;
 
         let status = match params.status.as_deref().map(str::trim) {
             None | Some("") => Some(DocumentationFeedbackStatus::Open),
@@ -1641,20 +1655,30 @@ impl LektonMcpServer {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
 
-        let page = self
-            .documentation_feedback_repo
-            .list(
-                crate::db::documentation_feedback_repository::DocumentationFeedbackListParams {
-                    query: None,
-                    kind,
-                    status,
-                    delivery_source_id,
-                    page: params.page,
-                    per_page: params.limit.clamp(1, 50),
-                },
-            )
-            .await
-            .map_err(app_err)?;
+        if let Some(id) = &delivery_source_id {
+            if !access.allows(&Scope::Source(id.clone())) {
+                return Err(McpError::invalid_request(
+                    "Requires feedback.read on the delivery source",
+                    None,
+                ));
+            }
+        }
+
+        let params =
+            crate::db::documentation_feedback_repository::DocumentationFeedbackListParams {
+                query: None,
+                kind,
+                status,
+                delivery_source_id,
+                page: params.page,
+                per_page: params.limit.clamp(1, 50),
+            };
+        let repo = &self.documentation_feedback_repo;
+        let page = match &access {
+            FeedbackAccess::Global => repo.list(params).await,
+            FeedbackAccess::Sources(sources) => repo.list_scoped(params, sources).await,
+        }
+        .map_err(app_err)?;
 
         // Build a source_id → metadata map once for repo resolution.
         let source_map: HashMap<String, DocumentSource> = self
@@ -1673,6 +1697,7 @@ impl LektonMcpServer {
                 .related_resources
                 .iter()
                 .chain(item.target_resource_uri.iter())
+                .chain(item.suggested_target_resource.iter())
             {
                 if let Ok(slug) = slug_from_docs_uri(uri) {
                     all_slugs.push(slug.to_string());
@@ -1681,12 +1706,40 @@ impl LektonMcpServer {
         }
         all_slugs.sort();
         all_slugs.dedup();
-        let docs = self
+        let mut docs = self
             .document_repo
             .find_by_slugs(&all_slugs)
             .await
             .map_err(app_err)?;
-        let doc_map: HashMap<&str, &Document> = docs.iter().map(|d| (d.slug.as_str(), d)).collect();
+        // Feedback grants do not grant access to document metadata. The batch
+        // includes every release, even archived and non-latest copies.
+        let admin = user_ctx.user.is_admin && matches!(access, FeedbackAccess::Global);
+        docs.sort_unstable_by(|a, b| a.slug.cmp(&b.slug));
+        let mut doc_map = HashMap::new();
+        for versions in docs.chunk_by(|a, b| a.slug == b.slug) {
+            let Some(doc) = versions.iter().find(|doc| doc.is_latest) else {
+                continue;
+            };
+            if !admin && (doc.is_archived || !can_read_document(&user_ctx, doc)) {
+                continue;
+            }
+            if let FeedbackAccess::Sources(sources) = &access {
+                if !doc
+                    .source_id
+                    .as_ref()
+                    .is_some_and(|id| sources.contains(id))
+                    || versions
+                        .iter()
+                        .any(|other| other.source_id != doc.source_id)
+                {
+                    continue;
+                }
+            }
+            doc_map.insert(doc.slug.as_str(), doc);
+        }
+        let visible_uri = |uri: &&String| {
+            admin || slug_from_docs_uri(uri).is_ok_and(|slug| doc_map.contains_key(slug))
+        };
 
         let items = page
             .items
@@ -1731,11 +1784,11 @@ impl LektonMcpServer {
                     "problem_summary": item.problem_summary,
                     "proposal": item.proposal,
                     "expected_benefit": item.expected_benefit,
-                    "suggested_target_resource": item.suggested_target_resource,
-                    "related_resources": item.related_resources,
+                    "suggested_target_resource": item.suggested_target_resource.as_ref().filter(visible_uri),
+                    "related_resources": item.related_resources.iter().filter(visible_uri).collect::<Vec<_>>(),
                     "targets": targets,
                     "claimed_by": item.claimed_by,
-                    "deliveries": item.deliveries.iter().map(delivery_entry).collect::<Vec<_>>(),
+                    "deliveries": visible_deliveries(item, &access),
                 })
             })
             .collect::<Vec<_>>();

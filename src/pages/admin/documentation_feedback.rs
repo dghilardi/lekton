@@ -71,7 +71,7 @@ pub fn DocumentationFeedbackAdminPanel() -> impl IntoView {
                             <input
                                 type="text"
                                 class="input input-bordered h-12 w-full focus:input-primary"
-                                placeholder="Search title, summary, lekton://docs/ URI, or proposal"
+                                placeholder="Search by title, summary or proposal"
                                 prop:value=move || query.get()
                                 on:input=move |ev| {
                                     set_page.set(0);
@@ -118,9 +118,9 @@ pub fn DocumentationFeedbackAdminPanel() -> impl IntoView {
 
                 <div class="px-8 pb-8">
                     <Suspense fallback=move || view! {
-                        <div class="flex flex-col items-center justify-center py-12 gap-4">
-                            <span class="loading loading-spinner loading-lg text-primary"></span>
-                            <p class="text-sm font-medium animate-pulse">"Loading documentation feedback..."</p>
+                        <div role="status" class="flex flex-col items-center justify-center py-12 gap-4">
+                            <span aria-hidden="true" class="loading loading-spinner loading-lg text-primary"></span>
+                            <p class="text-sm font-medium animate-pulse">"Loading documentation feedback…"</p>
                         </div>
                     }>
                         {move || list_resource.get().map(|result| match result {
@@ -135,7 +135,7 @@ pub fn DocumentationFeedbackAdminPanel() -> impl IntoView {
                                 />
                             }.into_any(),
                             Err(e) => view! {
-                                <div class="alert alert-error shadow-sm border-none bg-error/10 text-error">
+                                <div role="alert" class="alert alert-error shadow-sm border-none bg-error/10 text-error">
                                     <span>{format!("Failed to load documentation feedback: {e}")}</span>
                                 </div>
                             }.into_any(),
@@ -191,10 +191,10 @@ fn DocumentationFeedbackList(
 ) -> impl IntoView {
     if result.items.is_empty() {
         return view! {
-            <div class="flex flex-col items-center justify-center py-10 px-4 text-center border-2 border-dashed border-base-300 rounded-xl bg-base-200/20">
-                <h3 class="font-bold text-lg text-base-content/70">"No matching feedback items"</h3>
+            <div role="status" class="flex flex-col items-center justify-center py-10 px-4 text-center border-2 border-dashed border-base-300 rounded-xl bg-base-200/20">
+                <h2 class="font-bold text-lg text-base-content/70">"No matching feedback items"</h2>
                 <p class="text-sm text-base-content/65 max-w-xl mt-1">
-                    "The registry is empty for the selected filters. MCP agents will populate it through the documentation feedback tools."
+                    "Try a different search or select All statuses to see more feedback in your scope."
                 </p>
             </div>
         }.into_any();
@@ -207,7 +207,7 @@ fn DocumentationFeedbackList(
     view! {
         <div class="space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-2 text-sm text-base-content/70">
-                <span>{format!("{} total item(s)", result.total)}</span>
+                <span role="status">{format!("Matching items: {}", result.total)}</span>
                 <span>{format!("Page {} of {}", result.page + 1, total_pages)}</span>
             </div>
 
@@ -331,7 +331,6 @@ fn DocumentationFeedbackDetail(
     choices: Signal<Vec<DocumentationFeedbackChoice>>,
     trigger_refresh: impl Fn() + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
-    // Both open and in-progress items can be resolved/duplicated by an admin.
     let status_is_actionable = item.status != "resolved";
     let item_id = StoredValue::new(item.id.clone());
     let item_id_for_resolve = item.id.clone();
@@ -340,7 +339,7 @@ fn DocumentationFeedbackDetail(
         signal(item.resolution_note.clone().unwrap_or_default());
     let (duplicate_of, set_duplicate_of) = signal(item.duplicate_of.clone().unwrap_or_default());
     let (error, set_error) = signal(Option::<String>::None);
-    // Delivery box shown once the item has a claimant or deliveries.
+    // The server scopes deliveries independently of the feedback item.
     let delivery_box = (item.claimed_by.is_some() || !item.deliveries.is_empty()).then(|| {
         let claimed_by = item.claimed_by.clone();
         let claimed_at = item.claimed_at.clone();
@@ -354,7 +353,7 @@ fn DocumentationFeedbackDetail(
                     })}
                     {claimed_at.map(|c| view! { <span>{c}</span> })}
                 </div>
-                <ul class="mt-2 space-y-2 text-xs">
+                <ul aria-label="Deliveries" class="mt-2 space-y-2 text-xs empty:hidden">
                     {deliveries.into_iter().map(|delivery| view! {
                         <DeliveryRow
                             feedback_id=feedback_id.clone()
@@ -450,7 +449,7 @@ fn DocumentationFeedbackDetail(
             </div>
 
             <Show when=move || error.get().is_some()>
-                <div class="alert alert-error shadow-sm border-none bg-error/10 text-error text-sm">
+                <div role="alert" class="alert alert-error shadow-sm border-none bg-error/10 text-error text-sm">
                     <span>{move || error.get().unwrap_or_default()}</span>
                 </div>
             </Show>
@@ -547,6 +546,10 @@ fn DeliveryRow(
         format!("completed by {by} · {when}")
     });
     let note_label = format!("Completion note for {}", delivery.id);
+    let complete_label = format!(
+        "Mark completed for {} ({})",
+        delivery.source_id, delivery.id
+    );
     let is_pending = delivery.status == "pending";
     let (note, set_note) = signal(String::new());
     let delivery_id = delivery.id.clone();
@@ -590,14 +593,16 @@ fn DeliveryRow(
                 <div class="flex flex-col gap-2 sm:flex-row">
                     <input
                         class="input input-bordered input-xs flex-1"
-                        placeholder="Why it is delivered, e.g. squash merge dropped the trailer"
+                        placeholder="Explain how this delivery was completed"
                         aria-label=note_label.clone()
+                        required
                         prop:value=move || note.get()
                         on:input=move |ev| set_note.set(event_target_value(&ev))
                     />
                     <button
                         class="btn btn-xs btn-outline"
-                        disabled=move || note.get().trim().is_empty()
+                        aria-label=complete_label.clone()
+                        disabled=move || note.get().trim().is_empty() || complete_action.pending().get()
                         on:click=move |_| { complete_action.dispatch(()); }
                     >
                         "Mark completed"
@@ -717,6 +722,40 @@ fn feedback_refs_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn manual_completion_is_labeled_and_only_offered_for_pending_deliveries() {
+        Owner::new().with(|| {
+            for status in ["pending", "completed", "cancelled"] {
+                let delivery = DocumentationDeliveryItem {
+                    id: "lkd_42".into(),
+                    source_id: "docs".into(),
+                    status: status.into(),
+                    pull_request_url: None,
+                    completed_by: None,
+                    completed_at: None,
+                    completion_note: None,
+                };
+                let (_, set_error) = signal(None::<String>);
+                let html = view! {
+                    <DeliveryRow feedback_id="item".to_string() delivery=delivery
+                        set_error=set_error trigger_refresh=|| () />
+                }
+                .to_html();
+                if status == "pending" {
+                    assert!(html.contains("Completion note for lkd_42"));
+                    assert!(html.contains("Mark completed for docs (lkd_42)"));
+                    assert!(html.contains("disabled"));
+                } else {
+                    assert!(
+                        !html.contains("<input") && !html.contains("<button"),
+                        "{html}"
+                    );
+                }
+            }
+        });
+    }
 
     #[test]
     fn docs_uris_link_into_the_portal() {

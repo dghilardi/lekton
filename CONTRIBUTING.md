@@ -36,7 +36,9 @@ Keep diagrams focused on the changed behavior. A short explanation is enough
 for an isolated field, index or similarly small change. Skip unrelated sections.
 
 Capture the running app with demo data. Attach screenshots directly to the PR
-with descriptive alt text. Keep credentials and personal data out of all examples.
+with descriptive alt text, and add a short video when the change involves motion
+or timing. Never commit screenshots or recordings made only for the PR. Keep
+credentials and personal data out of all examples.
 Use fenced `mermaid` blocks for diagrams. Check the rendered PR and update
 visuals after revisions. If you cannot capture a relevant state, explain why
 and give the steps to reproduce it.

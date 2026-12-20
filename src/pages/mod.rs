@@ -5,6 +5,7 @@ mod home;
 pub mod learn;
 mod login;
 mod not_found;
+mod pat_limits;
 mod profile;
 mod prompts;
 

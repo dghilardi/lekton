@@ -105,7 +105,7 @@ fn PatSection() -> impl IntoView {
             <h2 class="text-xl font-semibold mb-4">"Personal Access Tokens"</h2>
             <p class="text-base-content/70 text-sm mb-6">
                 "PATs allow IDE agents (Claude Code, Cursor, RooCode) to access documentation
-                 on your behalf via the MCP server. Each token inherits your permissions."
+                 on your behalf via the MCP server. Limit each token to what its agent needs."
             </p>
 
             // Show newly created token (one-time display)
@@ -114,14 +114,14 @@ fn PatSection() -> impl IntoView {
                     <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 shrink-0 stroke-current" fill="none" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
                     </svg>
-                    <div class="flex-1">
+                    <div class="flex-1 min-w-0">
                         <p class="font-semibold">"Token created — copy it now, it won't be shown again."</p>
                         <code class="block mt-2 p-2 bg-success/20 rounded text-sm break-all select-all">
                             {result.raw_token.clone()}
                         </code>
                         <p class="text-xs mt-2 opacity-70">
                             "Add it to Claude Code: "
-                            <code class="bg-success/20 px-1 rounded">
+                            <code class="bg-success/20 px-1 rounded break-all">
                                 {format!("claude mcp add-json docs '{{\"type\":\"http\",\"url\":\"http://localhost:3000/mcp\",\"headers\":{{\"Authorization\":\"Bearer {}\"}}}}' ", result.raw_token)}
                             </code>
                         </p>
@@ -155,6 +155,7 @@ fn PatSection() -> impl IntoView {
                                     <thead>
                                         <tr>
                                             <th>"Name"</th>
+                                            <th>"Limits"</th>
                                             <th>"Created"</th>
                                             <th>"Last used"</th>
                                             <th>"Status"</th>
@@ -187,13 +188,15 @@ fn CreatePatForm(
     let name = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
     let loading = RwSignal::new(false);
+    let limits = RwSignal::new(None);
 
     let submit = crate::components::browser_action(move |n: &String| {
         let n = n.clone();
+        let chosen = limits.get_untracked();
         async move {
             loading.set(true);
             error.set(None);
-            match with_auth_retry(|| create_user_pat(n.clone())).await {
+            match with_auth_retry(|| create_user_pat(n.clone(), chosen.clone())).await {
                 Ok(result) => {
                     name.set(String::new());
                     on_created(result);
@@ -236,6 +239,7 @@ fn CreatePatForm(
                         }}
                     </button>
                 </div>
+                <super::pat_limits::PatLimitsPicker machine=false limits />
             </div>
         </div>
     }
@@ -460,6 +464,9 @@ fn PatRow(
     view! {
         <tr class=("opacity-40", !is_active)>
             <td class="font-mono text-sm">{token.name}</td>
+            <td class="text-xs text-base-content/70 min-w-48">
+                {super::pat_limits::summary(token.limits.as_ref(), false)}
+            </td>
             <td class="text-sm text-base-content/70">{token.created_at}</td>
             <td class="text-sm text-base-content/70">
                 {token.last_used_at.unwrap_or_else(|| "Never".to_string())}

@@ -516,7 +516,7 @@ Most write endpoints are driven by the [`lekton-sync`](cli/README.md) CLI in CI/
 | `GET`/`POST` | `/api/v1/user/pats` | List / create your PATs (used for MCP auth) |
 | `PATCH`/`DELETE` | `/api/v1/user/pats/{id}` | Enable-disable / delete a PAT |
 
-A PAT created with `limits` never exceeds them or its owner's current rights, and never acts as an administrator on MCP. Without `limits` it inherits all of its owner's current rights, as before:
+A PAT created with `limits` never exceeds them or its owner's current rights, and never acts as an administrator on MCP. Without `limits` it inherits all of its owner's current rights, as before. The profile page and the admin machine-token form create limited tokens by default and offer only the roles and levels the creator holds:
 
 ```json
 {"name": "feedback agent",

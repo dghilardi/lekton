@@ -46,6 +46,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Create limited tokens from the profile and the admin machine-token form, which now default to **Only what I choose**: pick roles, readable levels and writing from what you hold. Both token lists show each token's limits. The token-created notice wraps the MCP command on narrow screens.
+
 - A PAT can be created with `limits` (role grants, access levels, write flag) through `POST /api/v1/user/pats`. On MCP it then holds only what both its limits and its owner's current rights allow, and never acts as an administrator; revoking the owner's role takes effect at its next call. User-less PATs with `grants` hold only those grants. PATs without `limits` are unchanged.
 
 - Record PAT and service token creation, activation, deactivation, deletion and refusals in the Audit Log with a Credentials filter. Events hold IDs, kind and owner, never token values, hashes, names or scopes.

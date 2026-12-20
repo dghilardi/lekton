@@ -472,7 +472,9 @@ fn PatRow(
                 {token.last_used_at.unwrap_or_else(|| "Never".to_string())}
             </td>
             <td>
-                {if is_active {
+                {if token.blocked {
+                    view! { <span class="badge badge-warning badge-sm" title="Tokens without limits are disabled on this server">"Blocked"</span> }.into_any()
+                } else if is_active {
                     view! { <span class="badge badge-success badge-sm">"Active"</span> }.into_any()
                 } else {
                     view! { <span class="badge badge-ghost badge-sm">"Inactive"</span> }.into_any()

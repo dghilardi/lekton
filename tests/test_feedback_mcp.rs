@@ -59,6 +59,7 @@ fn mcp_server(env: &TestEnv) -> TestServer {
     let auth = McpAuthState {
         service_token_repo: state.service_token_repo.clone(),
         user_repo: state.user_repo.clone(),
+        allow_unlimited_pats: state.allow_unlimited_pats,
     };
     TestServer::new(
         Router::new()
@@ -851,4 +852,53 @@ async fn bounded_pats_never_exceed_their_grants_or_the_owners_current_rights() {
         .await
         .unwrap();
     denied(&server, &admin, LIST, json!({})).await;
+}
+
+#[tokio::test]
+async fn disabling_unlimited_pats_rejects_them_and_their_creation() {
+    let mut env = TestEnv::start().await;
+    env.app_state.allow_unlimited_pats = false;
+    let server = mcp_server(&env);
+    // The shared test router was built with the default; mount the route on this state.
+    let rest = TestServer::new(
+        Router::new()
+            .route(
+                "/api/v1/user/pats",
+                axum::routing::post(lekton::api::pat::create_user_pat_handler),
+            )
+            .with_state(env.app_state.clone()),
+    );
+    let owner = env.create_test_user("agent", "agent@test.com", true).await;
+    let legacy = issue_pat(&env, "legacy", Some("agent".into()), None, None).await;
+    let machine = issue_pat(&env, "machine", None, None, None).await;
+    let bounded = issue_pat(
+        &env,
+        "bounded",
+        None,
+        None,
+        Some(vec![grant(Scope::Global)]),
+    )
+    .await;
+    for token in [&legacy, &machine] {
+        server
+            .post("/mcp")
+            .authorization_bearer(token)
+            .add_header("accept", "application/json, text/event-stream")
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+            .await
+            .assert_status(axum::http::StatusCode::UNAUTHORIZED);
+    }
+    call(&server, &bounded, LIST, json!({})).await.unwrap();
+
+    let create = |body: Value| {
+        rest.post("/api/v1/user/pats")
+            .add_cookie(env.auth_cookie(&owner))
+            .json(&body)
+    };
+    create(json!({"name": "laptop"}))
+        .await
+        .assert_status(axum::http::StatusCode::BAD_REQUEST);
+    create(json!({"name": "laptop", "limits": {}}))
+        .await
+        .assert_status(axum::http::StatusCode::CREATED);
 }

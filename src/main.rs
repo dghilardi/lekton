@@ -461,6 +461,7 @@ fn mcp_routes(
     let mcp_auth = McpAuthState {
         service_token_repo: app_state.service_token_repo.clone(),
         user_repo: app_state.user_repo.clone(),
+        allow_unlimited_pats: app_state.allow_unlimited_pats,
     };
 
     Router::new()
@@ -1111,6 +1112,7 @@ async fn main() {
         prompt_version_repo,
         user_prompt_preference_repo,
         demo_mode,
+        allow_unlimited_pats: config.mcp.allow_unlimited_pats,
         audit_repo: Arc::new(lekton::db::audit_repository::MongoAuditRepository::new(
             &mongo_db,
         )),

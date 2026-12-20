@@ -81,12 +81,15 @@ pub(super) fn PatLimitsPicker(machine: bool, limits: RwSignal<Option<PatLimits>>
                     on:change=move |_| limited.set(true) />
                 <span>"Only what I choose (recommended)"</span>
             </label>
-            <label class="flex items-start gap-2 text-sm">
-                <input type="radio" class="radio radio-sm mt-0.5" name=group
-                    prop:checked=move || !limited.get()
-                    on:change=move |_| limited.set(false) />
-                <span>{unlimited}</span>
-            </label>
+            // Offered only while the server still accepts tokens without limits.
+            {move || matches!(options.get(), Some(Ok(o)) if o.unlimited).then(|| view! {
+                <label class="flex items-start gap-2 text-sm">
+                    <input type="radio" class="radio radio-sm mt-0.5" name=group.clone()
+                        prop:checked=move || !limited.get()
+                        on:change=move |_| limited.set(false) />
+                    <span>{unlimited}</span>
+                </label>
+            })}
             <Show when=move || limited.get()>
                 {move || match options.get() {
                     None => view! { <div class="skeleton h-16 w-full"></div> }.into_any(),

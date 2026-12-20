@@ -61,6 +61,8 @@ pub struct PatLimitOptions {
     pub grants: Vec<Grant>,
     pub access_levels: Vec<String>,
     pub can_write: bool,
+    /// Tokens without limits may still be created.
+    pub unlimited: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -72,6 +74,8 @@ pub struct PatInfo {
     pub last_used_at: Option<String>,
     /// `None` for a legacy token with all of its owner's rights.
     pub limits: Option<PatLimits>,
+    /// Without limits while such tokens are disabled: it no longer works.
+    pub blocked: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -92,6 +96,8 @@ pub struct AdminPatInfo {
     pub last_used_at: Option<String>,
     /// `None` for a legacy token: its owner's rights, or full admin.
     pub limits: Option<PatLimits>,
+    /// Without limits while such tokens are disabled: it no longer works.
+    pub blocked: bool,
 }
 
 /// For a machine token (`machine`, Super Admins only) or the caller's own:
@@ -138,6 +144,7 @@ pub async fn pat_limit_options(machine: bool) -> Result<PatLimitOptions, ServerF
                 .map(|l| l.name)
                 .collect(),
             can_write: true,
+            unlimited: state.allow_unlimited_pats,
         });
     }
     let now = chrono::Utc::now();
@@ -167,6 +174,7 @@ pub async fn pat_limit_options(machine: bool) -> Result<PatLimitOptions, ServerF
             .map(|u| u.effective_access_levels.clone())
             .unwrap_or_default(),
         can_write: owner.is_some_and(|u| u.can_write),
+        unlimited: state.allow_unlimited_pats,
     })
 }
 
@@ -184,6 +192,7 @@ pub async fn list_user_pats() -> Result<Vec<PatInfo>, ServerFnError> {
     Ok(tokens
         .into_iter()
         .map(|t| PatInfo {
+            blocked: t.grants.is_none() && !state.allow_unlimited_pats,
             last_used_at: t
                 .last_used_at
                 .map(|d| d.format("%Y-%m-%d %H:%M").to_string()),
@@ -203,9 +212,14 @@ pub async fn create_user_pat(
 ) -> Result<CreatePatResult, ServerFnError> {
     let state = expect_context::<AppState>();
     let user = require_any_user(&state).await?;
-    let (token, raw_token) =
-        crate::api::pat::new_pat(Some(user.user_id.clone()), &user.user_id, &name, limits)
-            .map_err(credential_error)?;
+    let (token, raw_token) = crate::api::pat::new_pat(
+        Some(user.user_id.clone()),
+        &user.user_id,
+        &name,
+        limits,
+        state.allow_unlimited_pats,
+    )
+    .map_err(credential_error)?;
     let (id, name) = (token.id.clone(), token.name.clone());
 
     CredentialWriter::new(&state, &user, Channel::Web)
@@ -279,6 +293,7 @@ pub async fn admin_list_pats(
                 .as_ref()
                 .and_then(|uid| email_map.get(uid).cloned());
             AdminPatInfo {
+                blocked: t.grants.is_none() && !state.allow_unlimited_pats,
                 limits: PatLimits::of(&t),
                 id: t.id,
                 name: t.name,
@@ -311,8 +326,14 @@ pub async fn create_machine_pat(
 
     // A user-less PAT survives its creator being demoted or removed. Without
     // limits it is full admin; a leak exposes the whole corpus.
-    let (token, raw_token) =
-        crate::api::pat::new_pat(None, &admin.user_id, &name, limits).map_err(credential_error)?;
+    let (token, raw_token) = crate::api::pat::new_pat(
+        None,
+        &admin.user_id,
+        &name,
+        limits,
+        state.allow_unlimited_pats,
+    )
+    .map_err(credential_error)?;
     let (id, name) = (token.id.clone(), token.name.clone());
 
     writer.create(token).await.map_err(credential_error)?;

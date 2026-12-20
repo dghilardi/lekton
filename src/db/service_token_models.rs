@@ -35,6 +35,13 @@ pub struct ServiceToken {
     /// user-linked tokens, which derive access from the user.
     #[serde(default)]
     pub access_levels: Option<Vec<String>>,
+    /// Bounds a PAT to these administrative grants. `None` keeps the legacy
+    /// behaviour: the owner's full current rights, or full admin for a
+    /// user-less PAT without `access_levels`. With `Some`, a user PAT also
+    /// reads only the `access_levels` it lists (when set) that its owner can
+    /// read, and writes only with both `can_write` and the owner's right.
+    #[serde(default)]
+    pub grants: Option<Vec<crate::auth::authorization::Grant>>,
     /// The admin user ID who created this token.
     pub created_by: String,
     /// When this token was created.
@@ -129,6 +136,7 @@ mod tests {
             user_id: None,
             can_write: true,
             access_levels: None,
+            grants: None,
             created_by: "admin".to_string(),
             created_at: Utc::now(),
             last_used_at: None,

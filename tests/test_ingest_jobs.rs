@@ -101,6 +101,7 @@ async fn imports_survive_http_timeouts_and_are_polled_with_scope_checks() {
         token_type: "service".into(),
         user_id: None,
         access_levels: None,
+        grants: None,
         created_by: "test".into(),
         created_at: chrono::Utc::now(),
         last_used_at: None,

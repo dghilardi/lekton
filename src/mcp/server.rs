@@ -438,6 +438,13 @@ fn user_context(ctx: &RequestContext<RoleServer>) -> Result<UserContext, McpErro
         })
 }
 
+fn token_bound(ctx: &RequestContext<RoleServer>) -> Option<crate::auth::guard::TokenBound> {
+    ctx.extensions
+        .get::<axum::http::request::Parts>()
+        .and_then(|p| p.extensions.get::<crate::auth::guard::TokenBound>())
+        .cloned()
+}
+
 fn machine_admin(ctx: &RequestContext<RoleServer>) -> bool {
     ctx.extensions
         .get::<axum::http::request::Parts>()
@@ -1634,6 +1641,7 @@ impl LektonMcpServer {
             (Authority::Administrator, SourceAccess::Global)
         } else {
             self.permissions
+                .bounded_by(token_bound(&ctx))
                 .source_access(&user_ctx.user, Permission::SourcesRead)
                 .await
                 .map_err(feedback_err)?
@@ -1666,6 +1674,7 @@ impl LektonMcpServer {
         let user_ctx = user_context(&ctx)?;
         let access = self
             .permissions
+            .bounded_by(token_bound(&ctx))
             .feedback_access(&user_ctx.user, Permission::FeedbackRead)
             .await
             .map_err(feedback_err)?;
@@ -1848,6 +1857,7 @@ impl LektonMcpServer {
     ) -> Result<CallToolResult, McpError> {
         let user_ctx = user_context(&ctx)?;
         self.update_feedback(
+            &ctx,
             &user_ctx,
             FeedbackAction::Claim,
             FeedbackTarget::Item(&params.feedback_id),
@@ -1867,6 +1877,7 @@ impl LektonMcpServer {
     ) -> Result<CallToolResult, McpError> {
         let user_ctx = user_context(&ctx)?;
         self.update_feedback(
+            &ctx,
             &user_ctx,
             FeedbackAction::AddDelivery,
             FeedbackTarget::Item(&params.feedback_id),
@@ -1919,6 +1930,7 @@ impl LektonMcpServer {
         let user_ctx = user_context(&ctx)?;
         let delivery_id = params.delivery_id.trim();
         self.update_feedback(
+            &ctx,
             &user_ctx,
             FeedbackAction::LinkDelivery,
             FeedbackTarget::Delivery(delivery_id),
@@ -1943,6 +1955,7 @@ impl LektonMcpServer {
         let user_ctx = user_context(&ctx)?;
         let delivery_id = params.delivery_id.trim();
         self.update_feedback(
+            &ctx,
             &user_ctx,
             FeedbackAction::CancelDelivery,
             FeedbackTarget::Delivery(delivery_id),
@@ -1964,6 +1977,7 @@ impl LektonMcpServer {
     ) -> Result<CallToolResult, McpError> {
         let user_ctx = user_context(&ctx)?;
         self.update_feedback(
+            &ctx,
             &user_ctx,
             FeedbackAction::Submit,
             FeedbackTarget::Item(&params.feedback_id),
@@ -1993,6 +2007,7 @@ impl LektonMcpServer {
                 FeedbackAccess::Global
             } else {
                 self.permissions
+                    .bounded_by(token_bound(&ctx))
                     .feedback_access(&user_ctx.user, Permission::FeedbackReopen)
                     .await?
             };
@@ -2025,6 +2040,7 @@ impl LektonMcpServer {
     /// either the original source assignment or the claimant's grants.
     async fn update_feedback(
         &self,
+        ctx: &RequestContext<RoleServer>,
         user_ctx: &UserContext,
         action: FeedbackAction,
         target: FeedbackTarget<'_>,
@@ -2037,9 +2053,9 @@ impl LektonMcpServer {
     ) -> Result<CallToolResult, McpError> {
         let user = &user_ctx.user;
         let mut audit = FeedbackAudit::new(self.audit_repo.as_ref(), &user.user_id, "mcp", action);
+        let permissions = self.permissions.bounded_by(token_bound(ctx));
         let result = async {
-            let access = self
-                .permissions
+            let access = permissions
                 .feedback_access(user, Permission::FeedbackClaim)
                 .await?;
             let repo = &self.documentation_feedback_repo;
@@ -2081,8 +2097,7 @@ impl LektonMcpServer {
             // Global delegates still have to be the claimant to cancel.
             let admin = action == FeedbackAction::CancelDelivery
                 && user.is_admin
-                && self
-                    .permissions
+                && permissions
                     .require(user, Permission::FeedbackClaim, &scope)
                     .await?
                     == Authority::Administrator;

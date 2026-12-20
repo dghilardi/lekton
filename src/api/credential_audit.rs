@@ -319,6 +319,7 @@ mod tests {
             user_id: owner.map(Into::into),
             can_write: false,
             access_levels: None,
+            grants: None,
             created_by: "x".into(),
             created_at: Utc::now(),
             last_used_at: None,

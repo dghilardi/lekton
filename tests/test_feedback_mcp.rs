@@ -70,7 +70,7 @@ fn mcp_server(env: &TestEnv) -> TestServer {
 async fn pat(env: &TestEnv, id: &str, admin: bool) -> String {
     env.create_test_user(id, &format!("{id}@test.com"), admin)
         .await;
-    issue_pat(env, id, Some(id.into()), None).await
+    issue_pat(env, id, Some(id.into()), None, None).await
 }
 
 async fn issue_pat(
@@ -78,6 +78,7 @@ async fn issue_pat(
     id: &str,
     user_id: Option<String>,
     access_levels: Option<Vec<String>>,
+    grants: Option<Vec<Grant>>,
 ) -> String {
     let raw = TokenService::generate_opaque_token();
     env.service_token_repo
@@ -90,6 +91,7 @@ async fn issue_pat(
             user_id,
             can_write: false,
             access_levels,
+            grants,
             created_by: id.into(),
             created_at: Utc::now(),
             last_used_at: None,
@@ -680,8 +682,8 @@ async fn rejected_conflicting_and_unauditable_writes_leave_feedback_unchanged() 
 async fn only_unbounded_machine_pats_keep_legacy_stale_reopening() {
     let env = TestEnv::start().await;
     let server = mcp_server(&env);
-    let bounded = issue_pat(&env, "bounded", None, Some(vec!["public".into()])).await;
-    let legacy = issue_pat(&env, "legacy", None, None).await;
+    let bounded = issue_pat(&env, "bounded", None, Some(vec!["public".into()]), None).await;
+    let legacy = issue_pat(&env, "legacy", None, None, None).await;
     let mut stale = feedback("stale", "unknown");
     stale
         .claim("claimant", Utc::now() - Duration::days(30))
@@ -698,8 +700,8 @@ async fn only_unbounded_machine_pats_keep_legacy_stale_reopening() {
 async fn source_list_limits_counts_and_metadata_and_preserves_machine_admin() {
     let mut env = TestEnv::start().await;
     let agent = pat(&env, "agent", false).await;
-    let legacy = issue_pat(&env, "legacy", None, None).await;
-    let bounded = issue_pat(&env, "bounded", None, Some(vec!["public".into()])).await;
+    let legacy = issue_pat(&env, "legacy", None, None, None).await;
+    let bounded = issue_pat(&env, "bounded", None, Some(vec!["public".into()]), None).await;
     let list = "list_sources";
     assert!(call(&mcp_server(&env), &legacy, list, json!({}))
         .await
@@ -762,4 +764,91 @@ async fn source_list_limits_counts_and_metadata_and_preserves_machine_admin() {
     let all = call(&server, &legacy, list, json!({})).await.unwrap();
     assert_eq!(all.as_array().unwrap().len(), 5);
     assert!(all.to_string().contains("linked"));
+}
+
+#[tokio::test]
+async fn bounded_pats_never_exceed_their_grants_or_the_owners_current_rights() {
+    let env = TestEnv::start().await;
+    let server = mcp_server(&env);
+    let rest = env.server_permissive();
+    let owner = env.create_test_user("agent", "agent@test.com", false).await;
+    env.create_test_user("root", "root@test.com", true).await;
+    for doc in [document("guide", "mine"), document("other", "foreign")] {
+        env.repo.create_or_update(doc).await.unwrap();
+    }
+    for item in [feedback("a", "guide"), feedback("b", "other")] {
+        env.documentation_feedback_repo.create(item).await.unwrap();
+    }
+    let mine = Scope::Source("mine".into());
+    let global = |role| Grant {
+        role,
+        ..grant(Scope::Global)
+    };
+    let pat = |id: &'static str, owner: Option<&str>, grants| {
+        issue_pat(&env, id, owner.map(Into::into), None, Some(grants))
+    };
+    let create = |limits: Value| {
+        rest.post("/api/v1/user/pats")
+            .add_cookie(env.auth_cookie(&owner))
+            .json(&json!({"name": "wide", "limits": limits}))
+    };
+    let platform_on_source = json!({"grants":[{"role":"platform_operator",
+        "scope":{"type":"source","id":"mine"}}]});
+    create(platform_on_source)
+        .await
+        .assert_status(axum::http::StatusCode::BAD_REQUEST);
+    let created: Value = create(json!({"grants":[{"role":"feedback_manager",
+        "scope":{"type":"global"}}]}))
+    .await
+    .json();
+    let wide = created["raw_token"].as_str().unwrap().to_string();
+    let listed: Value = rest
+        .get("/api/v1/user/pats")
+        .add_cookie(env.auth_cookie(&owner))
+        .await
+        .json();
+    assert_eq!(
+        listed[0]["limits"],
+        json!({"grants":[{"role":"feedback_manager","scope":{"type":"global"},
+            "expires_at":null}],"access_levels":null,"can_write":false})
+    );
+    let auditor = pat("auditor", Some("agent"), vec![global(Role::Auditor)]).await;
+    let admin = pat("admin", Some("root"), vec![grant(mine.clone())]).await;
+    let machine = pat("machine", None, vec![grant(mine.clone())]).await;
+    let ids = |page: Value| {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let list = |token| call(&server, token, LIST, json!({"status":"all"}));
+
+    // The owner holds the role on one source only: a wider token gets that.
+    set_grants(&env, vec![grant(mine.clone())]).await;
+    assert_eq!(ids(list(&wide).await.unwrap()), ["a"]);
+    // A token without the permission gets nothing, whatever the owner holds.
+    denied(&server, &auditor, LIST, json!({})).await;
+    // Revoking the owner's role takes effect on the next call.
+    set_grants(&env, vec![]).await;
+    denied(&server, &wide, LIST, json!({})).await;
+    // An administrator's bounded PAT is not an administrator.
+    assert_eq!(ids(list(&admin).await.unwrap()), ["a"]);
+    denied(
+        &server,
+        &admin,
+        LIST,
+        json!({"status":"all", "delivery_source_id":"foreign"}),
+    )
+    .await;
+    // A bounded machine PAT holds only its grants and no legacy admin path.
+    assert_eq!(ids(list(&machine).await.unwrap()), ["a"]);
+    // Demoting the owner takes effect on the token's next call.
+    env.db
+        .collection::<Record>("users")
+        .update_one(doc! {"id":"root"}, doc! {"$set":{"is_admin":false}})
+        .await
+        .unwrap();
+    denied(&server, &admin, LIST, json!({})).await;
 }

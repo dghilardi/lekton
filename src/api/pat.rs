@@ -8,6 +8,10 @@
 //! | DELETE | `/api/v1/user/pats/{id}`      | User     | Permanently delete (own token)     |
 //! | GET    | `/api/v1/admin/pats`          | Admin    | List all PATs, paginated           |
 //! | PATCH  | `/api/v1/admin/pats/{id}`     | Admin    | Toggle any PAT active/inactive     |
+//!
+//! A PAT created with `limits` is bounded: on MCP it holds at most the listed
+//! grants and levels, and never more than its owner holds at each request.
+//! Without `limits` it keeps the legacy behaviour (the owner's full rights).
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -17,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::credential_audit::{CredentialWriter, Holder};
 use crate::app::AppState;
+use crate::auth::authorization::Grant;
 use crate::auth::extractor::RequiredAuthUser;
 use crate::auth::token_service::TokenService;
 use crate::db::audit_repository::Channel;
@@ -29,6 +34,33 @@ use crate::error::AppError;
 pub struct CreatePatRequest {
     /// Human-readable name for the token. Must be unique.
     pub name: String,
+    /// Bound the token. Omit to inherit all of the owner's current rights.
+    #[serde(default)]
+    pub limits: Option<PatLimits>,
+}
+
+/// What a bounded PAT may do, always within its owner's current rights.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct PatLimits {
+    /// Administrative grants. Empty means none.
+    #[serde(default)]
+    pub grants: Vec<Grant>,
+    /// Readable access levels. Omit to read what the owner reads.
+    #[serde(default)]
+    pub access_levels: Option<Vec<String>>,
+    /// May create or update documents.
+    #[serde(default)]
+    pub can_write: bool,
+}
+
+impl PatLimits {
+    fn of(t: &ServiceToken) -> Option<Self> {
+        t.grants.as_ref().map(|grants| Self {
+            grants: grants.clone(),
+            access_levels: t.access_levels.clone(),
+            can_write: t.can_write,
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -47,6 +79,8 @@ pub struct PatSummary {
     pub is_active: bool,
     pub created_at: DateTime<Utc>,
     pub last_used_at: Option<DateTime<Utc>>,
+    /// `None` for a legacy PAT that inherits all of its owner's rights.
+    pub limits: Option<PatLimits>,
 }
 
 #[derive(Debug, Serialize)]
@@ -99,6 +133,7 @@ fn to_pat_summary(t: &ServiceToken) -> PatSummary {
         is_active: t.is_active,
         created_at: t.created_at,
         last_used_at: t.last_used_at,
+        limits: PatLimits::of(t),
     }
 }
 
@@ -126,6 +161,9 @@ pub async fn create_user_pat_handler(
     if name.is_empty() {
         return Err(AppError::BadRequest("PAT name cannot be empty".into()));
     }
+    if let Some(limits) = &req.limits {
+        crate::api::roles::validate_grants(&limits.grants)?;
+    }
 
     let raw_token = TokenService::generate_opaque_token();
     let token_hash = TokenService::hash_token(&raw_token);
@@ -139,8 +177,9 @@ pub async fn create_user_pat_handler(
         allowed_scopes: vec![],
         token_type: "pat".to_string(),
         user_id: Some(user.user_id.clone()),
-        can_write: false,
-        access_levels: None,
+        can_write: req.limits.as_ref().is_some_and(|l| l.can_write),
+        access_levels: req.limits.as_ref().and_then(|l| l.access_levels.clone()),
+        grants: req.limits.map(|l| l.grants),
         created_by: user.user_id.clone(),
         created_at: now,
         last_used_at: None,

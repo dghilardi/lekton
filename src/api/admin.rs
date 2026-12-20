@@ -269,6 +269,7 @@ pub async fn create_service_token_handler(
         user_id: None,
         can_write: req.can_write,
         access_levels: None,
+        grants: None,
         created_by: user.user_id.clone(),
         created_at: Utc::now(),
         last_used_at: None,

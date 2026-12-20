@@ -13,12 +13,21 @@ pub struct UploadResponse {
 /// Axum handler for `POST /api/v1/upload-image`.
 ///
 /// Accepts a multipart form with a single file field named "file".
-/// Uploads the image to S3 under the `images/` prefix.
+/// Uploads the image to S3 under the `images/` prefix. Requires the
+/// `documents.edit` permission (Super Admin or global Content Manager).
 pub async fn upload_image_handler(
     axum::extract::State(state): axum::extract::State<crate::app::AppState>,
-    crate::auth::extractor::RequiredAuthUser(_user): crate::auth::extractor::RequiredAuthUser,
+    crate::auth::extractor::RequiredAuthUser(user): crate::auth::extractor::RequiredAuthUser,
     mut multipart: Multipart,
 ) -> Result<axum::Json<UploadResponse>, AppError> {
+    // Only page editors put files in storage.
+    crate::auth::guard::require_permission(
+        &state,
+        &user,
+        crate::auth::authorization::Permission::DocumentsEdit,
+        &crate::auth::authorization::Scope::Global,
+    )
+    .await?;
     while let Some(field) = multipart
         .next_field()
         .await

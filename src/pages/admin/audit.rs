@@ -1,7 +1,8 @@
 use crate::auth::refresh_client::with_auth_retry;
 use crate::db::audit_repository::{
     AuditDetails, AuditFilter, AuditKind, AuditRecord, CatalogChange, CatalogOperation,
-    CredentialKind, CredentialOperation, FeedbackAction, Outcome, SourceOperation,
+    ContentOperation, CredentialKind, CredentialOperation, FeedbackAction, Outcome,
+    SourceOperation,
 };
 use crate::db::auth_models::UserAccess;
 use crate::db::role_repository::Assignments;
@@ -172,6 +173,23 @@ fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoVie
                 None,
             )
         }
+        AuditDetails::Content {
+            operation,
+            slug,
+            access_level,
+        } => (
+            match operation {
+                Some(ContentOperation::Create) => "Create page",
+                Some(ContentOperation::Update) => "Edit page",
+                None => "Save page",
+            },
+            match (slug, access_level) {
+                (Some(slug), Some(level)) => format!("Page {slug} · Level {level}"),
+                (Some(slug), None) => format!("Page {slug}"),
+                _ => "No page recorded".into(),
+            },
+            None,
+        ),
         AuditDetails::Feedback {
             action,
             feedback_id,
@@ -298,6 +316,7 @@ pub fn AuditHistory() -> impl IntoView {
                     (Some(AuditKind::Feedback), "Feedback"),
                     (Some(AuditKind::Source), "Sources"),
                     (Some(AuditKind::Credential), "Credentials"),
+                    (Some(AuditKind::Content), "Pages"),
                 ].into_iter().map(|(value, label)| view! {
                     <button type="button" class="btn btn-sm"
                         class:btn-primary=move || kind() == value

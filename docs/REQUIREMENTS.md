@@ -379,6 +379,18 @@ an archiving sync, finalize or promote a release.
 * **Technology:** **Tiptap** (via `leptos-tiptap`) or **Milkdown**.
 * **Features:** WYSIWYG editing, Markdown shortcut support, Image upload (to S3).
 * **Validation:** BEFORE saving, the backend parses the AST (Abstract Syntax Tree) to validate internal links.
+* **Who may edit:** a Super Admin or a global Content Manager (`documents.edit`
+  on the global scope), checked against current grants on every call. The
+  editor writes only hand-authored pages: synced and upload-form pages stay
+  read-only there. A Content Manager opens and saves only pages they can read
+  (draft pages need draft access), picks a new page's level among those they
+  read, and cannot change an existing page's level: reclassification stays with
+  Super Admins. Source-scoped Content Manager grants do not cover hand-authored
+  pages, which belong to no source. Editor image and file uploads need the same
+  permission. Browsing and deleting every asset stays with Super Admins.
+* **Audit:** every save attempt records an intent before the write and then its
+  outcome (`documents.edit`), with the slug and resulting level only, never the
+  title or body. A refusal before the page is resolved records no slug.
 
 ### 4.3. Documentation Rendering
 

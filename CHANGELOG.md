@@ -26,6 +26,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- **Breaking:** editor image and file uploads (`POST /api/v1/upload-image`, `POST /api/v1/editor/upload-asset`) accepted any signed-in user. They now need `documents.edit` (Super Admin or global Content Manager).
+
 - Route web UI service token creation and deactivation (`src/server/service_tokens.rs`) through the audited `CredentialWriter`, return the persisted token ID, verify live administrator status in MongoDB for credential writes and custom CSS saves, and avoid recording non-UUID caller IDs on early credential refusals so raw secrets cannot reach `audit_events`.
 
 - Reject PATs (including writable machine PATs) in service-token authentication (`/api/v1/deliveries/*` and other service-token routes).
@@ -45,6 +47,8 @@ All notable changes to this project will be documented in this file.
 - Require an administrator session to save portal CSS through the server function.
 
 ### Added
+
+- Global Content Managers can create and edit hand-authored pages in the editor, within the levels they can read: **Create Page** in the account menu and **Edit** on those pages. Changing a page's level, and browsing or deleting every asset, stay with Super Admins. Each save appears in the Audit Log under **Pages**.
 
 - `mcp.allow_unlimited_pats` (`LKN__MCP__ALLOW_UNLIMITED_PATS`, default `true`) retires PATs without limits. Set to `false`, MCP rejects them, REST and the web forms refuse to create them, and token lists mark them **Blocked**. Existing records are not changed.
 

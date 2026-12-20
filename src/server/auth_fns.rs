@@ -76,6 +76,9 @@ pub struct NavigationHints {
     pub can_manage_feedback: bool,
     #[serde(default)]
     pub can_manage_sources: bool,
+    /// May write hand-authored pages in the editor.
+    #[serde(default)]
+    pub can_edit_pages: bool,
 }
 
 #[cfg(feature = "ssr")]
@@ -156,6 +159,14 @@ pub async fn get_navigation_hints(user_id: String) -> Result<NavigationHints, Se
         ),
         can_reindex,
         can_read_audit,
+        can_edit_pages: state.features.editor
+            && allows(
+                false,
+                &roles.grants,
+                Permission::DocumentsEdit,
+                &Scope::Global,
+                now,
+            ),
     })
 }
 

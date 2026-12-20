@@ -656,13 +656,21 @@ pub async fn delete_asset_handler(
 
 /// Axum handler for `POST /api/v1/editor/upload-asset`.
 ///
-/// Editor-based upload — requires an authenticated session. Accepts multipart with `file` field.
+/// Editor-based upload — requires the `documents.edit` permission
+/// (Super Admin or global Content Manager). Accepts multipart with `file` field.
 #[cfg(feature = "ssr")]
 pub async fn editor_upload_asset_handler(
     axum::extract::State(state): axum::extract::State<crate::app::AppState>,
     crate::auth::extractor::RequiredAuthUser(user): crate::auth::extractor::RequiredAuthUser,
     mut multipart: axum::extract::Multipart,
 ) -> Result<axum::Json<EditorUploadResponse>, AppError> {
+    crate::auth::guard::require_permission(
+        &state,
+        &user,
+        crate::auth::authorization::Permission::DocumentsEdit,
+        &crate::auth::authorization::Scope::Global,
+    )
+    .await?;
     let mut file_data = None;
     let mut file_name = None;
 

@@ -495,6 +495,24 @@ impl TestEnv {
 
     /// Build a `cookie::Cookie` with the access token for an authenticated user.
     ///
+    /// Give a user a global Content Manager grant, which page editing and
+    /// editor uploads require.
+    #[allow(dead_code)]
+    pub async fn grant_content_manager(&self, user_id: &str) {
+        use lekton::auth::authorization::{Grant, Role, Scope};
+        let roles = &self.app_state.role_repo;
+        let revision = roles.for_user(user_id).await.unwrap().revision;
+        let grant = Grant {
+            role: Role::ContentManager,
+            scope: Scope::Global,
+            expires_at: None,
+        };
+        assert!(roles
+            .replace_for_user(user_id, revision, vec![grant])
+            .await
+            .unwrap());
+    }
+
     /// Add it to a request with `.add_cookie(env.auth_cookie(&user))`.
     pub fn auth_cookie(&self, user: &AuthenticatedUser) -> cookie::Cookie<'static> {
         let token = self.access_token_for(user);

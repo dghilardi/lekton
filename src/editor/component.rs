@@ -38,25 +38,45 @@ pub struct EditorDoc {
     pub order: u32,
 }
 
-/// Server function to fetch a page's content and editable metadata. Admin only.
+/// Server function to fetch a page's content and editable metadata, for a
+/// Super Admin or a global Content Manager who can read the page.
 /// Returns `Ok(None)` when no page exists at `slug` (the editor then opens in
 /// creation mode).
 #[server(GetDocContent, "/api")]
 pub async fn get_doc_content(slug: String) -> Result<Option<EditorDoc>, ServerFnError> {
+    use super::access::{check_levels, editor_reader, StoredPage};
     let state = expect_context::<crate::app::AppState>();
-    crate::server::require_admin_user(&state).await?;
+    let user = crate::server::require_any_user(&state).await?;
 
-    load_editor_page(
-        state.document_repo.as_ref(),
-        state.storage_client.as_ref(),
-        &slug,
-    )
+    async {
+        let reader = editor_reader(&state, &user).await?;
+        let stored = state.document_repo.find_by_slug(&slug).await?;
+        if let Some(reader) = &reader {
+            let page = stored.as_ref().map(|d| StoredPage {
+                level: &d.access_level,
+                draft: d.is_draft,
+            });
+            check_levels(reader, page, None)?;
+        }
+        load_editor_page(
+            state.document_repo.as_ref(),
+            state.storage_client.as_ref(),
+            &slug,
+        )
+        .await
+    }
     .await
-    .map_err(|e| match e {
-        // Plain text the page can recognise, not "Bad request: …".
-        crate::error::AppError::BadRequest(message) => ServerFnError::new(message),
+    .map_err(editor_error)
+}
+
+/// Plain text the page can recognise, not "Bad request: …".
+#[cfg(feature = "ssr")]
+fn editor_error(error: crate::error::AppError) -> ServerFnError {
+    use crate::error::AppError;
+    match error {
+        AppError::BadRequest(message) | AppError::Forbidden(message) => ServerFnError::new(message),
         other => ServerFnError::new(other.to_string()),
-    })
+    }
 }
 
 /// Fields the editor form submits to create or update a hand-authored page.
@@ -70,7 +90,8 @@ pub struct EditorPageInput {
     pub order: u32,
 }
 
-/// Server function to save a hand-authored page (create or update). Admin only.
+/// Server function to save a hand-authored page (create or update), for a
+/// Super Admin or a global Content Manager. Every attempt is audited.
 #[server(SaveDocContent, "/api")]
 pub async fn save_doc_content(
     slug: String,
@@ -80,28 +101,60 @@ pub async fn save_doc_content(
     parent_slug: Option<String>,
     order: u32,
 ) -> Result<String, ServerFnError> {
-    let state = expect_context::<crate::app::AppState>();
-    crate::server::require_admin_user(&state).await?;
+    use super::access::{check_levels, editor_reader, ContentAudit, StoredPage};
+    use crate::db::audit_repository::{ContentOperation, Outcome};
+    use crate::error::AppError;
 
-    save_editor_page(
-        state.document_repo.as_ref(),
-        state.asset_repo.as_ref(),
-        state.search_service.as_deref(),
-        state.rag_service.as_deref(),
-        state.attachment_search_service.as_deref(),
-        state.storage_client.as_ref(),
-        EditorPageInput {
-            slug,
-            title,
-            html_content,
-            access_level,
-            parent_slug,
-            order,
-        },
-    )
-    .await
-    .map_err(|e| match e {
-        crate::error::AppError::BadRequest(message) => crate::server::bad_request(message),
+    let state = expect_context::<crate::app::AppState>();
+    let user = crate::server::require_any_user(&state).await?;
+    let mut audit = ContentAudit::new(&state, &user.user_id);
+
+    let result = async {
+        let reader = editor_reader(&state, &user).await?;
+        let stored = state.document_repo.find_by_slug(slug.trim()).await?;
+        let operation = match stored {
+            Some(_) => ContentOperation::Update,
+            None => ContentOperation::Create,
+        };
+        audit.target(operation, slug.trim(), &access_level);
+        if let Some(reader) = &reader {
+            let page = stored.as_ref().map(|d| StoredPage {
+                level: &d.access_level,
+                draft: d.is_draft,
+            });
+            check_levels(reader, page, Some(&access_level))?;
+        }
+        audit.request().await?;
+        save_editor_page(
+            state.document_repo.as_ref(),
+            state.asset_repo.as_ref(),
+            state.search_service.as_deref(),
+            state.rag_service.as_deref(),
+            state.attachment_search_service.as_deref(),
+            state.storage_client.as_ref(),
+            EditorPageInput {
+                slug,
+                title,
+                html_content,
+                access_level,
+                parent_slug,
+                order,
+            },
+        )
+        .await
+    }
+    .await;
+    audit
+        .finish(match &result {
+            Ok(_) => Outcome::Applied,
+            Err(AppError::Forbidden(_)) => Outcome::Denied,
+            Err(AppError::BadRequest(_)) => Outcome::Rejected,
+            Err(_) => Outcome::Unknown,
+        })
+        .await;
+    result.map_err(|e| match e {
+        AppError::BadRequest(message) => crate::server::bad_request(message),
+        AppError::Forbidden(message) => ServerFnError::new(message),
         other => ServerFnError::new(other.to_string()),
     })
 }
@@ -392,6 +445,7 @@ async fn finalize_document_save(
 /// blank editor with an editable slug for creating one (creation mode).
 #[component]
 pub fn EditorPage() -> impl IntoView {
+    let current_user = use_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
     let editor_ready = RwSignal::new(false);
     let editor_error = RwSignal::new(false);
     #[cfg(feature = "hydrate")]
@@ -932,8 +986,13 @@ pub fn EditorPage() -> impl IntoView {
                                     }}
                                 </div>
 
-                                // Asset panel
-                                <AssetPanel set_msg=set_msg />
+                                // Browsing and deleting every asset stays with Super Admins.
+                                {move || {
+                                    let admin = current_user
+                                        .and_then(|user| user.get())
+                                        .is_some_and(|user| user.is_admin);
+                                    admin.then(|| view! { <AssetPanel set_msg=set_msg /> })
+                                }}
                                 </fieldset>
                             </div>
                         }.into_any()
@@ -997,7 +1056,37 @@ fn EditorUnavailable(error: ServerFnError, slug: String) -> impl IntoView {
 /// Wrapper so `LocalResource` gets a plain async fn for the access-level picker.
 async fn list_levels() -> Result<Vec<crate::server::access_levels::AccessLevelInfo>, ServerFnError>
 {
-    crate::server::access_levels::list_admin_access_levels().await
+    list_editor_access_levels().await
+}
+
+/// Levels the caller may save a new page at: every level for a Super Admin,
+/// the levels a Content Manager can read otherwise.
+#[server(ListEditorAccessLevels, "/api")]
+pub async fn list_editor_access_levels(
+) -> Result<Vec<crate::server::access_levels::AccessLevelInfo>, ServerFnError> {
+    let state = expect_context::<crate::app::AppState>();
+    let user = crate::server::require_any_user(&state).await?;
+
+    async {
+        let reader = super::access::editor_reader(&state, &user).await?;
+        let levels = state.access_level_repo.list_all().await?;
+        Ok(levels
+            .into_iter()
+            .filter(|l| reader.as_ref().is_none_or(|r| r.can_read(&l.name)))
+            .map(|l| crate::server::access_levels::AccessLevelInfo {
+                name: l.name,
+                label: l.label,
+                description: l.description,
+                inherits_from: l.inherits_from,
+                is_system: l.is_system,
+                can_delegate: false,
+                can_receive: false,
+                can_delete: false,
+            })
+            .collect())
+    }
+    .await
+    .map_err(editor_error)
 }
 
 /// Flatten the navigation tree into `(slug, indented_title)` pairs for the

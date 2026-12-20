@@ -39,6 +39,17 @@ pub struct PermissionGuard {
     pub user_repo: Arc<dyn UserRepository>,
     pub role_repo: Arc<dyn RoleRepository>,
     pub demo_mode: bool,
+    /// Set for a bounded PAT: it may never exceed these grants.
+    pub token: Option<TokenBound>,
+}
+
+/// What a bounded PAT may do: its own grants, and never more than what its
+/// owner holds at the time of the check. A user-less PAT has no owner, so
+/// its grants alone decide. A bounded PAT never acts as an administrator.
+#[derive(Clone, Debug)]
+pub struct TokenBound {
+    pub grants: Vec<Grant>,
+    pub owned: bool,
 }
 
 impl PermissionGuard {
@@ -47,6 +58,15 @@ impl PermissionGuard {
             user_repo: state.user_repo.clone(),
             role_repo: state.role_repo.clone(),
             demo_mode: state.demo_mode,
+            token: None,
+        }
+    }
+
+    /// The same guard, limited to a PAT's grants when it has any.
+    pub fn bounded_by(&self, token: Option<TokenBound>) -> Self {
+        Self {
+            token,
+            ..self.clone()
         }
     }
 
@@ -64,7 +84,8 @@ impl PermissionGuard {
             .find_user_by_id(&user.user_id)
             .await?
             .ok_or_else(denied)?;
-        if current.is_admin && user.is_admin {
+        // A PAT carries no session flag; its owner's current account decides.
+        if current.is_admin && (user.is_admin || self.token.is_some()) {
             return Ok(None);
         }
         Ok(Some(self.role_repo.for_user(&user.user_id).await?.grants))
@@ -76,10 +97,22 @@ impl PermissionGuard {
         permission: Permission,
         target: &Scope,
     ) -> Result<Authority, AppError> {
+        let now = chrono::Utc::now();
+        if let Some(token) = &self.token {
+            if !allows(false, &token.grants, permission, target, now) {
+                return Err(denied());
+            }
+            if !token.owned {
+                return Ok(Authority::Delegated);
+            }
+        }
         let Some(grants) = self.current_grants(user).await? else {
-            return Ok(Authority::Administrator);
+            return Ok(match self.token {
+                Some(_) => Authority::Delegated,
+                None => Authority::Administrator,
+            });
         };
-        if allows(false, &grants, permission, target, chrono::Utc::now()) {
+        if allows(false, &grants, permission, target, now) {
             Ok(Authority::Delegated)
         } else {
             Err(denied())
@@ -101,10 +134,23 @@ impl PermissionGuard {
         user: &AuthenticatedUser,
         permission: Permission,
     ) -> Result<(Authority, SourceAccess), AppError> {
-        let Some(grants) = self.current_grants(user).await? else {
-            return Ok((Authority::Administrator, SourceAccess::Global));
+        let now = chrono::Utc::now();
+        let Some(token) = &self.token else {
+            let Some(grants) = self.current_grants(user).await? else {
+                return Ok((Authority::Administrator, SourceAccess::Global));
+            };
+            let access = SourceAccess::for_grants(&grants, permission, now)?;
+            return Ok((Authority::Delegated, access));
         };
-        let access = SourceAccess::for_grants(&grants, permission, chrono::Utc::now())?;
+        let bound = SourceAccess::for_grants(&token.grants, permission, now)?;
+        let owner = match token.owned {
+            false => None,
+            true => self.current_grants(user).await?,
+        };
+        let access = match owner {
+            None => bound,
+            Some(grants) => SourceAccess::for_grants(&grants, permission, now)?.intersect(bound)?,
+        };
         Ok((Authority::Delegated, access))
     }
 }
@@ -158,6 +204,20 @@ impl SourceAccess {
             Err(denied())
         } else {
             Ok(Self::Sources(sources))
+        }
+    }
+
+    fn intersect(self, other: Self) -> Result<Self, AppError> {
+        match (self, other) {
+            (Self::Global, access) | (access, Self::Global) => Ok(access),
+            (Self::Sources(mut ids), Self::Sources(other)) => {
+                ids.retain(|id| other.contains(id));
+                if ids.is_empty() {
+                    Err(denied())
+                } else {
+                    Ok(Self::Sources(ids))
+                }
+            }
         }
     }
 
@@ -256,5 +316,22 @@ mod tests {
             FeedbackAccess::for_grants(&grants, Permission::FeedbackResolve, now).unwrap(),
             FeedbackAccess::Global
         );
+    }
+
+    #[test]
+    fn source_access_intersections_keep_only_common_sources() {
+        let ids = |v: &[&str]| SourceAccess::Sources(v.iter().map(|s| s.to_string()).collect());
+        let global = SourceAccess::Global;
+        assert_eq!(global.clone().intersect(ids(&["a"])).unwrap(), ids(&["a"]));
+        assert_eq!(ids(&["a"]).intersect(global.clone()).unwrap(), ids(&["a"]));
+        assert_eq!(
+            global.clone().intersect(global).unwrap(),
+            SourceAccess::Global
+        );
+        assert_eq!(
+            ids(&["a", "b"]).intersect(ids(&["b", "c"])).unwrap(),
+            ids(&["b"])
+        );
+        assert!(ids(&["a"]).intersect(ids(&["b"])).is_err());
     }
 }

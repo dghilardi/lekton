@@ -32,6 +32,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- A PAT can be created with `limits` (role grants, access levels, write flag) through `POST /api/v1/user/pats`. On MCP it then holds only what both its limits and its owner's current rights allow, and never acts as an administrator; revoking the owner's role takes effect at its next call. User-less PATs with `grants` hold only those grants. PATs without `limits` are unchanged.
+
 - Record PAT and service token creation, activation, deactivation, deletion and refusals in the Audit Log with a Credentials filter. Events hold IDs, kind and owner, never token values, hashes, names or scopes.
 
 - Show Documentation Sources in the account menu for Source Maintainers without loading the user directory.

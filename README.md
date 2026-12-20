@@ -516,6 +516,14 @@ Most write endpoints are driven by the [`lekton-sync`](cli/README.md) CLI in CI/
 | `GET`/`POST` | `/api/v1/user/pats` | List / create your PATs (used for MCP auth) |
 | `PATCH`/`DELETE` | `/api/v1/user/pats/{id}` | Enable-disable / delete a PAT |
 
+A PAT created with `limits` never exceeds them or its owner's current rights, and never acts as an administrator on MCP. Without `limits` it inherits all of its owner's current rights, as before:
+
+```json
+{"name": "feedback agent",
+ "limits": {"grants": [{"role": "feedback_manager", "scope": {"type": "source", "id": "payments"}}],
+            "access_levels": ["internal"], "can_write": false}}
+```
+
 ### Admin
 
 | Method | Endpoint | Description |

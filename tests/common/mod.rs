@@ -519,6 +519,7 @@ impl TestEnv {
             user_id: None,
             can_write,
             access_levels: None,
+            grants: None,
             created_by: "test-admin".to_string(),
             created_at: chrono::Utc::now(),
             last_used_at: None,

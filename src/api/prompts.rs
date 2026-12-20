@@ -727,6 +727,7 @@ mod tests {
                     user_id: None,
                     can_write: true,
                     access_levels: None,
+                    grants: None,
                     created_by: "admin".into(),
                     created_at: Utc::now(),
                     last_used_at: None,

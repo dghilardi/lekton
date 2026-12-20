@@ -236,7 +236,7 @@ for Super Admins. Return only deliveries the caller can manage.
 
 Require `feedback.reopen` on the target and all pending delivery sources
 for stale cleanup. Preserve the existing cleanup exception for unbounded
-machine PATs. Machine credentials gain no new role-based capabilities.
+machine PATs. Only a bounded machine PAT (see below) holds role grants.
 
 #### Web feedback management
 
@@ -287,6 +287,27 @@ including non-admin calls to admin operations, before request validation.
 Require a persisted intent before writing; a failed intent blocks the write.
 A missing or unknown outcome needs reconciliation. Only Super Admins and
 global Auditors can read these events.
+
+#### Bounded PATs
+
+A PAT created with `limits` is bounded; one without keeps the legacy
+behaviour (the owner's full current rights, or full admin for a user-less
+PAT without access levels). `limits` holds role grants, optional access
+levels and a write flag. On MCP, a bounded PAT:
+
+- holds a permission on a target only if its own grants allow it and, for a
+  user PAT, its owner's current grants allow it too. A current Super Admin
+  owner allows any grant. Source lists are the intersection of both;
+- never acts as an administrator, even for a Super Admin owner;
+- reads the listed levels its owner can read now (any level for a Super
+  Admin owner), or the owner's levels when none are listed;
+- writes only when both the token and its owner may write.
+
+Owner checks run on every call, so revoking a role, a level or Super Admin
+status limits the token at its next call. A user-less bounded PAT holds only
+its grants. Grants must target a supported scope, not be expired and not
+repeat. Grants on a scope the owner does not hold are accepted but grant
+nothing. Bounds are fixed at creation; existing PATs are unchanged.
 
 #### Source metadata writes
 

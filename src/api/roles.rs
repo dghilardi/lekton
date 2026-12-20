@@ -42,11 +42,18 @@ fn validate(next: &Assignments) -> Result<(), AppError> {
     if next.revision < 0 || next.revision == i64::MAX {
         return Err(AppError::BadRequest("Invalid role revision".into()));
     }
+    validate_grants(&next.grants)
+}
+
+/// Role grants must target a supported scope, not be expired and not repeat.
+pub(crate) fn validate_grants(
+    grants: &[crate::auth::authorization::Grant],
+) -> Result<(), AppError> {
     let now = Utc::now();
-    for (i, grant) in next.grants.iter().enumerate() {
+    for (i, grant) in grants.iter().enumerate() {
         if !grant.role.supports(&grant.scope)
             || grant.expires_at.is_some_and(|end| end <= now)
-            || next.grants[..i]
+            || grants[..i]
                 .iter()
                 .any(|g| g.role == grant.role && g.scope == grant.scope)
         {

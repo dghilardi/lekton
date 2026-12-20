@@ -14,7 +14,7 @@ mod maintenance;
 mod navigation_order;
 mod pats;
 mod reindex;
-mod roles;
+pub(super) mod roles;
 mod service_tokens;
 mod sources;
 mod users;

@@ -27,6 +27,42 @@ fn credential_error(error: crate::error::AppError) -> ServerFnError {
     }
 }
 
+use crate::auth::authorization::Grant;
+
+/// What a bounded PAT may do, always within its owner's current rights.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct PatLimits {
+    /// Administrative grants. Empty means none.
+    #[serde(default)]
+    pub grants: Vec<Grant>,
+    /// Readable access levels. Omit to read what the owner reads.
+    #[serde(default)]
+    pub access_levels: Option<Vec<String>>,
+    /// May create or update documents.
+    #[serde(default)]
+    pub can_write: bool,
+}
+
+#[cfg(feature = "ssr")]
+impl PatLimits {
+    pub fn of(t: &crate::db::service_token_models::ServiceToken) -> Option<Self> {
+        t.grants.as_ref().map(|grants| Self {
+            grants: grants.clone(),
+            access_levels: t.access_levels.clone(),
+            can_write: t.can_write,
+        })
+    }
+}
+
+/// What the caller can put in a token's limits: limits beyond the owner's
+/// rights would grant nothing, so they are not offered.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct PatLimitOptions {
+    pub grants: Vec<Grant>,
+    pub access_levels: Vec<String>,
+    pub can_write: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PatInfo {
     pub id: String,
@@ -34,6 +70,8 @@ pub struct PatInfo {
     pub is_active: bool,
     pub created_at: String,
     pub last_used_at: Option<String>,
+    /// `None` for a legacy token with all of its owner's rights.
+    pub limits: Option<PatLimits>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -52,6 +90,84 @@ pub struct AdminPatInfo {
     pub user_email: Option<String>,
     pub created_at: String,
     pub last_used_at: Option<String>,
+    /// `None` for a legacy token: its owner's rights, or full admin.
+    pub limits: Option<PatLimits>,
+}
+
+/// For a machine token (`machine`, Super Admins only) or the caller's own:
+/// every global role and level for a Super Admin, otherwise the caller's
+/// current grants and levels.
+#[server(PatLimitOptionsFor, "/api")]
+pub async fn pat_limit_options(machine: bool) -> Result<PatLimitOptions, ServerFnError> {
+    use crate::auth::authorization::{Role, Scope};
+    use crate::auth::guard::is_live_administrator;
+
+    let state = expect_context::<AppState>();
+    let user = require_any_user(&state).await?;
+    let admin = is_live_administrator(state.user_repo.as_ref(), state.demo_mode, &user)
+        .await
+        .map_err(credential_error)?;
+    if machine && !admin {
+        return Err(ServerFnError::new("Admin privileges required"));
+    }
+    if admin {
+        let roles = [
+            Role::ContentManager,
+            Role::SourceMaintainer,
+            Role::FeedbackManager,
+            Role::PlatformOperator,
+            Role::Auditor,
+        ];
+        let levels = state
+            .access_level_repo
+            .list_all()
+            .await
+            .map_err(credential_error)?;
+        return Ok(PatLimitOptions {
+            grants: roles
+                .into_iter()
+                .map(|role| Grant {
+                    role,
+                    scope: Scope::Global,
+                    expires_at: None,
+                })
+                .collect(),
+            access_levels: levels
+                .into_iter()
+                .filter(|l| !l.is_system)
+                .map(|l| l.name)
+                .collect(),
+            can_write: true,
+        });
+    }
+    let now = chrono::Utc::now();
+    let grants = state
+        .role_repo
+        .for_user(&user.user_id)
+        .await
+        .map_err(credential_error)?
+        .grants
+        .into_iter()
+        // MCP has no access management, so Access Administrator grants do nothing.
+        .filter(|g| {
+            g.role != Role::AccessAdministrator
+                && g.role.supports(&g.scope)
+                && g.expires_at.is_none_or(|end| now < end)
+        })
+        .collect();
+    let owner = state
+        .user_repo
+        .find_user_by_id(&user.user_id)
+        .await
+        .map_err(credential_error)?;
+    Ok(PatLimitOptions {
+        grants,
+        access_levels: owner
+            .as_ref()
+            .map(|u| u.effective_access_levels.clone())
+            .unwrap_or_default(),
+        can_write: owner.is_some_and(|u| u.can_write),
+    })
 }
 
 #[server(ListUserPats, "/api")]
@@ -68,48 +184,29 @@ pub async fn list_user_pats() -> Result<Vec<PatInfo>, ServerFnError> {
     Ok(tokens
         .into_iter()
         .map(|t| PatInfo {
+            last_used_at: t
+                .last_used_at
+                .map(|d| d.format("%Y-%m-%d %H:%M").to_string()),
+            limits: PatLimits::of(&t),
             id: t.id,
             name: t.name,
             is_active: t.is_active,
             created_at: t.created_at.format("%Y-%m-%d %H:%M").to_string(),
-            last_used_at: t
-                .last_used_at
-                .map(|d| d.format("%Y-%m-%d %H:%M").to_string()),
         })
         .collect())
 }
 
-#[server(CreateUserPat, "/api")]
-pub async fn create_user_pat(name: String) -> Result<CreatePatResult, ServerFnError> {
-    use crate::auth::token_service::TokenService;
-
+#[server(name = CreateUserPat, prefix = "/api", input = server_fn::codec::Json)]
+pub async fn create_user_pat(
+    name: String,
+    limits: Option<PatLimits>,
+) -> Result<CreatePatResult, ServerFnError> {
     let state = expect_context::<AppState>();
     let user = require_any_user(&state).await?;
-
-    let name = name.trim().to_string();
-    if name.is_empty() {
-        return Err(ServerFnError::new("PAT name cannot be empty"));
-    }
-
-    let raw_token = TokenService::generate_opaque_token();
-    let token_hash = TokenService::hash_token(&raw_token);
-    let id = uuid::Uuid::new_v4().to_string();
-
-    let token = crate::db::service_token_models::ServiceToken {
-        id: id.clone(),
-        name: name.clone(),
-        token_hash,
-        allowed_scopes: vec![],
-        token_type: "pat".to_string(),
-        user_id: Some(user.user_id.clone()),
-        can_write: false,
-        access_levels: None,
-        grants: None,
-        created_by: user.user_id.clone(),
-        created_at: chrono::Utc::now(),
-        last_used_at: None,
-        is_active: true,
-    };
+    let (token, raw_token) =
+        crate::api::pat::new_pat(Some(user.user_id.clone()), &user.user_id, &name, limits)
+            .map_err(credential_error)?;
+    let (id, name) = (token.id.clone(), token.name.clone());
 
     CredentialWriter::new(&state, &user, Channel::Web)
         .create(token)
@@ -182,6 +279,7 @@ pub async fn admin_list_pats(
                 .as_ref()
                 .and_then(|uid| email_map.get(uid).cloned());
             AdminPatInfo {
+                limits: PatLimits::of(&t),
                 id: t.id,
                 name: t.name,
                 is_active: t.is_active,
@@ -198,10 +296,11 @@ pub async fn admin_list_pats(
     Ok((items, total))
 }
 
-#[server(CreateMachinePat, "/api")]
-pub async fn create_machine_pat(name: String) -> Result<CreatePatResult, ServerFnError> {
-    use crate::auth::token_service::TokenService;
-
+#[server(name = CreateMachinePat, prefix = "/api", input = server_fn::codec::Json)]
+pub async fn create_machine_pat(
+    name: String,
+    limits: Option<PatLimits>,
+) -> Result<CreatePatResult, ServerFnError> {
     let state = expect_context::<AppState>();
     let admin = require_any_user(&state).await?;
     let writer = CredentialWriter::new(&state, &admin, Channel::Web);
@@ -210,34 +309,11 @@ pub async fn create_machine_pat(name: String) -> Result<CreatePatResult, ServerF
         .await
         .map_err(credential_error)?;
 
-    let name = name.trim().to_string();
-    if name.is_empty() {
-        return Err(ServerFnError::new("Token name cannot be empty"));
-    }
-
-    let raw_token = TokenService::generate_opaque_token();
-    let token_hash = TokenService::hash_token(&raw_token);
-    let id = uuid::Uuid::new_v4().to_string();
-
-    // A user-less PAT: not tied to any user account, so it survives the
-    // creator being demoted/removed. `access_levels = None` makes it a
-    // full-admin machine token — required today because the agent's MCP tools
-    // are admin-gated. Provision sparingly; a leak exposes the whole corpus.
-    let token = crate::db::service_token_models::ServiceToken {
-        id: id.clone(),
-        name: name.clone(),
-        token_hash,
-        allowed_scopes: vec![],
-        token_type: "pat".to_string(),
-        user_id: None,
-        can_write: true,
-        access_levels: None,
-        grants: None,
-        created_by: admin.user_id.clone(),
-        created_at: chrono::Utc::now(),
-        last_used_at: None,
-        is_active: true,
-    };
+    // A user-less PAT survives its creator being demoted or removed. Without
+    // limits it is full admin; a leak exposes the whole corpus.
+    let (token, raw_token) =
+        crate::api::pat::new_pat(None, &admin.user_id, &name, limits).map_err(credential_error)?;
+    let (id, name) = (token.id.clone(), token.name.clone());
 
     writer.create(token).await.map_err(credential_error)?;
 

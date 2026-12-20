@@ -15,6 +15,7 @@ use crate::app::{
 };
 #[allow(unused_imports)]
 use crate::auth::refresh_client::with_auth_retry;
+use crate::pages::pat_limits::{summary, PatLimitsPicker};
 
 // ── Admin PAT Manager ─────────────────────────────────────────────────────────
 
@@ -61,11 +62,13 @@ pub fn AdminPatManager() -> impl IntoView {
 
     // ── Machine-token creation (user-less PAT for the documentation agent) ──
     let machine_name = RwSignal::new(String::new());
+    let limits = RwSignal::new(None);
     let created = RwSignal::new(Option::<CreatePatResult>::None);
     let create_error = RwSignal::new(Option::<String>::None);
     let create_action = crate::components::browser_action(move |_: &()| async move {
         let name = machine_name.get_untracked();
-        match with_auth_retry(|| create_machine_pat(name.clone())).await {
+        let chosen = limits.get_untracked();
+        match with_auth_retry(|| create_machine_pat(name.clone(), chosen.clone())).await {
             Ok(result) => {
                 created.set(Some(result));
                 create_error.set(None);
@@ -82,9 +85,9 @@ pub fn AdminPatManager() -> impl IntoView {
             <div class="rounded-2xl border border-base-200 bg-base-100 p-5">
                 <h3 class="text-sm font-bold text-base-content/80">"Machine token (MCP)"</h3>
                 <p class="mt-1 text-xs leading-relaxed text-base-content/70">
-                    "A token not tied to any user account, for machine-to-machine access to the MCP endpoint (e.g. the documentation agent). It survives the creator being removed. "
-                    <span class="font-semibold text-warning">"It is full-admin"</span>
-                    " — provision sparingly and store it in a secret manager."
+                    "A token not tied to any user account, for machine-to-machine access to the MCP endpoint (e.g. the documentation agent). It survives the creator being removed. Limit it to what the agent needs: "
+                    <span class="font-semibold text-warning">"without limits it is full-admin"</span>
+                    ". Store it in a secret manager."
                 </p>
                 {move || create_error.get().map(|e| view! {
                     <div role="alert" class="alert alert-error mt-3 text-sm"><span>{e}</span></div>
@@ -122,6 +125,7 @@ pub fn AdminPatManager() -> impl IntoView {
                                 "Create"
                             </button>
                         </div>
+                        <PatLimitsPicker machine=true limits />
                     }.into_any(),
                 }}
             </div>
@@ -139,6 +143,7 @@ pub fn AdminPatManager() -> impl IntoView {
                                         <tr class="bg-base-200/50">
                                             <th>"Token name"</th>
                                             <th>"User"</th>
+                                            <th>"Limits"</th>
                                             <th>"Created"</th>
                                             <th>"Last used"</th>
                                             <th>"Status"</th>
@@ -149,22 +154,24 @@ pub fn AdminPatManager() -> impl IntoView {
                                         {if pats.is_empty() {
                                             view! {
                                                 <tr>
-                                                    <td colspan="6" class="text-center py-8 text-base-content/65">"No PATs found."</td>
+                                                    <td colspan="7" class="text-center py-8 text-base-content/65">"No PATs found."</td>
                                                 </tr>
                                             }.into_any()
                                         } else {
                                             pats.into_iter().map(|pat| {
                                                 let id = pat.id.clone();
                                                 let is_active = pat.is_active;
+                                                let limits = summary(pat.limits.as_ref(), pat.user_id.is_none());
                                                 view! {
                                                     <tr class=("opacity-40", !is_active)>
                                                         <td class="font-mono text-sm">{pat.name}</td>
                                                         <td class="text-sm">
                                                             {match pat.user_email {
                                                                 Some(email) => view! { <span>{email}</span> }.into_any(),
-                                                                None => view! { <span class="badge badge-ghost badge-xs">"admin-pat"</span> }.into_any(),
+                                                                None => view! { <span class="badge badge-ghost badge-xs">"machine"</span> }.into_any(),
                                                             }}
                                                         </td>
+                                                        <td class="text-xs text-base-content/70 min-w-48">{limits}</td>
                                                         <td class="text-sm text-base-content/70">{pat.created_at}</td>
                                                         <td class="text-sm text-base-content/70">
                                                             {pat.last_used_at.unwrap_or_else(|| "Never".to_string())}

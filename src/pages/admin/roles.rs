@@ -12,7 +12,7 @@ const ROLES: [(Role, &str); 6] = [
     (Role::Auditor, "Auditor"),
 ];
 
-pub(super) fn describe(grant: &Grant) -> String {
+pub(crate) fn describe(grant: &Grant) -> String {
     let name = ROLES
         .iter()
         .find(|r| r.0 == grant.role)

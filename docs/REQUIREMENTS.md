@@ -310,6 +310,13 @@ its grants. Grants must target a supported scope, not be expired and not
 repeat. Grants on a scope the owner does not hold are accepted but grant
 nothing. Bounds are fixed at creation; existing PATs are unchanged.
 
+The profile and the machine token form create limited tokens by default.
+They offer only what can take effect: a Super Admin sees every global role
+except Access Administrator and every non-system level; other users see
+their current, unexpired grants except Access Administrator, and their
+levels. Writing is offered only to owners who may write. Token lists show
+each token's limits, or that it has none.
+
 #### Source metadata writes
 
 Resolve each delegated target from the current registry or an exact document source ID.

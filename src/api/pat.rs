@@ -21,12 +21,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::credential_audit::{CredentialWriter, Holder};
 use crate::app::AppState;
-use crate::auth::authorization::Grant;
 use crate::auth::extractor::RequiredAuthUser;
 use crate::auth::token_service::TokenService;
 use crate::db::audit_repository::Channel;
 use crate::db::service_token_models::ServiceToken;
 use crate::error::AppError;
+pub use crate::server::pats::PatLimits;
 
 // ── Request / Response types ──────────────────────────────────────────────────
 
@@ -37,30 +37,6 @@ pub struct CreatePatRequest {
     /// Bound the token. Omit to inherit all of the owner's current rights.
     #[serde(default)]
     pub limits: Option<PatLimits>,
-}
-
-/// What a bounded PAT may do, always within its owner's current rights.
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
-pub struct PatLimits {
-    /// Administrative grants. Empty means none.
-    #[serde(default)]
-    pub grants: Vec<Grant>,
-    /// Readable access levels. Omit to read what the owner reads.
-    #[serde(default)]
-    pub access_levels: Option<Vec<String>>,
-    /// May create or update documents.
-    #[serde(default)]
-    pub can_write: bool,
-}
-
-impl PatLimits {
-    fn of(t: &ServiceToken) -> Option<Self> {
-        t.grants.as_ref().map(|grants| Self {
-            grants: grants.clone(),
-            access_levels: t.access_levels.clone(),
-            can_write: t.can_write,
-        })
-    }
 }
 
 #[derive(Debug, Serialize)]
@@ -126,6 +102,41 @@ pub struct TogglePatRequest {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+/// A new PAT and its raw value. `owner: None` is a machine PAT, which is
+/// full admin without `limits`. Validates the name and the limit grants.
+pub(crate) fn new_pat(
+    owner: Option<String>,
+    created_by: &str,
+    name: &str,
+    limits: Option<PatLimits>,
+) -> Result<(ServiceToken, String), AppError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::BadRequest("Token name cannot be empty".into()));
+    }
+    if let Some(limits) = &limits {
+        crate::api::roles::validate_grants(&limits.grants)?;
+    }
+    let raw_token = TokenService::generate_opaque_token();
+    let machine = owner.is_none();
+    let token = ServiceToken {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: name.to_string(),
+        token_hash: TokenService::hash_token(&raw_token),
+        allowed_scopes: vec![],
+        token_type: "pat".to_string(),
+        user_id: owner,
+        can_write: limits.as_ref().map_or(machine, |l| l.can_write),
+        access_levels: limits.as_ref().and_then(|l| l.access_levels.clone()),
+        grants: limits.map(|l| l.grants),
+        created_by: created_by.to_string(),
+        created_at: Utc::now(),
+        last_used_at: None,
+        is_active: true,
+    };
+    Ok((token, raw_token))
+}
+
 fn to_pat_summary(t: &ServiceToken) -> PatSummary {
     PatSummary {
         id: t.id.clone(),
@@ -157,34 +168,13 @@ pub async fn create_user_pat_handler(
     RequiredAuthUser(user): RequiredAuthUser,
     Json(req): Json<CreatePatRequest>,
 ) -> Result<(StatusCode, Json<CreatePatResponse>), AppError> {
-    let name = req.name.trim().to_string();
-    if name.is_empty() {
-        return Err(AppError::BadRequest("PAT name cannot be empty".into()));
-    }
-    if let Some(limits) = &req.limits {
-        crate::api::roles::validate_grants(&limits.grants)?;
-    }
-
-    let raw_token = TokenService::generate_opaque_token();
-    let token_hash = TokenService::hash_token(&raw_token);
-    let id = uuid::Uuid::new_v4().to_string();
-    let now = Utc::now();
-
-    let token = ServiceToken {
-        id: id.clone(),
-        name: name.clone(),
-        token_hash,
-        allowed_scopes: vec![],
-        token_type: "pat".to_string(),
-        user_id: Some(user.user_id.clone()),
-        can_write: req.limits.as_ref().is_some_and(|l| l.can_write),
-        access_levels: req.limits.as_ref().and_then(|l| l.access_levels.clone()),
-        grants: req.limits.map(|l| l.grants),
-        created_by: user.user_id.clone(),
-        created_at: now,
-        last_used_at: None,
-        is_active: true,
-    };
+    let (token, raw_token) = new_pat(
+        Some(user.user_id.clone()),
+        &user.user_id,
+        &req.name,
+        req.limits,
+    )?;
+    let (id, name, now) = (token.id.clone(), token.name.clone(), token.created_at);
 
     CredentialWriter::new(&state, &user, Channel::Rest)
         .create(token)
@@ -292,4 +282,44 @@ pub async fn admin_toggle_pat_handler(
         .set_active(&id, req.active, Holder::AdminPat)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod new_pat_tests {
+    use super::*;
+    use crate::auth::authorization::{Role, Scope};
+
+    #[test]
+    fn machine_tokens_without_limits_stay_full_admin_and_limits_are_copied() {
+        let (machine, raw) = new_pat(None, "root", " agent ", None).unwrap();
+        assert_eq!(machine.name, "agent");
+        assert_eq!(machine.token_hash, TokenService::hash_token(&raw));
+        assert!(machine.can_write && machine.grants.is_none() && machine.access_levels.is_none());
+
+        let (own, _) = new_pat(Some("alice".into()), "alice", "laptop", None).unwrap();
+        assert!(!own.can_write && own.grants.is_none());
+
+        let grant = |role, scope| crate::auth::authorization::Grant {
+            role,
+            scope,
+            expires_at: None,
+        };
+        let limits = PatLimits {
+            grants: vec![grant(Role::FeedbackManager, Scope::Global)],
+            access_levels: Some(vec!["internal".into()]),
+            can_write: false,
+        };
+        let (bounded, _) = new_pat(None, "root", "agent", Some(limits.clone())).unwrap();
+        assert_eq!(PatLimits::of(&bounded), Some(limits));
+
+        assert!(new_pat(None, "root", "  ", None).is_err());
+        let bad = PatLimits {
+            grants: vec![grant(Role::PlatformOperator, Scope::Source("a".into()))],
+            ..PatLimits::default()
+        };
+        assert!(matches!(
+            new_pat(None, "root", "agent", Some(bad)),
+            Err(AppError::BadRequest(_))
+        ));
+    }
 }

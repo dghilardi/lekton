@@ -90,6 +90,15 @@ mod tests {
 
     #[async_trait]
     impl ServiceTokenRepository for StubTokens {
+        async fn limit_unlimited_pat(
+            &self,
+            _: &str,
+            _: &[crate::auth::authorization::Grant],
+            _: Option<&[String]>,
+            _: bool,
+        ) -> Result<bool, AppError> {
+            unimplemented!()
+        }
         async fn create(&self, token: ServiceToken) -> Result<(), AppError> {
             self.0.lock().unwrap().push(token);
             Ok(())

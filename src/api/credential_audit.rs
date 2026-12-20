@@ -13,6 +13,7 @@ use crate::db::service_token_models::ServiceToken;
 use crate::db::service_token_repository::ServiceTokenRepository;
 use crate::db::user_repository::UserRepository;
 use crate::error::AppError;
+use crate::server::pats::{admin_limit_options, delegable_grants, PatLimitOptions, PatLimits};
 use chrono::Utc;
 
 fn kind(token: &ServiceToken) -> CredentialKind {
@@ -26,9 +27,15 @@ fn kind(token: &ServiceToken) -> CredentialKind {
 fn outcome(result: &Result<(), AppError>) -> Outcome {
     match result {
         Ok(()) => Outcome::Applied,
-        Err(AppError::Forbidden(_) | AppError::NotFound(_)) => Outcome::Denied,
-        Err(AppError::BadRequest(_)) => Outcome::Rejected,
-        Err(_) => Outcome::Unknown,
+        Err(error) => error_outcome(error),
+    }
+}
+
+fn error_outcome(error: &AppError) -> Outcome {
+    match error {
+        AppError::Forbidden(_) | AppError::NotFound(_) => Outcome::Denied,
+        AppError::BadRequest(_) => Outcome::Rejected,
+        _ => Outcome::Unknown,
     }
 }
 
@@ -127,6 +134,32 @@ impl<'a> CredentialWriter<'a> {
         .await
     }
 
+    /// Give a PAT without limits `limits`. `Ok(false)` (recorded as a
+    /// conflict) when it already has limits or no longer exists.
+    pub async fn limit(&self, token: &ServiceToken, limits: &PatLimits) -> Result<bool, AppError> {
+        let mut event = self.event(CredentialOperation::Limit);
+        describe(&mut event, token);
+        let result = async {
+            self.request(&event).await?;
+            self.tokens
+                .limit_unlimited_pat(
+                    &token.id,
+                    &limits.grants,
+                    limits.access_levels.as_deref(),
+                    limits.can_write,
+                )
+                .await
+        }
+        .await;
+        let recorded = match &result {
+            Ok(true) => Outcome::Applied,
+            Ok(false) => Outcome::Conflict,
+            Err(error) => error_outcome(error),
+        };
+        self.record(event, recorded).await;
+        result
+    }
+
     async fn change<F, Fut>(
         &self,
         id: &str,
@@ -191,9 +224,13 @@ impl<'a> CredentialWriter<'a> {
     }
 
     async fn finish(&self, event: CredentialEvent, result: &Result<(), AppError>) {
+        self.record(event, outcome(result)).await
+    }
+
+    async fn record(&self, event: CredentialEvent, outcome: Outcome) {
         let event = CredentialEvent {
             timestamp: Utc::now(),
-            outcome: outcome(result),
+            outcome,
             ..event
         };
         // Failure here must not cause callers to replay a committed operation.
@@ -207,6 +244,99 @@ fn describe(event: &mut CredentialEvent, token: &ServiceToken) {
     event.credential_id = Some(token.id.clone());
     event.credential_kind = Some(kind(token));
     event.target_user_id = token.user_id.clone();
+}
+
+/// Limits that keep a PAT without limits working as before. An
+/// administrator's token and a full-admin machine token get `admin`, which
+/// lists every level because a token never acts as an administrator. A
+/// scoped machine token keeps its levels. A user's token gets the owner's
+/// current `grants`, and reads and writes as the owner.
+fn limits_for(token: &ServiceToken, owner: Owner, admin: &PatLimitOptions) -> PatLimits {
+    match owner {
+        Owner::Admin => PatLimits {
+            grants: admin.grants.clone(),
+            access_levels: Some(admin.access_levels.clone()),
+            can_write: true,
+        },
+        Owner::None => match &token.access_levels {
+            Some(levels) => PatLimits {
+                grants: vec![],
+                access_levels: Some(levels.clone()),
+                can_write: token.can_write,
+            },
+            None => limits_for(token, Owner::Admin, admin),
+        },
+        Owner::User(grants) => PatLimits {
+            grants,
+            access_levels: None,
+            can_write: true,
+        },
+    }
+}
+
+enum Owner {
+    /// A machine token.
+    None,
+    Admin,
+    /// A user's current grants, or none when the user no longer exists.
+    User(Vec<crate::auth::authorization::Grant>),
+}
+
+/// Give every PAT without limits, active or not, the limits that keep it
+/// working (see [`limits_for`]). Run at startup while
+/// `mcp.allow_unlimited_pats` is `false`. Converted tokens keep their limits,
+/// so a later run changes nothing. Each conversion is audited; a token that
+/// fails stays blocked and is retried at the next start. Returns how many
+/// tokens were converted.
+pub async fn limit_unlimited_pats(state: &AppState) -> Result<usize, AppError> {
+    const PAGE: u64 = 100;
+    let mut tokens = Vec::new();
+    for page in 1.. {
+        let (batch, total) = state
+            .service_token_repo
+            .list_pats_paginated(page, PAGE)
+            .await?;
+        let done = batch.is_empty() || page * PAGE >= total;
+        tokens.extend(batch.into_iter().filter(|t| t.grants.is_none()));
+        if done {
+            break;
+        }
+    }
+    if tokens.is_empty() {
+        return Ok(0);
+    }
+
+    let admin = admin_limit_options(state.access_level_repo.list_all().await?);
+    let system = AuthenticatedUser {
+        user_id: "system".into(),
+        email: "system@lekton".into(),
+        name: None,
+        is_admin: false,
+    };
+    let writer = CredentialWriter::new(state, &system, Channel::System);
+    let mut converted = 0;
+    for token in tokens {
+        let owner = match token.user_id.as_deref() {
+            None => Owner::None,
+            Some(id) => match state.user_repo.find_user_by_id(id).await? {
+                Some(user) if user.is_admin => Owner::Admin,
+                Some(_) => Owner::User(delegable_grants(
+                    state.role_repo.for_user(id).await?.grants,
+                    Utc::now(),
+                )),
+                None => Owner::User(vec![]),
+            },
+        };
+        match writer
+            .limit(&token, &limits_for(&token, owner, &admin))
+            .await
+        {
+            Ok(true) => converted += 1,
+            Ok(false) => {}
+            Err(error) => tracing::error!(token_id = %token.id, %error, "Cannot limit token"),
+        }
+    }
+    Ok(converted)
 }
 
 #[cfg(test)]
@@ -310,6 +440,22 @@ mod tests {
         async fn delete_pat(&self, id: &str, _: &str) -> Result<(), AppError> {
             self.0.lock().unwrap().retain(|t| t.id != id);
             Ok(())
+        }
+        async fn limit_unlimited_pat(
+            &self,
+            id: &str,
+            grants: &[crate::auth::authorization::Grant],
+            access_levels: Option<&[String]>,
+            can_write: bool,
+        ) -> Result<bool, AppError> {
+            let mut tokens = self.0.lock().unwrap();
+            let Some(token) = tokens.iter_mut().find(|t| t.id == id && t.grants.is_none()) else {
+                return Ok(false);
+            };
+            token.grants = Some(grants.to_vec());
+            token.access_levels = access_levels.map(<[String]>::to_vec);
+            token.can_write = can_write;
+            Ok(true)
         }
     }
 
@@ -567,5 +713,111 @@ mod tests {
         );
         let dump = serde_json::to_string(&*events).unwrap();
         assert!(!dump.contains(&raw_secret), "raw secret leaked: {dump}");
+    }
+
+    #[test]
+    fn limits_keep_each_legacy_token_working_without_administration() {
+        use crate::auth::authorization::{Grant, Role, Scope};
+        let grant = |role| Grant {
+            role,
+            scope: Scope::Global,
+            expires_at: None,
+        };
+        let admin = PatLimitOptions {
+            grants: vec![grant(Role::Auditor)],
+            access_levels: vec!["public".into(), "internal".into()],
+            can_write: true,
+            unlimited: false,
+        };
+        let user_pat = token("u", Some("alice"), "pat");
+        let full = PatLimits {
+            grants: admin.grants.clone(),
+            access_levels: Some(admin.access_levels.clone()),
+            can_write: true,
+        };
+
+        // An administrator's token lists every level instead of following the owner.
+        assert_eq!(limits_for(&user_pat, Owner::Admin, &admin), full);
+        // A user's token keeps the owner's grants, reads and writes as the owner.
+        let mine = vec![grant(Role::FeedbackManager)];
+        assert_eq!(
+            limits_for(&user_pat, Owner::User(mine.clone()), &admin),
+            PatLimits {
+                grants: mine,
+                access_levels: None,
+                can_write: true,
+            }
+        );
+        // A full-admin machine token gets what a Super Admin can delegate.
+        let machine = token("m", None, "pat");
+        assert_eq!(limits_for(&machine, Owner::None, &admin), full);
+        // A scoped machine token keeps its levels and write flag, with no roles.
+        let scoped = ServiceToken {
+            access_levels: Some(vec!["internal".into()]),
+            can_write: true,
+            ..token("s", None, "pat")
+        };
+        assert_eq!(
+            limits_for(&scoped, Owner::None, &admin),
+            PatLimits {
+                grants: vec![],
+                access_levels: Some(vec!["internal".into()]),
+                can_write: true,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn limiting_a_token_is_audited_and_happens_once() {
+        let (audit, tokens) = (Audit::default(), Tokens::default());
+        tokens
+            .0
+            .lock()
+            .unwrap()
+            .push(token("t1", Some("alice"), "pat"));
+        let users = users_with_admin("alice", false);
+        let system = user("system", false);
+        let w = writer(&audit, &tokens, &users, &system);
+        let limits = PatLimits::default();
+
+        let legacy = token("t1", Some("alice"), "pat");
+        assert!(w.limit(&legacy, &limits).await.unwrap());
+        assert_eq!(tokens.0.lock().unwrap()[0].grants, Some(vec![]));
+        // A second run finds limits already set and changes nothing.
+        assert!(!w.limit(&legacy, &limits).await.unwrap());
+        assert_eq!(
+            outcomes(&audit),
+            [
+                Outcome::Requested,
+                Outcome::Applied,
+                Outcome::Requested,
+                Outcome::Conflict
+            ]
+        );
+        assert!(audit
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|e| e.operation == CredentialOperation::Limit
+                && e.credential_id.as_deref() == Some("t1")
+                && e.target_user_id.as_deref() == Some("alice")));
+
+        // Without the intent on record, the token is not changed.
+        let failing = Audit {
+            fail: true,
+            ..Audit::default()
+        };
+        tokens
+            .0
+            .lock()
+            .unwrap()
+            .push(token("t2", Some("alice"), "pat"));
+        let w = writer(&failing, &tokens, &users, &system);
+        assert!(w
+            .limit(&token("t2", Some("alice"), "pat"), &limits)
+            .await
+            .is_err());
+        assert!(tokens.0.lock().unwrap()[1].grants.is_none());
     }
 }

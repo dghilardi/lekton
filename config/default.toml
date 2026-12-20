@@ -170,7 +170,8 @@ session_keep_alive_secs = 300
 # Resume cache lifetime for completed request streams in stateful mode.
 completed_cache_ttl_secs = 60
 # Accept and create PATs without limits (legacy user PATs, full-admin machine
-# PATs). Set to false after replacing them with limited tokens.
+# PATs). Set to false to give the existing ones limits at the next start and
+# stop creating new ones.
 allow_unlimited_pats = true
 
 [rag]

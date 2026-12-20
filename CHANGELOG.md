@@ -50,7 +50,7 @@ All notable changes to this project will be documented in this file.
 
 - Global Content Managers can create and edit hand-authored pages in the editor, within the levels they can read: **Create Page** in the account menu and **Edit** on those pages. Changing a page's level, and browsing or deleting every asset, stay with Super Admins. Each save appears in the Audit Log under **Pages**.
 
-- `mcp.allow_unlimited_pats` (`LKN__MCP__ALLOW_UNLIMITED_PATS`, default `true`) retires PATs without limits. Set to `false`, MCP rejects them, REST and the web forms refuse to create them, and token lists mark them **Blocked**. Existing records are not changed.
+- `mcp.allow_unlimited_pats` (`LKN__MCP__ALLOW_UNLIMITED_PATS`, default `true`) retires PATs without limits. Set to `false`, Lekton gives each existing one, once at startup and with an audit event, the limits that keep it working: its owner's roles, or every global role and non-system level for an administrator's or a full-admin machine token. REST and the web forms then refuse to create tokens without limits.
 
 - Create limited tokens from the profile and the admin machine-token form, which now default to **Only what I choose**: pick roles, readable levels and writing from what you hold. Both token lists show each token's limits. The token-created notice wraps the MCP command on narrow screens.
 

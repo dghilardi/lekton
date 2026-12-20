@@ -902,3 +902,59 @@ async fn disabling_unlimited_pats_rejects_them_and_their_creation() {
         .await
         .assert_status(axum::http::StatusCode::CREATED);
 }
+
+#[tokio::test]
+async fn disabling_unlimited_pats_gives_them_limits_once() {
+    let mut env = TestEnv::start().await;
+    env.app_state.allow_unlimited_pats = false;
+    let server = mcp_server(&env);
+    env.create_test_user("agent", "agent@test.com", false).await;
+    env.create_test_user("root", "root@test.com", true).await;
+    set_grants(&env, vec![grant(Scope::Global)]).await;
+    let user = issue_pat(&env, "user", Some("agent".into()), None, None).await;
+    let admin = issue_pat(&env, "admin", Some("root".into()), None, None).await;
+    let machine = issue_pat(&env, "machine", None, None, None).await;
+    denied_unauthorized(&server, &user).await;
+
+    let limit = || lekton::api::pat::limit_unlimited_pats(&env.app_state);
+    assert_eq!(limit().await.unwrap(), 3);
+    // The owner's grant, and the global roles for admin and machine tokens.
+    for token in [&user, &admin, &machine] {
+        call(&server, token, LIST, json!({})).await.unwrap();
+    }
+    let stored = env
+        .service_token_repo
+        .find_by_name("user")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.grants, Some(vec![grant(Scope::Global)]));
+    assert!(stored.access_levels.is_none() && stored.can_write);
+    let stored = env
+        .service_token_repo
+        .find_by_name("admin")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.grants.unwrap().len(), 5);
+
+    // Converted tokens keep their limits: a later start changes nothing.
+    assert_eq!(limit().await.unwrap(), 0);
+    let applied = env
+        .db
+        .collection::<Record>("audit_events")
+        .count_documents(doc! {"operation": "limit", "outcome": "applied", "channel": "system"})
+        .await
+        .unwrap();
+    assert_eq!(applied, 3);
+}
+
+async fn denied_unauthorized(server: &TestServer, token: &str) {
+    server
+        .post("/mcp")
+        .authorization_bearer(token)
+        .add_header("accept", "application/json, text/event-stream")
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+        .await
+        .assert_status(axum::http::StatusCode::UNAUTHORIZED);
+}

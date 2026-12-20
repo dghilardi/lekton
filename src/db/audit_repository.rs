@@ -96,6 +96,8 @@ pub enum CredentialOperation {
     Activate,
     Deactivate,
     Delete,
+    /// Give a token without limits the limits that keep it working.
+    Limit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +184,8 @@ pub struct RoleChange {
 pub enum Channel {
     Rest,
     Web,
+    /// Lekton itself, e.g. at startup.
+    System,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

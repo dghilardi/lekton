@@ -819,6 +819,15 @@ mod tests {
 
     #[async_trait]
     impl ServiceTokenRepository for MockServiceTokenRepo {
+        async fn limit_unlimited_pat(
+            &self,
+            _: &str,
+            _: &[crate::auth::authorization::Grant],
+            _: Option<&[String]>,
+            _: bool,
+        ) -> Result<bool, AppError> {
+            unimplemented!()
+        }
         async fn create(&self, _: ServiceToken) -> Result<(), AppError> {
             unimplemented!()
         }

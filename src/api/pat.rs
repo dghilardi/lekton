@@ -19,6 +19,7 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+pub use crate::api::credential_audit::limit_unlimited_pats;
 use crate::api::credential_audit::{CredentialWriter, Holder};
 use crate::app::AppState;
 use crate::auth::extractor::RequiredAuthUser;

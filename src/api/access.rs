@@ -286,6 +286,7 @@ fn channel_name(channel: Channel) -> &'static str {
     match channel {
         Channel::Web => "web",
         Channel::Rest => "rest",
+        Channel::System => "system",
     }
 }
 

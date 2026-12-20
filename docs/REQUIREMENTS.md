@@ -317,6 +317,14 @@ their current, unexpired grants except Access Administrator, and their
 levels. Writing is offered only to owners who may write. Token lists show
 each token's limits, or that it has none.
 
+Tokens without limits are migrated by configuration, not by rewriting
+records. `mcp.allow_unlimited_pats` defaults to `true`, so upgrades change
+nothing. A Super Admin replaces the tokens that are still needed with limited
+ones, then sets it to `false`. MCP then rejects every PAT without limits
+(legacy user PATs and full-admin machine PATs) with 401, REST and the web
+forms refuse to create one, the forms stop offering it, and token lists mark
+the remaining ones **Blocked**. Setting it back to `true` restores them.
+
 #### Source metadata writes
 
 Resolve each delegated target from the current registry or an exact document source ID.

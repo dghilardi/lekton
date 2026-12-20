@@ -103,19 +103,27 @@ pub struct TogglePatRequest {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 /// A new PAT and its raw value. `owner: None` is a machine PAT, which is
-/// full admin without `limits`. Validates the name and the limit grants.
+/// full admin without `limits`. Validates the name and the limit grants, and
+/// refuses a token without limits unless `allow_unlimited`.
 pub(crate) fn new_pat(
     owner: Option<String>,
     created_by: &str,
     name: &str,
     limits: Option<PatLimits>,
+    allow_unlimited: bool,
 ) -> Result<(ServiceToken, String), AppError> {
     let name = name.trim();
     if name.is_empty() {
         return Err(AppError::BadRequest("Token name cannot be empty".into()));
     }
-    if let Some(limits) = &limits {
-        crate::api::roles::validate_grants(&limits.grants)?;
+    match &limits {
+        Some(limits) => crate::api::roles::validate_grants(&limits.grants)?,
+        None if !allow_unlimited => {
+            return Err(AppError::BadRequest(
+                "Tokens without limits are disabled; choose the token's limits".into(),
+            ))
+        }
+        None => {}
     }
     let raw_token = TokenService::generate_opaque_token();
     let machine = owner.is_none();
@@ -173,6 +181,7 @@ pub async fn create_user_pat_handler(
         &user.user_id,
         &req.name,
         req.limits,
+        state.allow_unlimited_pats,
     )?;
     let (id, name, now) = (token.id.clone(), token.name.clone(), token.created_at);
 
@@ -291,12 +300,12 @@ mod new_pat_tests {
 
     #[test]
     fn machine_tokens_without_limits_stay_full_admin_and_limits_are_copied() {
-        let (machine, raw) = new_pat(None, "root", " agent ", None).unwrap();
+        let (machine, raw) = new_pat(None, "root", " agent ", None, true).unwrap();
         assert_eq!(machine.name, "agent");
         assert_eq!(machine.token_hash, TokenService::hash_token(&raw));
         assert!(machine.can_write && machine.grants.is_none() && machine.access_levels.is_none());
 
-        let (own, _) = new_pat(Some("alice".into()), "alice", "laptop", None).unwrap();
+        let (own, _) = new_pat(Some("alice".into()), "alice", "laptop", None, true).unwrap();
         assert!(!own.can_write && own.grants.is_none());
 
         let grant = |role, scope| crate::auth::authorization::Grant {
@@ -309,16 +318,20 @@ mod new_pat_tests {
             access_levels: Some(vec!["internal".into()]),
             can_write: false,
         };
-        let (bounded, _) = new_pat(None, "root", "agent", Some(limits.clone())).unwrap();
+        let (bounded, _) = new_pat(None, "root", "agent", Some(limits.clone()), false).unwrap();
         assert_eq!(PatLimits::of(&bounded), Some(limits));
 
-        assert!(new_pat(None, "root", "  ", None).is_err());
+        assert!(new_pat(None, "root", "  ", None, true).is_err());
         let bad = PatLimits {
             grants: vec![grant(Role::PlatformOperator, Scope::Source("a".into()))],
             ..PatLimits::default()
         };
         assert!(matches!(
-            new_pat(None, "root", "agent", Some(bad)),
+            new_pat(None, "root", "agent", Some(bad), true),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            new_pat(Some("alice".into()), "alice", "laptop", None, false),
             Err(AppError::BadRequest(_))
         ));
     }

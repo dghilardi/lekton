@@ -231,6 +231,7 @@ impl TestEnv {
             prompt_version_repo: prompt_version_repo.clone(),
             user_prompt_preference_repo: user_prompt_preference_repo.clone(),
             demo_mode: true,
+            allow_unlimited_pats: true,
             leptos_options,
             audit_repo: Arc::new(lekton::db::audit_repository::MongoAuditRepository::new(
                 &mongo_db,
@@ -611,6 +612,7 @@ pub fn server_without_search(env: &TestEnv) -> axum_test::TestServer {
         prompt_version_repo: env.prompt_version_repo.clone(),
         user_prompt_preference_repo: env.user_prompt_preference_repo.clone(),
         demo_mode: true,
+        allow_unlimited_pats: true,
         leptos_options,
         audit_repo: env.app_state.audit_repo.clone(),
         role_repo: env.app_state.role_repo.clone(),

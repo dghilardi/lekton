@@ -60,21 +60,67 @@ async fn recompute_for_level(
     );
 
     for user in affected_users {
-        let new_effective = access_level_repo
-            .compute_effective_levels(&user.assigned_access_levels)
+        let new_effective = compute_effective_from_levels(&user.assigned_access_levels, &levels);
+        let updated = user_repo
+            .update_user_effective_levels(&user.id, &user.assigned_access_levels, new_effective)
             .await?;
-
-        user_repo
-            .update_user_effective_levels(&user.id, new_effective)
-            .await?;
+        if !updated {
+            // Assignments changed concurrently (e.g., an admin revoked a level).
+            // Reload once and recompute against the current assignments without
+            // overwriting newer edits.
+            if let Some(fresh) = user_repo.find_user_by_id(&user.id).await? {
+                let fresh_effective =
+                    compute_effective_from_levels(&fresh.assigned_access_levels, &levels);
+                let _ = user_repo
+                    .update_user_effective_levels(
+                        &fresh.id,
+                        &fresh.assigned_access_levels,
+                        fresh_effective,
+                    )
+                    .await?;
+            }
+        }
     }
 
     Ok(())
 }
 
+/// Compute transitive effective access levels in-memory from an already-loaded
+/// catalog snapshot (avoiding N+1 full catalog queries inside the recompute loop).
+fn compute_effective_from_levels(
+    roots: &[String],
+    levels: &[crate::db::auth_models::AccessLevelEntity],
+) -> Vec<String> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    let parents: HashMap<&str, &[String]> = levels
+        .iter()
+        .map(|l| (l.name.as_str(), l.inherits_from.as_slice()))
+        .collect();
+
+    let mut effective: HashSet<String> = HashSet::new();
+    let mut queue: VecDeque<String> = roots.iter().cloned().collect();
+
+    while let Some(current) = queue.pop_front() {
+        if effective.insert(current.clone()) {
+            if let Some(inherited) = parents.get(current.as_str()) {
+                for parent in *inherited {
+                    if !effective.contains(parent) {
+                        queue.push_back(parent.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut result: Vec<String> = effective.into_iter().collect();
+    result.sort();
+    result
+}
+
 /// `changed` plus every level that inherits from it, directly or through
 /// other levels, in the current hierarchy.
-fn levels_inheriting(
+pub(crate) fn levels_inheriting(
     changed: &str,
     levels: &[crate::db::auth_models::AccessLevelEntity],
 ) -> Vec<String> {
@@ -267,13 +313,18 @@ mod tests {
         async fn update_user_effective_levels(
             &self,
             user_id: &str,
+            expected_assigned: &[String],
             effective: Vec<String>,
-        ) -> Result<(), AppError> {
+        ) -> Result<bool, AppError> {
             let mut users = self.users.lock().unwrap();
-            if let Some(u) = users.iter_mut().find(|u| u.id == user_id) {
+            if let Some(u) = users
+                .iter_mut()
+                .find(|u| u.id == user_id && u.assigned_access_levels == expected_assigned)
+            {
                 u.effective_access_levels = effective;
+                return Ok(true);
             }
-            Ok(())
+            Ok(false)
         }
         async fn list_users_with_assigned_level(
             &self,
@@ -351,13 +402,14 @@ mod tests {
 
         // Effective sets computed before the change.
         let user_repo = MockUserRepo::with_user("u1", vec!["cloud-dev".to_string()]);
-        user_repo
+        assert!(user_repo
             .update_user_effective_levels(
                 "u1",
+                &["cloud-dev".into()],
                 vec!["cloud-dev".into(), "developer".into(), "internal".into()],
             )
             .await
-            .unwrap();
+            .unwrap());
         user_repo
             .create_user(User {
                 id: "u2".to_string(),
@@ -381,5 +433,31 @@ mod tests {
         );
         let other = user_repo.find_user_by_id("u2").await.unwrap().unwrap();
         assert_eq!(other.effective_access_levels, vec!["stale-but-untouched"]);
+    }
+
+    #[tokio::test]
+    async fn test_recompute_does_not_restore_concurrently_revoked_access() {
+        let user_repo = MockUserRepo::with_user("u1", vec!["cloud-dev".to_string()]);
+        let stale_assigned = vec!["cloud-dev".to_string()];
+
+        // Admin concurrently revokes cloud-dev from u1.
+        {
+            let mut users = user_repo.users.lock().unwrap();
+            users[0].assigned_access_levels.clear();
+            users[0].effective_access_levels.clear();
+        }
+
+        // Stale recompute attempt with old assigned levels must be rejected by CAS.
+        let applied = user_repo
+            .update_user_effective_levels(
+                "u1",
+                &stale_assigned,
+                vec!["cloud-dev".into(), "secrets".into()],
+            )
+            .await
+            .unwrap();
+        assert!(!applied);
+        let user = user_repo.find_user_by_id("u1").await.unwrap().unwrap();
+        assert!(user.effective_access_levels.is_empty());
     }
 }

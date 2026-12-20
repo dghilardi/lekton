@@ -6,9 +6,11 @@ use crate::api::credential_audit::{CredentialWriter, Holder};
 #[cfg(feature = "ssr")]
 use crate::app::AppState;
 #[cfg(feature = "ssr")]
+use crate::auth::guard::require_live_administrator;
+#[cfg(feature = "ssr")]
 use crate::db::audit_repository::Channel;
 #[cfg(feature = "ssr")]
-use crate::server::{require_admin_user, require_any_user};
+use crate::server::require_any_user;
 
 /// Keep refusal messages, including the admin sentinel; hide storage errors.
 #[cfg(feature = "ssr")]
@@ -149,7 +151,10 @@ pub async fn admin_list_pats(
     per_page: u64,
 ) -> Result<(Vec<AdminPatInfo>, u64), ServerFnError> {
     let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
+    let user = require_any_user(&state).await?;
+    require_live_administrator(&state, &user)
+        .await
+        .map_err(credential_error)?;
 
     let per_page = per_page.clamp(1, 100);
     let (tokens, total) = state

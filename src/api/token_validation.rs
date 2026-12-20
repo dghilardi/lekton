@@ -44,6 +44,10 @@ pub async fn resolve_service_token(
         .await?
         .ok_or_else(|| AppError::Auth("Invalid service token".into()))?;
 
+    if token.is_pat() {
+        return Err(AppError::Auth("Invalid service token".into()));
+    }
+
     if !token.is_active {
         return Err(AppError::Auth("Service token is deactivated".into()));
     }
@@ -70,4 +74,123 @@ pub async fn validate_service_token(
     resolve_service_token(service_token_repo, legacy_token, raw_token)
         .await
         .map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::token_service::TokenService;
+    use crate::db::service_token_models::ServiceToken;
+    use async_trait::async_trait;
+    use chrono::Utc;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct StubTokens(Mutex<Vec<ServiceToken>>);
+
+    #[async_trait]
+    impl ServiceTokenRepository for StubTokens {
+        async fn create(&self, token: ServiceToken) -> Result<(), AppError> {
+            self.0.lock().unwrap().push(token);
+            Ok(())
+        }
+        async fn find_by_hash(&self, token_hash: &str) -> Result<Option<ServiceToken>, AppError> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|t| t.token_hash == token_hash)
+                .cloned())
+        }
+        async fn find_by_name(&self, _: &str) -> Result<Option<ServiceToken>, AppError> {
+            unreachable!()
+        }
+        async fn find_by_id(&self, _: &str) -> Result<Option<ServiceToken>, AppError> {
+            unreachable!()
+        }
+        async fn list_all(&self) -> Result<Vec<ServiceToken>, AppError> {
+            unreachable!()
+        }
+        async fn deactivate(&self, _: &str) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn touch_last_used(&self, _: &str) -> Result<(), AppError> {
+            Ok(())
+        }
+        async fn check_scope_overlap(
+            &self,
+            _: &[String],
+            _: Option<&str>,
+        ) -> Result<bool, AppError> {
+            unreachable!()
+        }
+        async fn set_active(&self, _: &str, _: bool) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn list_by_user_id(&self, _: &str) -> Result<Vec<ServiceToken>, AppError> {
+            unreachable!()
+        }
+        async fn list_pats_paginated(
+            &self,
+            _: u64,
+            _: u64,
+        ) -> Result<(Vec<ServiceToken>, u64), AppError> {
+            unreachable!()
+        }
+        async fn delete_pat(&self, _: &str, _: &str) -> Result<(), AppError> {
+            unreachable!()
+        }
+    }
+
+    fn make_token(
+        raw: &str,
+        token_type: &str,
+        user_id: Option<&str>,
+        can_write: bool,
+    ) -> ServiceToken {
+        ServiceToken {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: format!("{token_type}-tok"),
+            token_hash: TokenService::hash_token(raw),
+            allowed_scopes: vec!["*".into()],
+            token_type: token_type.into(),
+            user_id: user_id.map(Into::into),
+            can_write,
+            access_levels: None,
+            grants: None,
+            created_by: "admin".into(),
+            created_at: Utc::now(),
+            last_used_at: None,
+            is_active: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_service_token_rejects_user_and_machine_pats() {
+        let repo = StubTokens::default();
+        repo.create(make_token("svc-secret", "service", None, true))
+            .await
+            .unwrap();
+        repo.create(make_token("machine-pat", "pat", None, true))
+            .await
+            .unwrap();
+        repo.create(make_token("user-pat", "pat", Some("alice"), true))
+            .await
+            .unwrap();
+
+        let svc = resolve_service_token(&repo, None, "svc-secret")
+            .await
+            .unwrap();
+        assert_eq!(svc.name, "service-tok");
+        assert!(svc.can_write);
+
+        for pat in ["machine-pat", "user-pat"] {
+            let err = resolve_service_token(&repo, None, pat).await;
+            assert!(
+                matches!(err, Err(AppError::Auth(_))),
+                "PAT '{pat}' must be rejected as a service token"
+            );
+        }
+    }
 }

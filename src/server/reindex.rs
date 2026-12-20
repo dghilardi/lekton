@@ -239,6 +239,12 @@ pub async fn get_schema_endpoint_reindex_status() -> Result<ReindexStatus, Serve
     use std::sync::atomic::Ordering;
     let state = expect_context::<AppState>();
     let authority = require_reindex(&state, Permission::SchemasReindex).await?;
+    if !state.features.schema_registry {
+        return Ok(ReindexStatus {
+            enabled: false,
+            ..Default::default()
+        });
+    }
     let reindex = &state.schema_endpoint_reindex_state;
     let (failed, skipped, last_error) = reindex.outcome.snapshot();
     let last_error = authority.reindex_error(last_error);
@@ -257,6 +263,9 @@ pub async fn trigger_schema_endpoint_reindex() -> Result<String, ServerFnError> 
     use std::sync::atomic::Ordering;
     let state = expect_context::<AppState>();
     require_reindex(&state, Permission::SchemasReindex).await?;
+    if !state.features.schema_registry {
+        return Err(ServerFnError::new("Schema registry is not enabled"));
+    }
 
     if state
         .schema_endpoint_reindex_state

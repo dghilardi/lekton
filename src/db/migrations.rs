@@ -145,6 +145,56 @@ mod inner {
                 "ghilardi.davide@gmail.com",
                 add_audit_level_index,
             )
+            .register(
+                "028_add_audit_timeline_and_sync_ref_indexes",
+                "ghilardi.davide@gmail.com",
+                add_audit_timeline_and_sync_ref_indexes,
+            )
+    }
+
+    async fn add_audit_timeline_and_sync_ref_indexes(
+        db: Database,
+    ) -> Result<(), mongodb::error::Error> {
+        use bson::doc;
+        use mongodb::{options::IndexOptions, IndexModel};
+
+        let audit_indexes = [
+            doc! {"timestamp": -1, "_id": -1},
+            doc! {"actor_id": 1, "timestamp": -1, "_id": -1},
+            doc! {"target_user_id": 1, "timestamp": -1, "_id": -1},
+        ]
+        .into_iter()
+        .map(|keys| IndexModel::builder().keys(keys).build());
+        db.collection::<bson::Document>("audit_events")
+            .create_indexes(audit_indexes)
+            .await?;
+
+        let sync_refs = db.collection::<bson::Document>("source_sync_references");
+        fail_on_duplicate_keys(
+            &sync_refs,
+            "028_add_audit_timeline_and_sync_ref_indexes",
+            "source_sync_references",
+            bson::Bson::String("$source_id".into()),
+        )
+        .await?;
+        sync_refs
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! {"source_id": 1})
+                    .options(IndexOptions::builder().unique(true).build())
+                    .build(),
+            )
+            .await?;
+
+        db.collection::<bson::Document>("role_assignments")
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! {"grants.scope.type": 1, "grants.scope.id": 1})
+                    .build(),
+            )
+            .await?;
+
+        Ok(())
     }
 
     async fn add_audit_level_index(db: Database) -> Result<(), mongodb::error::Error> {
@@ -173,11 +223,13 @@ mod inner {
         Ok(())
     }
 
-    /// ADR-0001: each in-progress claim becomes one pending delivery with the
-    /// same source and reference. Old claims recorded no claimant, so only an
-    /// administrator can cancel those deliveries, or stale handling reopens
-    /// the item. Every item gets the `deliveries` array (array updates need
-    /// it) and a `revision` for guarded writes.
+    /// ADR-0001: each in-progress claim with a non-empty `delivery_source_id`
+    /// becomes one pending delivery and moves to `in_review` so completing it
+    /// resolves the item (and cancelling it reopens it, since old claims
+    /// recorded no claimant). Broken legacy `in_progress` items with no valid
+    /// source are reopened to `open` so they are never stranded. Every item
+    /// gets the `deliveries` array (array updates need it) and a `revision`
+    /// for guarded writes.
     async fn migrate_feedback_claims_to_deliveries(
         db: Database,
     ) -> Result<(), mongodb::error::Error> {
@@ -187,19 +239,36 @@ mod inner {
         let mut claims = col
             .find(bson::doc! {
                 "status": "in_progress",
-                "delivery_source_id": { "$type": "string" },
                 "deliveries": { "$exists": false },
             })
             .await?;
         while let Some(item) = claims.try_next().await? {
+            let source_id = item
+                .get_str("delivery_source_id")
+                .ok()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let Some(source_id) = source_id else {
+                col.update_one(
+                    bson::doc! { "_id": item.get("_id") },
+                    bson::doc! {
+                        "$set": { "status": "open", "deliveries": [] },
+                        "$unset": { "claimed_at": "" },
+                    },
+                )
+                .await?;
+                continue;
+            };
             let delivery = FeedbackDelivery {
                 id: format!("lkd_{}", uuid::Uuid::new_v4().simple()),
-                source_id: item
-                    .get_str("delivery_source_id")
-                    .unwrap_or_default()
-                    .into(),
+                source_id: source_id.into(),
                 status: DeliveryStatus::Pending,
-                pull_request_url: item.get_str("delivery_ref").ok().map(str::to_string),
+                pull_request_url: item
+                    .get_str("delivery_ref")
+                    .ok()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
                 created_by: "migration".into(),
                 created_at: item
                     .get_datetime("claimed_at")
@@ -211,7 +280,7 @@ mod inner {
                 .map_err(|e| mongodb::error::Error::custom(e.to_string()))?;
             col.update_one(
                 bson::doc! { "_id": item.get("_id") },
-                bson::doc! { "$set": { "deliveries": [delivery] } },
+                bson::doc! { "$set": { "status": "in_review", "deliveries": [delivery] } },
             )
             .await?;
         }

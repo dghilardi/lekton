@@ -158,34 +158,51 @@ pub async fn process_complete_deliveries(
         completed: vec![],
         skipped: vec![],
     };
+    let mut had_conflict = false;
     for id in ids {
         match complete_one(repo, id, &completion, audit.clone()).await? {
-            None => response.completed.push(id.to_string()),
-            Some(reason) => response.skipped.push(SkippedDelivery {
+            CompleteOutcome::Completed => response.completed.push(id.to_string()),
+            CompleteOutcome::Skipped(reason) => response.skipped.push(SkippedDelivery {
                 id: id.to_string(),
                 reason,
             }),
+            CompleteOutcome::Conflicted(reason) => {
+                had_conflict = true;
+                response.skipped.push(SkippedDelivery {
+                    id: id.to_string(),
+                    reason,
+                });
+            }
         }
     }
 
-    // Stored last, so a failed call is rescanned from the previous reference.
-    if let Some(reference) = request.reference {
-        repo.record_sync_reference(source_id, reference, &token_name)
-            .await?;
+    // Stored last, and only if no delivery exhausted conflict retries, so the
+    // next sync rescans from the previous reference instead of dropping it.
+    if !had_conflict {
+        if let Some(reference) = request.reference {
+            repo.record_sync_reference(source_id, reference, &token_name)
+                .await?;
+        }
     }
     Ok(response)
 }
 
-/// Complete one delivery. Returns why it was skipped, if it was.
+enum CompleteOutcome {
+    Completed,
+    Skipped(String),
+    Conflicted(String),
+}
+
+/// Complete one delivery. Returns why it was skipped or conflicted, if it was.
 async fn complete_one(
     repo: &dyn DocumentationFeedbackRepository,
     delivery_id: &str,
     completion: &DeliveryCompletion,
     mut audit: FeedbackAudit<'_>,
-) -> Result<Option<String>, AppError> {
+) -> Result<CompleteOutcome, AppError> {
     for attempt in 0..SAVE_ATTEMPTS {
         let Some(mut item) = repo.find_by_delivery_id(delivery_id).await? else {
-            return Ok(Some("unknown delivery".into()));
+            return Ok(CompleteOutcome::Skipped("unknown delivery".into()));
         };
         audit.target(&item.id);
         if let Some(delivery) = item.deliveries.iter().find(|d| d.id == delivery_id) {
@@ -195,7 +212,7 @@ async fn complete_one(
             Ok(()) => {}
             Err(AppError::BadRequest(reason) | AppError::NotFound(reason)) => {
                 audit.finish(Outcome::Rejected, None).await;
-                return Ok(Some(reason));
+                return Ok(CompleteOutcome::Skipped(reason));
             }
             Err(e) => return Err(e),
         }
@@ -205,7 +222,7 @@ async fn complete_one(
         match repo.save_if_unchanged(item).await {
             Ok(true) => {
                 audit.finish(Outcome::Applied, None).await;
-                return Ok(None);
+                return Ok(CompleteOutcome::Completed);
             }
             Ok(false) => continue,
             Err(e) => {
@@ -215,7 +232,9 @@ async fn complete_one(
         }
     }
     audit.finish(Outcome::Conflict, None).await;
-    Ok(Some("the feedback item kept changing; retry".into()))
+    Ok(CompleteOutcome::Conflicted(
+        "the feedback item kept changing; retry".into(),
+    ))
 }
 
 /// Axum handler for `POST /api/v1/deliveries/last-sync`.
@@ -247,4 +266,253 @@ pub async fn complete_deliveries_handler(
     )
     .await
     .map(axum::Json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::audit_repository::{
+        AccessEvent, AuditEvent, AuditFilter, AuditPage, AuditRecord, FeedbackEvent,
+    };
+    use crate::db::documentation_feedback_models::{
+        DeliveryStatus, DocumentationFeedback, DocumentationFeedbackKind,
+        DocumentationFeedbackStatus, FeedbackDelivery,
+    };
+    use crate::db::documentation_feedback_repository::{
+        DocumentationFeedbackListParams, DocumentationFeedbackPage,
+    };
+    use crate::db::service_token_models::ServiceToken;
+    use async_trait::async_trait;
+    use std::sync::Mutex;
+
+    struct ConflictingRepo {
+        item: DocumentationFeedback,
+        recorded_refs: Mutex<Vec<SyncReference>>,
+    }
+
+    #[async_trait]
+    impl DocumentationFeedbackRepository for ConflictingRepo {
+        async fn create(&self, _: DocumentationFeedback) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn find_by_id(&self, _: &str) -> Result<Option<DocumentationFeedback>, AppError> {
+            unreachable!()
+        }
+        async fn search(
+            &self,
+            _: &str,
+            _: Option<DocumentationFeedbackKind>,
+            _: Option<DocumentationFeedbackStatus>,
+            _: usize,
+            _: Option<&str>,
+        ) -> Result<Vec<DocumentationFeedback>, AppError> {
+            unreachable!()
+        }
+        async fn list(
+            &self,
+            _: DocumentationFeedbackListParams,
+        ) -> Result<DocumentationFeedbackPage, AppError> {
+            unreachable!()
+        }
+        async fn resolve(&self, _: &str, _: Option<String>) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn mark_duplicate(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<String>,
+        ) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn find_by_delivery_id(
+            &self,
+            delivery_id: &str,
+        ) -> Result<Option<DocumentationFeedback>, AppError> {
+            if self.item.deliveries.iter().any(|d| d.id == delivery_id) {
+                Ok(Some(self.item.clone()))
+            } else {
+                Ok(None)
+            }
+        }
+        async fn save_if_unchanged(&self, _: DocumentationFeedback) -> Result<bool, AppError> {
+            // Simulate continuous concurrent modification causing conflict exhaustion.
+            Ok(false)
+        }
+        async fn reopen_stale_claims(&self, _: chrono::DateTime<Utc>) -> Result<u64, AppError> {
+            unreachable!()
+        }
+        async fn last_sync_reference(&self, _: &str) -> Result<Option<SyncReference>, AppError> {
+            unreachable!()
+        }
+        async fn record_sync_reference(
+            &self,
+            _: &str,
+            reference: SyncReference,
+            _: &str,
+        ) -> Result<(), AppError> {
+            self.recorded_refs.lock().unwrap().push(reference);
+            Ok(())
+        }
+    }
+
+    struct EmptyTokens;
+
+    #[async_trait]
+    impl ServiceTokenRepository for EmptyTokens {
+        async fn create(&self, _: ServiceToken) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn find_by_hash(&self, _: &str) -> Result<Option<ServiceToken>, AppError> {
+            Ok(None)
+        }
+        async fn find_by_name(&self, _: &str) -> Result<Option<ServiceToken>, AppError> {
+            unreachable!()
+        }
+        async fn find_by_id(&self, _: &str) -> Result<Option<ServiceToken>, AppError> {
+            unreachable!()
+        }
+        async fn list_all(&self) -> Result<Vec<ServiceToken>, AppError> {
+            unreachable!()
+        }
+        async fn deactivate(&self, _: &str) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn touch_last_used(&self, _: &str) -> Result<(), AppError> {
+            Ok(())
+        }
+        async fn check_scope_overlap(
+            &self,
+            _: &[String],
+            _: Option<&str>,
+        ) -> Result<bool, AppError> {
+            unreachable!()
+        }
+        async fn set_active(&self, _: &str, _: bool) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn list_by_user_id(&self, _: &str) -> Result<Vec<ServiceToken>, AppError> {
+            unreachable!()
+        }
+        async fn list_pats_paginated(
+            &self,
+            _: u64,
+            _: u64,
+        ) -> Result<(Vec<ServiceToken>, u64), AppError> {
+            unreachable!()
+        }
+        async fn delete_pat(&self, _: &str, _: &str) -> Result<(), AppError> {
+            unreachable!()
+        }
+    }
+
+    #[derive(Default)]
+    struct StubAudit(Mutex<Vec<FeedbackEvent>>);
+
+    #[async_trait]
+    impl AuditRepository for StubAudit {
+        async fn append(&self, _: AuditEvent) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn append_access(&self, _: AccessEvent) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn append_feedback(&self, event: FeedbackEvent) -> Result<(), AppError> {
+            self.0.lock().unwrap().push(event);
+            Ok(())
+        }
+        async fn history(
+            &self,
+            _: AuditFilter,
+            _: Option<String>,
+        ) -> Result<AuditPage<AuditRecord>, AppError> {
+            unreachable!()
+        }
+        async fn role_history(
+            &self,
+            _: Option<String>,
+            _: Option<String>,
+            _: Option<String>,
+            _: Option<String>,
+        ) -> Result<AuditPage, AppError> {
+            unreachable!()
+        }
+    }
+
+    use chrono::Utc;
+
+    #[tokio::test]
+    async fn conflict_exhaustion_does_not_advance_last_sync_reference() {
+        let mut item = DocumentationFeedback {
+            id: "df_conflict".into(),
+            kind: DocumentationFeedbackKind::MissingInfo,
+            status: DocumentationFeedbackStatus::Open,
+            title: "t".into(),
+            summary: "s".into(),
+            related_resources: vec![],
+            search_queries: vec![],
+            created_by: "reporter".into(),
+            created_at: Utc::now(),
+            duplicate_of: None,
+            resolution_note: None,
+            related_feedback_ids: vec![],
+            user_goal: None,
+            missing_information: None,
+            impact: None,
+            suggested_target_resource: None,
+            target_resource_uri: None,
+            problem_summary: None,
+            proposal: None,
+            supporting_resources: vec![],
+            expected_benefit: None,
+            revision: 0,
+            claimed_by: None,
+            claimed_at: None,
+            deliveries: vec![],
+        };
+        item.claim("agent", Utc::now()).unwrap();
+        item.add_delivery(
+            "agent",
+            FeedbackDelivery {
+                id: "lkd_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                source_id: "docs".into(),
+                status: DeliveryStatus::Pending,
+                pull_request_url: None,
+                created_by: "agent".into(),
+                created_at: Utc::now(),
+                completion: None,
+            },
+        )
+        .unwrap();
+        item.submit_for_review("agent").unwrap();
+
+        let repo = ConflictingRepo {
+            item,
+            recorded_refs: Mutex::new(vec![]),
+        };
+        let audit = StubAudit::default();
+        let response = process_complete_deliveries(
+            &repo,
+            &EmptyTokens,
+            Some("legacy-tok"),
+            &audit,
+            CompleteDeliveriesRequest {
+                service_token: "legacy-tok".into(),
+                source_id: "docs".into(),
+                reference: Some(SyncReference {
+                    kind: "git-commit".into(),
+                    value: "sha123".into(),
+                }),
+                delivery_ids: vec!["lkd_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()],
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(response.completed.is_empty());
+        assert_eq!(response.skipped.len(), 1);
+        assert!(repo.recorded_refs.lock().unwrap().is_empty());
+        let outcomes: Vec<Outcome> = audit.0.lock().unwrap().iter().map(|e| e.outcome).collect();
+        assert_eq!(outcomes, vec![Outcome::Requested, Outcome::Conflict]);
+    }
 }

@@ -21,6 +21,34 @@ impl Authority {
     }
 }
 
+pub async fn is_live_administrator(
+    user_repo: &dyn UserRepository,
+    demo_mode: bool,
+    user: &AuthenticatedUser,
+) -> Result<bool, AppError> {
+    if !user.is_admin {
+        return Ok(false);
+    }
+    if demo_mode && user.user_id == "demo-admin" {
+        return Ok(true);
+    }
+    Ok(user_repo
+        .find_user_by_id(&user.user_id)
+        .await?
+        .is_some_and(|current| current.is_admin))
+}
+
+pub async fn require_live_administrator(
+    state: &AppState,
+    user: &AuthenticatedUser,
+) -> Result<(), AppError> {
+    if is_live_administrator(state.user_repo.as_ref(), state.demo_mode, user).await? {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden("Admin privileges required".into()))
+    }
+}
+
 pub async fn require_permission(
     state: &AppState,
     user: &AuthenticatedUser,

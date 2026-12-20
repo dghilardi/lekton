@@ -234,9 +234,7 @@ pub async fn admin_list_pats_handler(
     RequiredAuthUser(user): RequiredAuthUser,
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedPatResponse>, AppError> {
-    if !user.is_admin {
-        return Err(AppError::Forbidden("Admin privileges required".into()));
-    }
+    crate::auth::guard::require_live_administrator(&state, &user).await?;
 
     let per_page = params.per_page.clamp(1, 100);
     let (tokens, total) = state

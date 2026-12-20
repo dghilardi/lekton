@@ -935,6 +935,41 @@ struct Deliveries<'a> {
     source_id: &'a str,
 }
 
+/// Most delivery ids the server accepts per `/api/v1/deliveries/complete` call.
+const MAX_DELIVERY_BATCH: usize = 500;
+
+/// Older Lekton servers and servers with `features.documentation_feedback = false`
+/// do not mount `/api/v1/deliveries/*`; Axum's `ServeDir` fallback answers `POST`
+/// with `405 Method Not Allowed`, while other proxies/routers may return `404`.
+fn delivery_endpoint_unsupported(status: reqwest::StatusCode) -> bool {
+    matches!(
+        status,
+        reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED
+    )
+}
+
+/// Split `delivery_ids` into batches of at most `max_batch`, attaching `reference`
+/// only to the final batch so `last-sync` advances only once all batches succeed.
+fn delivery_batches(
+    delivery_ids: &[String],
+    reference: api::SyncReference,
+    max_batch: usize,
+) -> Vec<(Vec<String>, Option<api::SyncReference>)> {
+    if delivery_ids.is_empty() {
+        return vec![(Vec::new(), Some(reference))];
+    }
+    let chunks: Vec<&[String]> = delivery_ids.chunks(max_batch.max(1)).collect();
+    let last_idx = chunks.len() - 1;
+    chunks
+        .into_iter()
+        .enumerate()
+        .map(|(idx, chunk)| {
+            let batch_ref = (idx == last_idx).then(|| reference.clone());
+            (chunk.to_vec(), batch_ref)
+        })
+        .collect()
+}
+
 impl Deliveries<'_> {
     async fn complete(
         &self,
@@ -950,7 +985,7 @@ impl Deliveries<'_> {
         let resp = send_with_retry(|| self.client.post(&last_url).json(&request))
             .await
             .context("Failed to call the delivery API")?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        if delivery_endpoint_unsupported(resp.status()) {
             eprintln!(
                 "Warning: this Lekton server does not complete documentation feedback \
                  deliveries; skipped."
@@ -982,37 +1017,94 @@ impl Deliveries<'_> {
         }
 
         let complete_url = format!("{}/api/v1/deliveries/complete", self.base_url);
-        let request = api::CompleteDeliveriesRequest {
-            service_token: self.token.to_string(),
-            source_id: self.source_id.to_string(),
-            reference: current,
-            delivery_ids,
-        };
-        let resp = send_with_retry(|| self.client.post(&complete_url).json(&request))
-            .await
-            .context("Failed to call the delivery completion API")?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            bail!("Delivery completion API returned {status}: {body}");
+        let mut completed = Vec::new();
+        let mut skipped = Vec::new();
+        for (batch_ids, batch_ref) in delivery_batches(&delivery_ids, current, MAX_DELIVERY_BATCH) {
+            let request = api::CompleteDeliveriesRequest {
+                service_token: self.token.to_string(),
+                source_id: self.source_id.to_string(),
+                reference: batch_ref,
+                delivery_ids: batch_ids,
+            };
+            let resp = send_with_retry(|| self.client.post(&complete_url).json(&request))
+                .await
+                .context("Failed to call the delivery completion API")?;
+            if delivery_endpoint_unsupported(resp.status()) {
+                eprintln!(
+                    "Warning: this Lekton server does not complete documentation feedback \
+                     deliveries; skipped."
+                );
+                return Ok(());
+            }
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                bail!("Delivery completion API returned {status}: {body}");
+            }
+            let result: api::CompleteDeliveriesResponse = resp
+                .json()
+                .await
+                .context("Invalid delivery completion response")?;
+            completed.extend(result.completed);
+            skipped.extend(result.skipped);
         }
-        let result: api::CompleteDeliveriesResponse = resp
-            .json()
-            .await
-            .context("Invalid delivery completion response")?;
-        if !request.delivery_ids.is_empty() {
+        if !delivery_ids.is_empty() {
             println!(
                 "Deliveries: {} completed, {} skipped",
-                result.completed.len(),
-                result.skipped.len()
+                completed.len(),
+                skipped.len()
             );
-            for id in &result.completed {
+            for id in &completed {
                 println!("  completed: {id}");
             }
-            for skipped in &result.skipped {
-                println!("  skipped: {} ({})", skipped.id, skipped.reason);
+            for item in &skipped {
+                println!("  skipped: {} ({})", item.id, item.reason);
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delivery_endpoint_treats_404_and_405_as_unsupported() {
+        assert!(delivery_endpoint_unsupported(
+            reqwest::StatusCode::NOT_FOUND
+        ));
+        assert!(delivery_endpoint_unsupported(
+            reqwest::StatusCode::METHOD_NOT_ALLOWED
+        ));
+        assert!(!delivery_endpoint_unsupported(
+            reqwest::StatusCode::FORBIDDEN
+        ));
+        assert!(!delivery_endpoint_unsupported(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR
+        ));
+    }
+
+    #[test]
+    fn delivery_batches_chunks_ids_and_attaches_reference_to_last_batch_only() {
+        let reference = api::SyncReference {
+            kind: "git-commit".into(),
+            value: "abc123".into(),
+        };
+
+        let empty = delivery_batches(&[], reference.clone(), 500);
+        assert_eq!(empty.len(), 1);
+        assert!(empty[0].0.is_empty());
+        assert_eq!(empty[0].1.as_ref(), Some(&reference));
+
+        let ids: Vec<String> = (0..5).map(|i| format!("lkd_{i:032x}")).collect();
+        let batches = delivery_batches(&ids, reference.clone(), 2);
+        assert_eq!(batches.len(), 3);
+        assert_eq!(batches[0].0.len(), 2);
+        assert_eq!(batches[0].1, None);
+        assert_eq!(batches[1].0.len(), 2);
+        assert_eq!(batches[1].1, None);
+        assert_eq!(batches[2].0.len(), 1);
+        assert_eq!(batches[2].1.as_ref(), Some(&reference));
     }
 }

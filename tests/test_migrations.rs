@@ -675,8 +675,14 @@ async fn migration_025_turns_claims_into_deliveries_that_guarded_writes_and_reop
         "claimed_at",
         mongodb::bson::DateTime::from_millis(1_000_000),
     );
+    let mut broken_claim = legacy("df_broken_claim", "in_progress");
+    broken_claim.insert("delivery_source_id", "   ");
+    broken_claim.insert(
+        "claimed_at",
+        mongodb::bson::DateTime::from_millis(1_000_000),
+    );
     feedback
-        .insert_many([claimed, legacy("df_open", "open")])
+        .insert_many([claimed, broken_claim, legacy("df_open", "open")])
         .await
         .expect("insert legacy feedback");
 
@@ -684,7 +690,12 @@ async fn migration_025_turns_claims_into_deliveries_that_guarded_writes_and_reop
 
     let repo = &env.documentation_feedback_repo;
     let item = repo.find_by_id("df_claimed").await.unwrap().unwrap();
+    assert_eq!(item.status, DocumentationFeedbackStatus::InReview);
     assert_eq!(item.deliveries.len(), 1);
+    let broken = repo.find_by_id("df_broken_claim").await.unwrap().unwrap();
+    assert_eq!(broken.status, DocumentationFeedbackStatus::Open);
+    assert!(broken.deliveries.is_empty());
+    assert!(broken.claimed_at.is_none());
     let delivery = &item.deliveries[0];
     assert!(delivery.id.starts_with("lkd_") && delivery.id.len() == 36);
     assert_eq!(delivery.source_id, "docs-repo");
@@ -750,6 +761,7 @@ async fn migration_026_adds_audit_indexes_alongside_feedback_deliveries() {
         "025_migrate_feedback_claims_to_deliveries",
         "026_add_role_audit_indexes",
         "027_add_audit_level_index",
+        "028_add_audit_timeline_and_sync_ref_indexes",
     ] {
         assert_eq!(
             migrations
@@ -768,7 +780,22 @@ async fn migration_026_adds_audit_indexes_alongside_feedback_deliveries() {
         "action_1_target_user_id_1_timestamp_-1__id_-1",
         "action_1_target_level_1_timestamp_-1__id_-1",
         "request_id_1",
+        "timestamp_-1__id_-1",
+        "actor_id_1_timestamp_-1__id_-1",
+        "target_user_id_1_timestamp_-1__id_-1",
     ] {
         assert!(names.iter().any(|n| n == name), "missing {name}: {names:?}");
     }
+    let sync_ref_indexes = index_names(&env.db, "source_sync_references").await;
+    assert!(
+        sync_ref_indexes.iter().any(|n| n == "source_id_1"),
+        "missing source_id_1: {sync_ref_indexes:?}"
+    );
+    let role_indexes = index_names(&env.db, "role_assignments").await;
+    assert!(
+        role_indexes
+            .iter()
+            .any(|n| n == "grants.scope.type_1_grants.scope.id_1"),
+        "missing grants.scope index: {role_indexes:?}"
+    );
 }

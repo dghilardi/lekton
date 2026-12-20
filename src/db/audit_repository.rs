@@ -495,9 +495,13 @@ impl MongoAuditRepository {
         }
         // Mongo stores milliseconds. An intent and its outcome can share
         // their timestamp, so page on the same pair used for the sort.
+        // Include a top-level `timestamp <= time` bound so the planner can
+        // seek directly into the descending timestamp index instead of
+        // scanning from MaxKey or running a blocking sort over `$or`.
         if let Some(cursor) = before {
             let (time, id) = parse_cursor(&cursor)
                 .ok_or_else(|| AppError::BadRequest("Invalid audit cursor".into()))?;
+            filter.insert("timestamp", doc! {"$lte": time});
             filter.insert(
                 "$or",
                 vec![

@@ -82,6 +82,23 @@ pub(crate) async fn change_level(
     let mut creator = None;
     let result = async {
         let policy = AccessPolicy::load(state, actor, Permission::AccessLevelsDelegate).await?;
+        if matches!(edit, LevelEdit::Create(_)) {
+            if name.is_empty()
+                || name.len() > 64
+                || !name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+            {
+                return Err(AppError::BadRequest(
+                    "Use 1–64 letters, digits, hyphens or underscores".into(),
+                ));
+            }
+            if policy.levels.iter().any(|l| l.name == name) {
+                return Err(AppError::BadRequest(format!(
+                    "Access level '{name}' already exists"
+                )));
+            }
+        }
         if !policy.admin {
             match &edit {
                 // Only an unused level can be deleted, see below.
@@ -90,19 +107,6 @@ pub(crate) async fn change_level(
                 LevelEdit::Create(req) => {
                     if !req.inherits_from.is_empty() {
                         return Err(denied());
-                    }
-                    if name.is_empty()
-                        || name.len() > 64
-                        || !name
-                            .bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-                    {
-                        return Err(AppError::BadRequest(
-                            "Use 1–64 letters, digits, hyphens or underscores".into(),
-                        ));
-                    }
-                    if policy.levels.iter().any(|l| l.name == name) {
-                        return Err(AppError::BadRequest("Access level already exists".into()));
                     }
                     // Records left by a deletion before levels had to be unused
                     // can still name it. A delegate must never reclaim them.
@@ -187,6 +191,19 @@ pub(crate) async fn change_level(
                 }
                 // Authorize each changed parent, never the receiving level.
                 policy.check_delta(&old.inherits_from, &req.inherits_from)?;
+                // Prevent cross-delegate lockout: adding a parent to a level (or
+                // an ancestor of a level) managed by another active Access
+                // Administrator who does not control that parent would lock them
+                // out of assigning or unassigning their own level.
+                ensure_no_delegate_lockout(
+                    state,
+                    actor,
+                    &policy.levels,
+                    &old.name,
+                    &old.inherits_from,
+                    &req.inherits_from,
+                )
+                .await?;
             }
         }
         let level = AccessLevelEntity {
@@ -213,7 +230,10 @@ pub(crate) async fn change_level(
             .await?;
         if let Some(old) = existing {
             repo.update(&old, level.clone()).await?;
-            if old.inherits_from != level.inherits_from {
+            let old_parents: HashSet<&str> = old.inherits_from.iter().map(String::as_str).collect();
+            let new_parents: HashSet<&str> =
+                level.inherits_from.iter().map(String::as_str).collect();
+            if old_parents != new_parents {
                 crate::jobs::recompute_access_levels::spawn_recompute_for_level(
                     old.name,
                     repo.clone(),
@@ -221,6 +241,12 @@ pub(crate) async fn change_level(
                 );
             }
         } else {
+            // Clear any dormant grants left behind by pre-hardening deletions
+            // or concurrent role writes before creating the level so old grants
+            // are never silently reactivated.
+            if policy.admin {
+                revoke_grants(state, actor, channel, &event.request_id, &level.name).await?;
+            }
             repo.create(level.clone()).await?;
         }
         Ok(level)
@@ -263,8 +289,10 @@ fn channel_name(channel: Channel) -> &'static str {
     }
 }
 
-/// Drop every grant on a level being deleted, so a later level with the same
-/// name starts without delegates. Each role change is audited separately.
+/// Drop every grant on a level being deleted (or reclaimed by a Super Admin),
+/// so a later level with the same name starts without delegates. Each role
+/// change is audited separately. The actor's own grant is revoked last so a
+/// mid-loop conflict does not lock them out from retrying.
 async fn revoke_grants(
     state: &AppState,
     actor: &AuthenticatedUser,
@@ -273,10 +301,15 @@ async fn revoke_grants(
     name: &str,
 ) -> Result<(), AppError> {
     let scope = Scope::AccessLevel(name.into());
-    for user in state.role_repo.holders(&scope).await? {
+    let mut holders = state.role_repo.holders(&scope).await?;
+    holders.sort_by_key(|user| user == &actor.user_id);
+    for user in holders {
         let before = state.role_repo.for_user(&user).await?;
         let mut next = before.clone();
-        next.grants.retain(|grant| grant.scope != scope);
+        // Drop both grants on this level and any inactive legacy grants whose
+        // scope is no longer supported (otherwise `replace_for_user` rejects them).
+        next.grants
+            .retain(|grant| grant.scope != scope && grant.role.supports(&grant.scope));
         let audit = AuditEvent {
             timestamp: Utc::now(),
             request_id: request_id.into(),
@@ -294,6 +327,97 @@ async fn revoke_grants(
         }
     }
     Ok(())
+}
+
+/// Reject delegated inheritance additions that would lock out another active
+/// `AccessAdministrator` who controls the receiving level (or a level inheriting
+/// from it) but does not control every newly added parent and its ancestry.
+async fn ensure_no_delegate_lockout(
+    state: &AppState,
+    actor: &AuthenticatedUser,
+    levels: &[AccessLevelEntity],
+    target_name: &str,
+    before: &[String],
+    after: &[String],
+) -> Result<(), AppError> {
+    let old: HashSet<&str> = before.iter().map(String::as_str).collect();
+    let added: Vec<&str> = after
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !old.contains(name))
+        .collect();
+    if added.is_empty() {
+        return Ok(());
+    }
+    let now = Utc::now();
+    let affected = crate::jobs::recompute_access_levels::levels_inheriting(target_name, levels);
+    let mut checked_holders = HashSet::new();
+    for affected_level in &affected {
+        let scope = Scope::AccessLevel(affected_level.clone());
+        for holder in state.role_repo.holders(&scope).await? {
+            if holder == actor.user_id {
+                continue;
+            }
+            if !checked_holders.insert((holder.clone(), affected_level.clone())) {
+                continue;
+            }
+            let assignments = state.role_repo.for_user(&holder).await?;
+            if !allows(
+                false,
+                &assignments.grants,
+                Permission::AccessLevelsDelegate,
+                &scope,
+                now,
+            ) {
+                continue;
+            }
+            let holder_controls: HashSet<String> = levels
+                .iter()
+                .filter(|l| {
+                    !l.is_system
+                        && allows(
+                            false,
+                            &assignments.grants,
+                            Permission::AccessLevelsDelegate,
+                            &Scope::AccessLevel(l.name.clone()),
+                            now,
+                        )
+                })
+                .map(|l| l.name.clone())
+                .collect();
+            if !added
+                .iter()
+                .all(|parent| controls_with_ancestry(parent, &holder_controls, levels))
+            {
+                return Err(AppError::Forbidden(
+                    "Cannot add inheritance to a level delegated to another administrator".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn controls_with_ancestry(
+    name: &str,
+    controlled: &HashSet<String>,
+    levels: &[AccessLevelEntity],
+) -> bool {
+    let mut seen = HashSet::new();
+    let mut pending = vec![name];
+    while let Some(node) = pending.pop() {
+        if !seen.insert(node) {
+            continue;
+        }
+        if !controlled.contains(node) {
+            return false;
+        }
+        let Some(level) = levels.iter().find(|l| l.name == node) else {
+            return false;
+        };
+        pending.extend(level.inherits_from.iter().map(String::as_str));
+    }
+    true
 }
 
 fn denied() -> AppError {
@@ -380,6 +504,9 @@ impl AccessPolicy {
                 && matches!(&grant.scope, Scope::AccessLevel(id) if self.controlled.contains(id))
         }).max_by_key(|g| (g.expires_at.is_none(), g.expires_at)).ok_or_else(denied)?;
         let mut next = self.roles.clone();
+        // Strip inactive legacy grants whose scope is no longer supported so
+        // `replace_for_user` does not reject the creator's new grant.
+        next.grants.retain(|g| g.role.supports(&g.scope));
         next.grants.push(Grant {
             role: Role::AccessAdministrator,
             scope: Scope::AccessLevel(name.into()),
@@ -401,21 +528,7 @@ impl AccessPolicy {
         if self.admin {
             return true;
         }
-        let mut seen = HashSet::new();
-        let mut pending = vec![name];
-        while let Some(node) = pending.pop() {
-            if !seen.insert(node) {
-                continue;
-            }
-            if !self.controlled.contains(node) {
-                return false;
-            }
-            let Some(level) = self.levels.iter().find(|l| l.name == node) else {
-                return false;
-            };
-            pending.extend(level.inherits_from.iter().map(String::as_str));
-        }
-        true
+        controls_with_ancestry(name, &self.controlled, &self.levels)
     }
 
     fn check_delta(&self, before: &[String], after: &[String]) -> Result<(), AppError> {

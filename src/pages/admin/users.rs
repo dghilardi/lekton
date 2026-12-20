@@ -210,6 +210,12 @@ pub fn UserManager() -> impl IntoView {
                                                 editing.get().as_deref() == Some(uid_for_memo.as_str())
                                             });
                                             let role_levels = StoredValue::new(levels.iter().filter(|l| !l.is_system).map(|l| l.name.clone()).collect::<Vec<_>>());
+                                            let dangling_levels: Vec<String> = user
+                                                .assigned_access_levels
+                                                .iter()
+                                                .filter(|name| !levels.iter().any(|l| &l.name == *name))
+                                                .cloned()
+                                                .collect();
                                             let all_levels = levels.clone();
                                             let all_plans = plans.clone();
 
@@ -294,6 +300,15 @@ pub fn UserManager() -> impl IntoView {
                                                                     {all_levels.iter().filter(|l| !l.is_system).map(|l| view! {
                                                                         <super::access_levels::LevelChoice name=l.name.clone() locked=!l.can_delegate selected=edit_assigned />
                                                                     }).collect::<Vec<_>>()}
+                                                                    {is_admin().then(|| {
+                                                                        dangling_levels
+                                                                            .iter()
+                                                                            .cloned()
+                                                                            .map(|name| view! {
+                                                                                <super::access_levels::LevelChoice name=name locked=false selected=edit_assigned />
+                                                                            })
+                                                                            .collect::<Vec<_>>()
+                                                                    })}
                                                                 </div>
                                                             </div>
                                                             <Show when=is_admin>

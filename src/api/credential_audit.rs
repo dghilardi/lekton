@@ -3,6 +3,7 @@
 //! its outcome after, plus refusals. Only IDs, the kind and the owner are
 //! recorded: never the raw token, its hash, its name or its scopes.
 use crate::app::AppState;
+use crate::auth::guard::is_live_administrator;
 use crate::auth::models::AuthenticatedUser;
 use crate::db::audit_repository::{
     AuditRepository, Channel, CredentialAction, CredentialEvent, CredentialKind,
@@ -10,6 +11,7 @@ use crate::db::audit_repository::{
 };
 use crate::db::service_token_models::ServiceToken;
 use crate::db::service_token_repository::ServiceTokenRepository;
+use crate::db::user_repository::UserRepository;
 use crate::error::AppError;
 use chrono::Utc;
 
@@ -30,12 +32,11 @@ fn outcome(result: &Result<(), AppError>) -> Outcome {
     }
 }
 
-fn admin_only(actor: &AuthenticatedUser) -> Result<(), AppError> {
-    if actor.is_admin {
-        Ok(())
-    } else {
-        Err(AppError::Forbidden("Admin privileges required".into()))
-    }
+/// Only carry an unverified caller-supplied ID on early refusals if it is a
+/// canonical UUID, so a raw opaque token passed by mistake or an oversized
+/// payload can never reach `audit_events`.
+fn safe_unverified_id(id: &str) -> Option<String> {
+    uuid::Uuid::parse_str(id).ok().map(|_| id.to_owned())
 }
 
 /// Who may change an existing token.
@@ -52,6 +53,8 @@ pub(crate) enum Holder {
 pub(crate) struct CredentialWriter<'a> {
     audit: &'a dyn AuditRepository,
     tokens: &'a dyn ServiceTokenRepository,
+    users: &'a dyn UserRepository,
+    demo_mode: bool,
     actor: &'a AuthenticatedUser,
     channel: Channel,
 }
@@ -61,17 +64,27 @@ impl<'a> CredentialWriter<'a> {
         Self {
             audit: state.audit_repo.as_ref(),
             tokens: state.service_token_repo.as_ref(),
+            users: state.user_repo.as_ref(),
+            demo_mode: state.demo_mode,
             actor,
             channel,
         }
     }
 
-    /// Store a new token. Machine PATs and service tokens need a Super Admin.
+    async fn admin_only(&self) -> Result<(), AppError> {
+        if is_live_administrator(self.users, self.demo_mode, self.actor).await? {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden("Admin privileges required".into()))
+        }
+    }
+
+    /// Store a new token. Machine PATs and service tokens need a live Super Admin.
     pub async fn create(&self, token: ServiceToken) -> Result<(), AppError> {
         let mut event = self.event(CredentialOperation::Create);
         let result = async {
             if kind(&token) != CredentialKind::Pat {
-                admin_only(self.actor)?;
+                self.admin_only().await?;
             } else if token.user_id.as_deref() != Some(self.actor.user_id.as_str()) {
                 return Err(AppError::Forbidden(
                     "PATs are created for the caller".into(),
@@ -88,7 +101,7 @@ impl<'a> CredentialWriter<'a> {
 
     /// Refuse and record a non-admin caller before any request validation.
     pub async fn require_admin(&self, operation: CredentialOperation) -> Result<(), AppError> {
-        let result = admin_only(self.actor);
+        let result = self.admin_only().await;
         if result.is_err() {
             self.finish(self.event(operation), &result).await;
         }
@@ -126,10 +139,10 @@ impl<'a> CredentialWriter<'a> {
         Fut: std::future::Future<Output = Result<(), AppError>>,
     {
         let mut event = self.event(operation);
-        event.credential_id = Some(id.to_owned());
+        event.credential_id = safe_unverified_id(id);
         let result = async {
             if !matches!(holder, Holder::Owner) {
-                admin_only(self.actor)?;
+                self.admin_only().await?;
             }
             let token = self
                 .tokens
@@ -327,14 +340,41 @@ mod tests {
         }
     }
 
+    fn users_with_admin(id: &str, is_admin: bool) -> crate::test_utils::MockUserRepository {
+        let repo = crate::test_utils::MockUserRepository::default();
+        repo.users
+            .lock()
+            .unwrap()
+            .push(crate::db::auth_models::User {
+                id: id.into(),
+                email: format!("{id}@test"),
+                name: None,
+                provider_sub: id.into(),
+                provider_type: "oidc".into(),
+                assigned_access_levels: vec![],
+                effective_access_levels: vec![],
+                is_admin,
+                budget_plan: None,
+                can_write: false,
+                can_read_draft: false,
+                can_write_draft: false,
+                created_at: Utc::now(),
+                last_login_at: None,
+            });
+        repo
+    }
+
     fn writer<'a>(
         audit: &'a Audit,
         tokens: &'a Tokens,
+        users: &'a crate::test_utils::MockUserRepository,
         actor: &'a AuthenticatedUser,
     ) -> CredentialWriter<'a> {
         CredentialWriter {
             audit,
             tokens,
+            users,
+            demo_mode: false,
             actor,
             channel: Channel::Web,
         }
@@ -352,8 +392,13 @@ mod tests {
 
     #[tokio::test]
     async fn owner_changes_record_intent_and_outcome_without_secrets() {
-        let (audit, tokens, alice) = (Audit::default(), Tokens::default(), user("alice", false));
-        let w = writer(&audit, &tokens, &alice);
+        let (audit, tokens, users, alice) = (
+            Audit::default(),
+            Tokens::default(),
+            users_with_admin("alice", false),
+            user("alice", false),
+        );
+        let w = writer(&audit, &tokens, &users, &alice);
         w.create(token("t1", Some("alice"), "pat")).await.unwrap();
         w.set_active("t1", false, Holder::Owner).await.unwrap();
         w.delete_own("t1").await.unwrap();
@@ -391,8 +436,9 @@ mod tests {
             .unwrap()
             .push(token("t1", Some("alice"), "pat"));
         tokens.0.lock().unwrap().push(token("svc", None, "service"));
+        let users = users_with_admin("root", true);
         let bob = user("bob", false);
-        let w = writer(&audit, &tokens, &bob);
+        let w = writer(&audit, &tokens, &users, &bob);
         assert!(matches!(
             w.set_active("t1", false, Holder::Owner).await,
             Err(AppError::Forbidden(_))
@@ -426,7 +472,7 @@ mod tests {
         assert!(tokens.0.lock().unwrap().iter().all(|t| t.is_active));
 
         let admin = user("root", true);
-        let w = writer(&audit, &tokens, &admin);
+        let w = writer(&audit, &tokens, &users, &admin);
         assert!(matches!(
             w.set_active("svc", false, Holder::AdminPat).await,
             Err(AppError::BadRequest(_))
@@ -445,20 +491,81 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_intent_blocks_the_write() {
-        let (audit, tokens, admin) = (
+        let (audit, tokens, users, admin) = (
             Audit {
                 fail: true,
                 ..Default::default()
             },
             Tokens::default(),
+            users_with_admin("root", true),
             user("root", true),
         );
         tokens.0.lock().unwrap().push(token("m", None, "pat"));
-        let w = writer(&audit, &tokens, &admin);
+        let w = writer(&audit, &tokens, &users, &admin);
         assert!(w.create(token("new", None, "pat")).await.is_err());
         assert!(w.set_active("m", false, Holder::AdminPat).await.is_err());
         let stored = tokens.0.lock().unwrap();
         assert_eq!(stored.len(), 1);
         assert!(stored[0].is_active);
+    }
+
+    #[tokio::test]
+    async fn demoted_admin_with_stale_jwt_is_denied_and_audited() {
+        let (audit, tokens) = (Audit::default(), Tokens::default());
+        tokens.0.lock().unwrap().push(token("svc", None, "service"));
+        // DB says root is no longer an admin, even though the JWT still claims is_admin = true.
+        let users = users_with_admin("root", false);
+        let stale_admin = user("root", true);
+        let w = writer(&audit, &tokens, &users, &stale_admin);
+
+        assert!(matches!(
+            w.require_admin(CredentialOperation::Create).await,
+            Err(AppError::Forbidden(_))
+        ));
+        assert!(matches!(
+            w.create(token("m", None, "pat")).await,
+            Err(AppError::Forbidden(_))
+        ));
+        assert!(matches!(
+            w.set_active("svc", false, Holder::Admin).await,
+            Err(AppError::Forbidden(_))
+        ));
+        assert_eq!(outcomes(&audit), vec![Outcome::Denied; 3]);
+        assert_eq!(tokens.0.lock().unwrap().len(), 1);
+        assert!(tokens.0.lock().unwrap()[0].is_active);
+    }
+
+    #[tokio::test]
+    async fn raw_token_passed_as_id_never_reaches_audit_storage() {
+        let (audit, tokens) = (Audit::default(), Tokens::default());
+        let users = users_with_admin("alice", false);
+        let alice = user("alice", false);
+        let w = writer(&audit, &tokens, &users, &alice);
+
+        let raw_secret = crate::auth::token_service::TokenService::generate_opaque_token();
+        let valid_uuid = uuid::Uuid::new_v4().to_string();
+        assert!(matches!(
+            w.set_active(&raw_secret, false, Holder::Owner).await,
+            Err(AppError::NotFound(_))
+        ));
+        assert!(matches!(
+            w.set_active(&raw_secret, false, Holder::AdminPat).await,
+            Err(AppError::Forbidden(_))
+        ));
+        assert!(matches!(
+            w.set_active(&valid_uuid, false, Holder::AdminPat).await,
+            Err(AppError::Forbidden(_))
+        ));
+
+        let events = audit.events.lock().unwrap();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].credential_id, None);
+        assert_eq!(events[1].credential_id, None);
+        assert_eq!(
+            events[2].credential_id.as_deref(),
+            Some(valid_uuid.as_str())
+        );
+        let dump = serde_json::to_string(&*events).unwrap();
+        assert!(!dump.contains(&raw_secret), "raw secret leaked: {dump}");
     }
 }

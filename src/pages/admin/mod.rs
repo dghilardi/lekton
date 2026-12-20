@@ -83,7 +83,7 @@ fn section_title(section: &str) -> &'static str {
         "css" => "Visual Customization",
         "rag" => "Index Management",
         "access-levels" => "Access Levels",
-        "audit" => "Role History",
+        "audit" => "Audit Log",
         "users" => "User Management",
         "ai-usage" => "AI Usage",
         "upload" => "Upload Document",
@@ -93,18 +93,43 @@ fn section_title(section: &str) -> &'static str {
     }
 }
 
-fn can_open_section(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SectionAccess {
+    Disabled,
+    Checking,
+    Denied,
+    Allowed,
+}
+
+fn section_access(
     admin: bool,
-    hints: crate::server::auth_fns::NavigationHints,
+    hints: Option<crate::server::auth_fns::NavigationHints>,
     section: &str,
-) -> bool {
-    admin
-        || match section {
-            "rag" => hints.can_reindex,
-            "audit" => hints.can_read_audit,
-            "users" | "access-levels" => hints.can_manage_access,
-            _ => false,
+    section_enabled: Option<bool>,
+) -> SectionAccess {
+    if matches!(section, "documentation-feedback" | "sources") {
+        match section_enabled {
+            None => return SectionAccess::Checking,
+            Some(false) => return SectionAccess::Disabled,
+            Some(true) => {}
         }
+    }
+    if admin {
+        return SectionAccess::Allowed;
+    }
+    let allowed = match section {
+        "rag" => hints.map(|h| h.can_reindex),
+        "audit" => hints.map(|h| h.can_read_audit),
+        "users" | "access-levels" => hints.map(|h| h.can_manage_access),
+        "sources" => hints.map(|h| h.can_manage_sources),
+        "documentation-feedback" => hints.map(|h| h.can_manage_feedback),
+        _ => Some(false),
+    };
+    match allowed {
+        None => SectionAccess::Checking,
+        Some(false) => SectionAccess::Denied,
+        Some(true) => SectionAccess::Allowed,
+    }
 }
 
 #[component]
@@ -112,6 +137,7 @@ pub fn AdminSettingsPage() -> impl IntoView {
     let current_user = use_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
 
     let navigation = expect_context::<crate::app::DelegatedNavigation>().0;
+    let features = expect_context::<crate::app::Features>().0;
     let is_admin = move || {
         current_user
             .and_then(|sig| sig.get())
@@ -120,90 +146,101 @@ pub fn AdminSettingsPage() -> impl IntoView {
     };
 
     let params = use_params::<AdminParams>();
-    let section = move || {
-        params.with(|p| {
+    let route = Memo::new(move |_| {
+        let section = params.with(|p| {
             p.as_ref()
                 .map(|p| p.section.clone())
                 .unwrap_or_else(|_| "tokens".to_string())
-        })
-    };
+        });
+        let access = section_access(
+            is_admin(),
+            navigation.get(),
+            &section,
+            features.get().map(|f| {
+                if section == "sources" {
+                    f.sources
+                } else {
+                    f.documentation_feedback
+                }
+            }),
+        );
+        (section, access)
+    });
 
-    view! {
-        <Show
-            when=move || {
-                let hints = navigation.get().unwrap_or_default();
-                can_open_section(is_admin(), hints, &section())
+    move || {
+        let (section, access) = route.get();
+        match access {
+            SectionAccess::Disabled => view! { <crate::pages::NotFound /> }.into_any(),
+            SectionAccess::Checking => {
+                view! { <p role="status">"Checking permissions…"</p> }.into_any()
             }
-            fallback=move || view! {
-                <leptos_meta::Title text=crate::components::page_title(&["Administration"]) />
-                <Show when=move || !matches!(section().as_str(), "rag" | "audit" | "access-levels" | "users") || navigation.get().is_some()
-                    fallback=|| view! { <p role="status">"Checking permissions…"</p> }>
+            SectionAccess::Denied => {
+                let message = match section.as_str() {
+                    "documentation-feedback" => Some("Administrators, Feedback Managers and Source Maintainers can manage documentation feedback."),
+                    "sources" => Some("Ask an administrator for the Source Maintainer role on the sources you manage."),
+                    _ => None,
+                };
+                view! {
+                    <leptos_meta::Title text=crate::components::page_title(&["Administration"]) />
                     <crate::components::RequireRole
                         signed_in=Signal::derive(move || current_user.is_some_and(|user| user.get().is_some()))
                         action="Administration"
+                        access_message=message
                     />
-                </Show>
+                }.into_any()
             }
-        >
-            <div class="animate-in fade-in slide-in-from-bottom-4 duration-500">
-                <AdminSettingsContent section=section />
-            </div>
-        </Show>
+            SectionAccess::Allowed => view! {
+                <div class="animate-in fade-in slide-in-from-bottom-4 duration-500">
+                    <AdminSettingsContent section=section admin=is_admin() />
+                </div>
+            }
+            .into_any(),
+        }
     }
 }
 
 /// Only mount a panel after checking access to its section.
 #[component]
-fn AdminSettingsContent(section: impl Fn() -> String + Send + Sync + 'static) -> impl IntoView {
+fn AdminSettingsContent(section: String, admin: bool) -> impl IntoView {
     // Created token (shown once in modal)
     let (created_token, set_created_token) = signal(Option::<CreateTokenResult>::None);
 
-    let section = std::sync::Arc::new(section);
-    let section2 = section.clone();
-    let section3 = section.clone();
-    let section4 = section.clone();
+    let title = section_title(&section);
+    let subtitle = match section.as_str() {
+        "tokens" => "Long-lived, scoped tokens for CI/CD pipelines and external service integrations.",
+        "pats" => "Personal tokens scoped to your own access, for scripts and local tooling.",
+        "documentation-feedback" => "Review feedback reported through MCP. Only feedback and deliveries you can manage are shown.",
+        "navigation" => "Arrange the documentation navigation: order, nesting, and visibility.",
+        "css" => "Inject custom CSS to tune the portal's theme and branding at runtime.",
+        "access-levels" => "Manage content access levels and their inheritance hierarchy.",
+        "audit" => "Review role, access, feedback, source and token changes. Select a request ID to see related events. Only Applied confirms success.",
+        "users" => "Assign access levels and permissions to registered users.",
+        "ai-usage" => "Who is spending on AI features, and how much.",
+        "rag" => "Rebuild derived search and retrieval indexes from the canonical document store.",
+        "upload" => "Upload a PDF and publish it as a page with a description and download link.",
+        "sources" if !admin => "Edit names, descriptions and external contacts for your sources. Administrators manage repositories, automation and linked users.",
+        "sources" => "Attach repository metadata and maintainers to the import sources your documents come from.",
+        "maintenance" => "Reclaim storage that the current configuration no longer uses.",
+        _ => "Manage your instance configuration, service tokens, and theming.",
+    };
 
     view! {
         <div class="max-w-5xl mx-auto space-y-8 pb-20">
-            <leptos_meta::Title text=move || crate::components::page_title(&[section_title(&section4()), "Admin"]) />
+            <leptos_meta::Title text=crate::components::page_title(&[title, "Admin"]) />
             <header class="flex flex-col items-start gap-4 border-b border-base-200 pb-8 sm:flex-row sm:items-center">
                 <div class="p-3 bg-primary/10 rounded-2xl text-primary">
                     <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d=move || section_icon_path(&section3())></path>
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d=section_icon_path(&section)></path>
                     </svg>
                 </div>
                 <div>
-                   {move || {
-                       let current_section = section();
-                       let title = section_title(&current_section);
-                       let subtitle = match current_section.as_str() {
-                           "tokens" => "Long-lived, scoped tokens for CI/CD pipelines and external service integrations.",
-                           "pats" => "Personal tokens scoped to your own access, for scripts and local tooling.",
-                           "documentation-feedback" => "Review MCP-reported documentation gaps, resolve them, and keep the registry tidy.",
-                           "navigation" => "Arrange the documentation navigation: order, nesting, and visibility.",
-                           "css" => "Inject custom CSS to tune the portal's theme and branding at runtime.",
-                           "access-levels" => "Manage content access levels and their inheritance hierarchy.",
-                           "audit" => "Review role changes and denied attempts. Match the request ID to confirm the outcome.",
-                           "users" => "Assign access levels and permissions to registered users.",
-                           "ai-usage" => "Who is spending on AI features, and how much.",
-                           "rag" => "Rebuild derived search and retrieval indexes from the canonical document store.",
-                           "upload" => "Upload a PDF and publish it as a page with a description and download link.",
-                           "sources" => "Attach repository metadata and maintainers to the import sources your documents come from.",
-                           "maintenance" => "Reclaim storage that the current configuration no longer uses.",
-                           _ => "Manage your instance configuration, service tokens, and theming.",
-                       };
-                       view! {
-                           <>
-                               <h1 class="text-4xl font-extrabold tracking-tight">{title}</h1>
-                               <p class="text-base-content/70 mt-1">{subtitle}</p>
-                           </>
-                       }
-                   }}
+                    <h1 class="text-4xl font-extrabold tracking-tight">{title}</h1>
+                    <p class="text-base-content/70 mt-1">{subtitle}</p>
                 </div>
             </header>
 
             <div class="grid grid-cols-1 gap-8">
-                {move || match section2().as_str() {
+                {match section.as_str() {
                     "tokens" => view! { <ServiceTokenManager set_created_token=set_created_token /> }.into_any(),
                     "pats" => view! { <AdminPatManager /> }.into_any(),
                     "documentation-feedback" => view! { <DocumentationFeedbackAdminPanel /> }.into_any(),
@@ -229,7 +266,7 @@ fn AdminSettingsContent(section: impl Fn() -> String + Send + Sync + 'static) ->
                     }
                     "access-levels" => view! { <AccessLevelManager /> }.into_any(),
                     "maintenance" => view! { <DataMaintenancePanel /> }.into_any(),
-                    "audit" => view! { <audit::RoleHistory /> }.into_any(),
+                    "audit" => view! { <audit::AuditHistory /> }.into_any(),
                     "users" => view! { <UserManager /> }.into_any(),
                     "ai-usage" => {
                         let rag_enabled = crate::app::use_feature(|f| f.rag);
@@ -242,17 +279,7 @@ fn AdminSettingsContent(section: impl Fn() -> String + Send + Sync + 'static) ->
                             </Show>
                         }.into_any()
                     }
-                    "sources" => {
-                        let sources_enabled = crate::app::use_feature(|f| f.sources);
-                        view! {
-                            <Show
-                                when=move || sources_enabled.get()
-                                fallback=|| view! { <div class="alert alert-warning">"Source registry is disabled."</div> }
-                            >
-                                <SourcesAdminPanel />
-                            </Show>
-                        }.into_any()
-                    }
+                    "sources" => view! { <SourcesAdminPanel admin=admin /> }.into_any(),
                     "upload" => {
                         let upload_enabled = crate::app::use_feature(|f| f.document_upload);
                         view! {
@@ -397,8 +424,84 @@ fn CreatedTokenModal(
 
 #[cfg(test)]
 mod delegated_navigation {
-    use super::can_open_section;
+    use super::{section_access, SectionAccess};
     use crate::server::auth_fns::NavigationHints;
+
+    fn can_open_section(admin: bool, hints: NavigationHints, section: &str) -> bool {
+        section_access(admin, Some(hints), section, Some(true)) == SectionAccess::Allowed
+    }
+
+    #[test]
+    fn sources_require_the_registry_and_a_source_grant() {
+        let hints = NavigationHints {
+            can_manage_sources: true,
+            ..Default::default()
+        };
+        assert!(can_open_section(false, hints, "sources"));
+        assert!(!can_open_section(false, hints, "users"));
+        assert_eq!(
+            section_access(false, None, "sources", Some(true)),
+            SectionAccess::Checking
+        );
+        assert_eq!(
+            section_access(true, None, "sources", Some(false)),
+            SectionAccess::Disabled
+        );
+    }
+
+    #[test]
+    fn feedback_requires_the_feature_and_waits_for_delegated_permissions() {
+        let section = "documentation-feedback";
+        let hints = NavigationHints {
+            can_manage_feedback: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            section_access(false, None, section, Some(true)),
+            SectionAccess::Checking
+        );
+        assert_eq!(
+            section_access(false, Some(hints), section, None),
+            SectionAccess::Checking
+        );
+        assert_eq!(
+            section_access(true, None, section, Some(true)),
+            SectionAccess::Allowed
+        );
+        for admin in [false, true] {
+            assert_eq!(
+                section_access(admin, Some(hints), section, Some(false)),
+                SectionAccess::Disabled
+            );
+        }
+        assert!(!can_open_section(
+            false,
+            NavigationHints::default(),
+            section
+        ));
+        assert!(can_open_section(false, hints, section));
+        for other in [
+            "users",
+            "access-levels",
+            "audit",
+            "rag",
+            "sources",
+            "tokens",
+            "pats",
+            "navigation",
+            "css",
+            "upload",
+            "maintenance",
+            "ai-usage",
+            "unknown",
+        ] {
+            assert_eq!(
+                section_access(false, Some(hints), other, Some(true)),
+                SectionAccess::Denied,
+                "{other}"
+            );
+        }
+    }
 
     #[test]
     fn delegated_access_is_limited_to_users_and_levels() {
@@ -420,7 +523,7 @@ mod delegated_navigation {
     }
 
     #[test]
-    fn auditors_can_only_open_role_history() {
+    fn auditors_can_only_open_audit_log() {
         assert!(can_open_section(
             false,
             NavigationHints {

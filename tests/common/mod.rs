@@ -368,6 +368,20 @@ impl TestEnv {
                 "/api/v1/admin/service-tokens/{id}",
                 axum::routing::delete(lekton::api::admin::deactivate_service_token_handler),
             )
+            .route(
+                "/api/v1/user/pats",
+                get(lekton::api::pat::list_user_pats_handler)
+                    .post(lekton::api::pat::create_user_pat_handler),
+            )
+            .route(
+                "/api/v1/user/pats/{id}",
+                axum::routing::patch(lekton::api::pat::toggle_user_pat_handler)
+                    .delete(lekton::api::pat::delete_user_pat_handler),
+            )
+            .route(
+                "/api/v1/admin/pats/{id}",
+                axum::routing::patch(lekton::api::pat::admin_toggle_pat_handler),
+            )
             // Auth OIDC routes (refresh, me, logout — work without auth_provider)
             .route("/auth/refresh", post(lekton::api::auth::refresh_handler))
             .route("/auth/logout", post(lekton::api::auth::logout_handler))

@@ -5,7 +5,7 @@ use crate::auth::authorization::{Grant, Permission, Role, Scope};
 use crate::auth::models::AuthenticatedUser;
 use crate::db::audit_repository::{
     AccessChange, AccessEvent, AccessTarget, AuditEvent, CatalogChange, CatalogOperation, Channel,
-    Outcome,
+    Outcome, UserAccessChange,
 };
 use crate::db::auth_models::AccessLevelEntity;
 use crate::error::AppError;
@@ -156,7 +156,7 @@ pub(crate) async fn change_level(
                 let used = repo.references(&name).await?;
                 if !used.is_empty() {
                     return Err(AppError::Conflict(format!(
-                        "Access level '{name}' is still used by {}",
+                        "Access level '{name}' is still used by {}. Remove it from them before deleting it.",
                         used.join(", ")
                     )));
                 }
@@ -502,10 +502,10 @@ pub(crate) async fn change_user(
             .record(
                 state,
                 Outcome::Requested,
-                Some(AccessChange::User {
+                Some(AccessChange::User(UserAccessChange {
                     before,
                     after: after.clone(),
-                }),
+                })),
             )
             .await?;
         let updated = state

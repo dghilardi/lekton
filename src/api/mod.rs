@@ -6,10 +6,14 @@ pub mod assets;
 #[cfg(feature = "ssr")]
 pub mod auth;
 #[cfg(feature = "ssr")]
+pub(crate) mod credential_audit;
+#[cfg(feature = "ssr")]
 pub mod deliveries;
 #[cfg(feature = "ssr")]
 pub mod document_upload;
 pub mod errors;
+#[cfg(feature = "ssr")]
+pub(crate) mod feedback_audit;
 #[cfg(feature = "ssr")]
 pub mod health;
 pub mod ingest;
@@ -25,6 +29,8 @@ pub mod roles;
 pub mod schemas;
 #[cfg(feature = "ssr")]
 pub mod search;
+#[cfg(feature = "ssr")]
+pub(crate) mod source_audit;
 #[cfg(feature = "ssr")]
 pub mod sse;
 #[cfg(feature = "ssr")]

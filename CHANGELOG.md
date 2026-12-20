@@ -8,11 +8,17 @@ All notable changes to this project will be documented in this file.
 
 - Updated the OpenAPI viewer (Scalar) to 1.88. Its operation links are now real links, and code samples keep the portal's AA-contrast syntax colours.
 
+- Updated `metrics-exporter-prometheus` to 0.19 and `metrics` to 0.25 together, so the application and the Prometheus exporter keep sharing one metrics recorder.
+
+- The English and Italian project pages now show the demo portal in both themes, illustrate how document access affects an MCP client and separate local setup from optional services.
+
+- The role editor highlights new and removed roles, offers **Undo** for removals and counts unsaved changes beside **Save roles**. Expiries are picked as a date and last through the end of that UTC day. Access Administrators open a level's **Inheritance** instead of an **Edit** form whose name fields they could not change.
+
 - **Breaking:** an access level can be deleted only when no document, prompt, schema, user, other level or service token still refers to it. Deleting it also removes every Access Administrator grant on it.
 
 - Require an exact, existing non-system level for each Access Administrator grant. Replace inactive global grants in the role editor.
 
-- **Breaking:** documentation feedback is resolved through deliveries (ADR-0001). `claim_documentation_feedback` now takes only the item and makes the caller its only claimant. New MCP tools let the claimant plan one delivery per repository, each with its `Lekton-Delivery: lkd_…` commit trailer, attach pull requests, cancel deliveries and submit the item for review (`in_review`). Claiming needs `feedback.claim` globally or on the target document's source, and `list_documentation_feedback` needs `feedback.read` globally. Existing claims become one pending delivery each.
+- **Breaking:** documentation feedback is resolved through deliveries (ADR-0001). `claim_documentation_feedback` now takes only the item and makes the caller its only claimant. New MCP tools let the claimant plan one delivery per repository, each with its `Lekton-Delivery: lkd_…` commit trailer, attach pull requests, cancel deliveries and submit the item for review (`in_review`). Claiming needs `feedback.claim` globally or on the target document's source, and `list_documentation_feedback` needs `feedback.read` on the same scope. Existing claims become one pending delivery each.
 
 ### Removed
 
@@ -20,11 +26,39 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Show server errors in the access level and user panels without the framework and error-kind prefixes, explain why a level, an Edit button or one's own account is locked, and keep locked level checkboxes legible.
+
 - Keep the signed-in menu available while delegated navigation permissions load.
 
 - Require an administrator session to save portal CSS through the server function.
 
 ### Added
+
+- Record PAT and service token creation, activation, deactivation, deletion and refusals in the Audit Log with a Credentials filter. Events hold IDs, kind and owner, never token values, hashes, names or scopes.
+
+- Show Documentation Sources in the account menu for Source Maintainers without loading the user directory.
+
+- Allow Source Maintainers to edit names, descriptions and external contacts. Record metadata writes and denied operations.
+
+- Show source metadata saves and deletions in the Audit Log with a Sources filter.
+
+- Let Source Maintainers list their documentation sources and document counts through MCP and the web registry.
+
+- Show Documentation Feedback in the account menu for active delegates, with role-specific guidance when access is denied.
+
+- Check both reports before marking a duplicate and both sources before completing a delivery in the web app. Exclude hidden references from delegated search totals.
+
+- Recheck target and delivery ownership for MCP feedback actions, delegate stale-claim cleanup and audit each operation.
+
+- Let Feedback Managers and Source Maintainers list in-scope reports over MCP. Filter delivery and document metadata before returning results.
+
+- Show administrative feedback events in the Audit Log. Track sync delivery completions without storing credentials or commit references.
+
+- Scope documentation feedback queries and stale-claim cleanup to current document owners before counting or paging results.
+
+- Expand Role History into an Audit Log with filters for roles, user access and catalog changes. Select a request ID to review related events together.
+
+- Read role changes, user access assignments and access level operations in one paginated audit query. Migration 027 adds an index for level names.
 
 - Show User Management and Access Levels to scoped Access Administrators and restrict the available controls to their grants.
 

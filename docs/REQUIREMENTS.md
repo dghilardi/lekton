@@ -145,16 +145,27 @@ grant on the level, recording each role change under the deletion's request
 ID. The check and the deletion are not atomic: a concurrent write can still
 leave a dangling reference, which only a Super Admin can reclaim.
 
-#### Audit of administrative role changes
+#### Administrative audit history
 
-Super Admins and global Auditors may read role events. A source grant cannot
-expose changes spanning other sources. Check the current grants on each
-page. Support exact actor, target user and request ID filters and return up
-to 25 records ordered by descending timestamp and MongoDB document ID.
+Only Super Admins and global Auditors may read this history. A source
+grant cannot expose operations spanning other sources. Check the current
+grants on each page, including requests using filters or cursors.
 
-The account menu links to `/admin/audit` for eligible sessions. The panel
-distinguishes proposals from confirmed changes and lets readers isolate
-the events for a single request.
+The `list_audit` server function returns role changes, user access
+assignments, access level catalog operations and administrative feedback
+events in a single timeline. Decode only explicitly supported actions. Exclude
+other actions until they have an explicit disclosure policy. Support
+exact filters by action type, actor ID, target user ID, target level name
+and request ID. A level name matches the catalog target, not a value
+inside a user assignment. Return up to 25 records ordered by descending
+timestamp and MongoDB document ID. Keep `list_role_audit` restricted to
+role changes for existing clients.
+
+The account menu links to **Audit Log** at `/admin/audit` for eligible
+sessions. The panel shows UTC timestamps, actor, target, channel and
+outcome. Readers can compare previous and proposed values. Selecting a
+request ID resets pagination and clears all other filters to include
+related actions such as the automatic grant on a newly created level.
 
 Authenticated role changes append typed records to `audit_events`. Records
 identify the actor, target user, action, channel, UTC time and request ID.
@@ -176,7 +187,130 @@ current account before creating, updating or deleting a level. Both record
 The required intent includes observed and proposed parent lists and indicates
 whether the label or description changed. Free text is excluded. The outcome
 uses the same request ID. Check the current graph if the outcome is missing
-or unknown. Role History only returns role assignments.
+or unknown. The panel distinguishes an absent level from a level with
+no parents.
+
+#### Documentation feedback scope
+
+Use the exact source ID of the document named by the feedback target URI.
+All releases of its slug must have the same owner. A missing target, an
+unknown URI, an orphan or conflicting owners require a global grant.
+Related resources, slug prefixes and delivery repositories cannot confer
+access. Read current grants on each request and combine only live grants
+covering the requested permission.
+
+Apply ownership and search filters before counting and paging in MongoDB.
+A scoped cleanup skips the whole claim if reopening it would cancel a
+pending delivery outside the caller's grants. Check the feedback revision
+again on write. Changes to documents and feedback in different collections
+are not atomic.
+
+#### Feedback audit events
+
+Record the actor, channel, typed action, request ID, UTC timestamp and
+outcome. Use stored feedback and delivery IDs when available. Group the events
+from one sync under a single request ID. Include a count for applied
+batch operations. Exclude report text, notes, PR URLs, raw arguments and
+credentials. The sync actor is the token name. A retry of an already
+completed delivery must not produce another applied event.
+
+Persist intent before a write. If recording intent fails, skip the write.
+Record conflicts separately from rejected input and denied access. An
+unknown or missing outcome requires checking the current feedback state.
+Keep audit access global even when feedback management is delegated.
+
+#### MCP feedback reads
+
+List reports with `feedback.read` on their current target. Restrict
+delivery filters and returned deliveries to granted sources. Show document
+metadata to delegates only for readable, current, unarchived documents
+within scope. Keep the reporter's personal search separate from management.
+Revocation and expiry affect the next tool call with the same PAT.
+
+#### MCP feedback writes
+
+Require `feedback.claim` on the current target for each workflow step.
+Adding, linking and cancelling a delivery also require permission on
+its source. Preserve claimant checks and reserve the cancellation override
+for Super Admins. Return only deliveries the caller can manage.
+
+Require `feedback.reopen` on the target and all pending delivery sources
+for stale cleanup. Preserve the existing cleanup exception for unbounded
+machine PATs. Machine credentials gain no new role-based capabilities.
+
+#### Web feedback management
+
+Apply `feedback.read` to lists and duplicate choices. For delegates,
+exclude reference fields from search and show a target link only for a
+readable current document. Hide unchecked related links and out-of-scope
+deliveries. A source delegate must not receive arbitrary related report IDs.
+
+Resolve with `feedback.resolve` on the stored target. Marking a duplicate
+also needs the same permission on the chosen report. Manual completion
+requires permission on the delivery source and a non-empty note. Recheck
+on every submission. Return the same error for unknown and inaccessible
+reports. Require audit intent and save at the observed revision.
+
+#### Delegated feedback navigation
+
+Show **Documentation Feedback** to Feedback Managers and Source Maintainers
+with a live read grant while the feature is enabled. Keep the signed-in menu
+usable during lookup. Do not mount the panel until the grant is known.
+A disabled feature returns the not-found page. The navigation hint never
+authorizes a server function.
+
+#### Source registry reads
+
+When the registry is enabled, require live `sources.read` permission.
+Filter both document counts and stored metadata by exact source ID before
+merging the results. Include metadata-only sources and discovered sources
+without metadata. Delegates see external contacts. Linked user records
+remain available to administrators, including legacy unbounded machine
+PATs on MCP. This grants no additional document or user directory access.
+
+#### Source metadata audit
+
+Record `sources.manage` with save or delete, actor, time, channel, request ID,
+outcome and the verified source ID when available. Exclude metadata values,
+URLs and contacts. Require a persisted intent before writing. A missing or
+unknown outcome needs reconciliation. Only Super Admins and global Auditors
+can read these events.
+
+#### Credential audit
+
+Route every PAT and service token write, from REST and the web UI, through one
+audited writer. Record `credentials.manage` with create, activate, deactivate
+or delete, actor, time, channel, request ID, outcome, the token ID, its kind
+(`pat`, `machine`, `service`) and, for a PAT, its owner as `target_user_id`.
+Never record the raw token, its hash, its name or its scopes. Record refusals,
+including non-admin calls to admin operations, before request validation.
+Require a persisted intent before writing; a failed intent blocks the write.
+A missing or unknown outcome needs reconciliation. Only Super Admins and
+global Auditors can read these events.
+
+#### Source metadata writes
+
+Resolve each delegated target from the current registry or an exact document source ID.
+A grant alone cannot register a new ID. Require the registry feature and a
+live `sources.manage` grant for every delegated save. Source Maintainers
+may change the display name, description and external contacts. Apply the
+change in one database update that preserves current linked accounts,
+repository settings, automation and creation time. Linked accounts precede
+external contacts after a delegated edit. Update existing metadata without
+upsert so a concurrent deletion stays effective. Concurrent edits of the
+same descriptive fields use the last saved values.
+
+Super Admins may also register metadata before the first ingestion.
+Only Super Admins can save repository URLs, mainline branches, linked users
+and automated review settings or delete metadata. Deletion leaves documents,
+grants and releases intact. A maintainer contact confers no permissions.
+
+#### Source registry navigation
+
+Gate the account menu and the direct route on the sources feature.
+Mount the source panel only after a live navigation hint or administrator
+check. Do not fetch the user directory or render privileged controls for
+delegates. Server functions independently enforce permissions.
 
 ### 4.2. Ingestion Pipeline (The "write" path)
 

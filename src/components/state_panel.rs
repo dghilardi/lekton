@@ -79,6 +79,9 @@ pub fn RequireRole(
     signed_in: Signal<bool>,
     /// What the page is, as a subject: "Administration", "Editing pages".
     action: &'static str,
+    /// Explain access to pages that also accept delegated roles.
+    #[prop(optional_no_strip)]
+    access_message: Option<&'static str>,
 ) -> impl IntoView {
     let resolved = use_context::<crate::app::AuthResolved>().map(|resolved| resolved.0);
     let login_href = use_login_href();
@@ -86,7 +89,13 @@ pub fn RequireRole(
         if !resolved.is_none_or(|resolved| resolved.get()) {
             return ().into_any();
         }
-        if signed_in.get() {
+        let signed_in = signed_in.get();
+        let message = match access_message {
+            Some(message) => message.to_owned(),
+            None if signed_in => format!("{action} is limited to administrators. Ask one if you need something changed here."),
+            None => format!("{action} needs a signed-in administrator. You will come back here after signing in."),
+        };
+        if signed_in {
             #[cfg(feature = "ssr")]
             if let Some(response) = use_context::<leptos_axum::ResponseOptions>() {
                 response.set_status(axum::http::StatusCode::FORBIDDEN);
@@ -95,7 +104,7 @@ pub fn RequireRole(
                 <StatePanel
                     kind=PageState::Forbidden
                     title="You don't have access to this page"
-                    message=format!("{action} is limited to administrators. Ask one if you need something changed here.")
+                    message=message
                 >
                     <a href="/" class="btn btn-primary">"Go to home"</a>
                 </StatePanel>
@@ -106,7 +115,7 @@ pub fn RequireRole(
                 <StatePanel
                     kind=PageState::SignIn
                     title="Sign in to continue"
-                    message=format!("{action} needs a signed-in administrator. You will come back here after signing in.")
+                    message=message
                 >
                     <a href=move || login_href.get() class="btn btn-primary">"Sign in"</a>
                     <a href="/" class="btn btn-ghost">"Go to home"</a>
@@ -144,6 +153,11 @@ pub fn readable_error(error: &ServerFnError) -> String {
         }
         _ => "",
     };
+    // The error kind helps logs; the sentence after it is what readers need.
+    let message = ["Conflict: ", "Bad request: ", "Forbidden: ", "Not found: "]
+        .iter()
+        .find_map(|kind| message.strip_prefix(kind))
+        .unwrap_or(message);
     // Variants other than plain server errors carry framework detail; so does
     // an empty message.
     if message.is_empty() {
@@ -162,6 +176,12 @@ mod tests {
         assert_eq!(
             readable_error(&ServerFnError::ServerError("Schema not found".into())),
             "Schema not found"
+        );
+        assert_eq!(
+            readable_error(&ServerFnError::ServerError(
+                "Conflict: Access level 'docs' is still used by users".into()
+            )),
+            "Access level 'docs' is still used by users"
         );
         assert_eq!(
             readable_error(&ServerFnError::Request("connection refused".into())),

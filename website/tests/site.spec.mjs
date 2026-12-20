@@ -12,7 +12,7 @@ for (const locale of ['en', 'it']) {
       await page.goto(locale === 'en' ? '/lekton/' : '/lekton/it/');
       await expect(page.locator('html')).toHaveAttribute('lang', locale);
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-      await expect(page.locator('h1')).toContainText(locale === 'en' ? 'Documentation,' : 'La documentazione,');
+      await expect(page.locator('h1')).toContainText(locale === 'en' ? 'One source of docs' : 'Una sola fonte');
       await expect(page.locator('h1')).toHaveCount(1);
       const canonical = `https://dghilardi.github.io/lekton/${locale === 'it' ? 'it/' : ''}`;
       await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', canonical);
@@ -33,10 +33,40 @@ test('locale links work under /lekton and content remains usable without JavaScr
   await page.goto('/lekton/');
   await page.getByRole('link', { name: 'IT', exact: true }).click();
   await expect(page).toHaveURL(/\/lekton\/it\/$/);
-  await expect(page.locator('h1')).toContainText('La documentazione,');
+  await expect(page.locator('h1')).toContainText('Una sola fonte');
+  await page.locator('label[for="screen-api"]').click();
+  await expect(page.locator('figure:visible')).toContainText('v2 stabile');
+  await page.locator('label[for="public"]').click();
+  await expect(page.locator('.denied')).toBeVisible();
+  await expect(page.locator('.allowed')).toBeHidden();
   await page.locator('.workflow summary').click();
   await expect(page.locator('.workflow-expanded')).toBeVisible();
   await context.close();
+});
+
+test('gallery keyboard navigation, enlarged capture, theme and account selection', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.goto('/lekton/');
+  await page.locator('#screen-doc').focus();
+  for (const name of ['doc', 'api', 'prompt', 'search']) {
+    if (name !== 'doc') await page.keyboard.press('ArrowRight');
+    await expect(page.locator('#screen-' + name)).toBeChecked();
+    const active = page.locator('figure:visible img');
+    await expect.poll(() => active.evaluate(img => img.naturalWidth)).toBe(1100);
+    await expect.poll(() => active.evaluate(img => img.currentSrc)).toContain(name + '-dark.png');
+  }
+  await page.locator('[data-theme-toggle]').click();
+  await expect.poll(() => page.locator('figure:visible img').evaluate(img => img.currentSrc)).toContain('search-light.png');
+  await page.locator('.zoom').click();
+  await expect(page.getByRole('dialog').locator('img')).toHaveAttribute('src', /search-light\.png$/);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.zoom')).toBeFocused();
+  await page.locator('#admin').focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('.denied')).toBeVisible();
+  await expect(page.locator('.allowed')).toBeHidden();
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.locator('.allowed')).toBeVisible();
 });
 
 test('crawler and social assets are served under the project prefix', async ({ request }) => {
@@ -72,6 +102,8 @@ test('theme cycles through light, dark and system and copy uses the displayed co
 test('Italian mobile layout and expandable content fit narrow screens', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/lekton/it/');
+  await page.locator('.config summary').click();
+  await expect(page.locator('.requirements')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.locator('.capabilities summary').first().click();
   await expect(page.locator('.capabilities details').first()).toHaveAttribute('open', '');

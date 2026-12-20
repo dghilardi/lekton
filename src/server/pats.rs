@@ -2,9 +2,28 @@ use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "ssr")]
+use crate::api::credential_audit::{CredentialWriter, Holder};
+#[cfg(feature = "ssr")]
 use crate::app::AppState;
 #[cfg(feature = "ssr")]
+use crate::db::audit_repository::Channel;
+#[cfg(feature = "ssr")]
 use crate::server::{require_admin_user, require_any_user};
+
+/// Keep refusal messages, including the admin sentinel; hide storage errors.
+#[cfg(feature = "ssr")]
+fn credential_error(error: crate::error::AppError) -> ServerFnError {
+    use crate::error::AppError;
+    match error {
+        AppError::Forbidden(message)
+        | AppError::NotFound(message)
+        | AppError::BadRequest(message) => ServerFnError::new(message),
+        other => {
+            tracing::error!(%other, "Credential operation failed");
+            ServerFnError::new("Unable to update the token")
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PatInfo {
@@ -83,17 +102,16 @@ pub async fn create_user_pat(name: String) -> Result<CreatePatResult, ServerFnEr
         user_id: Some(user.user_id.clone()),
         can_write: false,
         access_levels: None,
-        created_by: user.user_id,
+        created_by: user.user_id.clone(),
         created_at: chrono::Utc::now(),
         last_used_at: None,
         is_active: true,
     };
 
-    state
-        .service_token_repo
+    CredentialWriter::new(&state, &user, Channel::Web)
         .create(token)
         .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?;
+        .map_err(credential_error)?;
 
     Ok(CreatePatResult {
         id,
@@ -107,23 +125,10 @@ pub async fn toggle_user_pat(id: String, active: bool) -> Result<(), ServerFnErr
     let state = expect_context::<AppState>();
     let user = require_any_user(&state).await?;
 
-    let token = state
-        .service_token_repo
-        .find_by_id(&id)
+    CredentialWriter::new(&state, &user, Channel::Web)
+        .set_active(&id, active, Holder::Owner)
         .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?
-        .ok_or_else(|| ServerFnError::new("PAT not found"))?;
-
-    if token.user_id.as_deref() != Some(&user.user_id) {
-        return Err(ServerFnError::new("You do not own this token"));
-    }
-
-    state
-        .service_token_repo
-        .set_active(&id, active)
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?;
-    Ok(())
+        .map_err(credential_error)
 }
 
 #[server(DeleteUserPat, "/api")]
@@ -131,12 +136,10 @@ pub async fn delete_user_pat(id: String) -> Result<(), ServerFnError> {
     let state = expect_context::<AppState>();
     let user = require_any_user(&state).await?;
 
-    state
-        .service_token_repo
-        .delete_pat(&id, &user.user_id)
+    CredentialWriter::new(&state, &user, Channel::Web)
+        .delete_own(&id)
         .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?;
-    Ok(())
+        .map_err(credential_error)
 }
 
 #[server(AdminListPats, "/api")]
@@ -194,7 +197,12 @@ pub async fn create_machine_pat(name: String) -> Result<CreatePatResult, ServerF
     use crate::auth::token_service::TokenService;
 
     let state = expect_context::<AppState>();
-    let admin = require_admin_user(&state).await?;
+    let admin = require_any_user(&state).await?;
+    let writer = CredentialWriter::new(&state, &admin, Channel::Web);
+    writer
+        .require_admin(crate::db::audit_repository::CredentialOperation::Create)
+        .await
+        .map_err(credential_error)?;
 
     let name = name.trim().to_string();
     if name.is_empty() {
@@ -218,17 +226,13 @@ pub async fn create_machine_pat(name: String) -> Result<CreatePatResult, ServerF
         user_id: None,
         can_write: true,
         access_levels: None,
-        created_by: admin.user_id,
+        created_by: admin.user_id.clone(),
         created_at: chrono::Utc::now(),
         last_used_at: None,
         is_active: true,
     };
 
-    state
-        .service_token_repo
-        .create(token)
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?;
+    writer.create(token).await.map_err(credential_error)?;
 
     Ok(CreatePatResult {
         id,
@@ -240,23 +244,10 @@ pub async fn create_machine_pat(name: String) -> Result<CreatePatResult, ServerF
 #[server(AdminTogglePat, "/api")]
 pub async fn admin_toggle_pat(id: String, active: bool) -> Result<(), ServerFnError> {
     let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
+    let user = require_any_user(&state).await?;
 
-    let token = state
-        .service_token_repo
-        .find_by_id(&id)
+    CredentialWriter::new(&state, &user, Channel::Web)
+        .set_active(&id, active, Holder::AdminPat)
         .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?
-        .ok_or_else(|| ServerFnError::new("PAT not found"))?;
-
-    if !token.is_pat() {
-        return Err(ServerFnError::new("This endpoint only manages PATs"));
-    }
-
-    state
-        .service_token_repo
-        .set_active(&id, active)
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?;
-    Ok(())
+        .map_err(credential_error)
 }

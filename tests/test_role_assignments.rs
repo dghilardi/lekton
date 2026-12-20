@@ -319,3 +319,159 @@ async fn delegated_web_assignments_support_empty_sets_and_live_revocation() {
         2
     );
 }
+
+#[tokio::test]
+async fn global_audit_follows_requests_across_actions_and_rechecks_every_page() {
+    use lekton::db::audit_repository::{AuditDetails, AuditKind, AuditPage, AuditRecord, Outcome};
+    use lekton::server::audit::ListAudit;
+    use mongodb::bson::{doc, Document};
+    use serde_json::json;
+
+    let env = common::TestEnv::start().await;
+    env.access_level_repo.seed_defaults().await.unwrap();
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    let reader = env
+        .create_test_user("reader", "reader@test.com", false)
+        .await;
+    let ops = env.create_test_user("ops", "ops@test.com", false).await;
+    let roles = &env.app_state.role_repo;
+    let grant = |role, scope| Grant {
+        role,
+        scope,
+        expires_at: None,
+    };
+    assert!(roles
+        .replace_for_user(
+            "ops",
+            0,
+            vec![grant(
+                Role::AccessAdministrator,
+                Scope::AccessLevel("internal".into())
+            )]
+        )
+        .await
+        .unwrap());
+    let rest = env.server_permissive();
+    rest.post("/api/v1/admin/access-levels")
+        .add_cookie(env.auth_cookie(&ops))
+        .json(&json!({"name":"infra","label":"Private label","description":"Private details"}))
+        .await
+        .assert_status(StatusCode::CREATED);
+    rest.put("/api/v1/admin/users/reader/access-levels")
+        .add_cookie(env.auth_cookie(&admin))
+        .json(&json!({"assigned_access_levels":["infra"],"can_write":true}))
+        .await
+        .assert_status_ok();
+    let server = axum_test::TestServer::new(
+        Router::new()
+            .route(ListAudit::PATH, post(server_fn))
+            .with_state(env.app_state.clone()),
+    );
+    let query = |kind, actor_id, target_user_id, target_level, request_id, before| {
+        server.post(ListAudit::PATH).form(&ListAudit {
+            kind,
+            actor_id,
+            target_user_id,
+            target_level,
+            request_id,
+            before,
+        })
+    };
+    let all = |before| query(None, None, None, None, None, before);
+    let cookie = env.auth_cookie(&reader);
+    assert!(!all(None).await.status_code().is_success());
+    let read = |before| all(before).add_cookie(cookie.clone());
+    assert!(!read(None).await.status_code().is_success());
+    assert!(roles
+        .replace_for_user(
+            "reader",
+            0,
+            vec![grant(Role::Auditor, Scope::Source("infra".into()))]
+        )
+        .await
+        .unwrap());
+    assert!(!read(None).await.status_code().is_success());
+    assert!(roles
+        .replace_for_user("reader", 1, vec![grant(Role::Auditor, Scope::Global)])
+        .await
+        .unwrap());
+    let rows = env.db.collection::<Document>("audit_events");
+    rows.insert_one(doc! {"action":"other","timestamp":bson::DateTime::now(),"secret":"hidden"})
+        .await
+        .unwrap();
+    let response = read(None).await;
+    response.assert_status_ok();
+    assert!(!response.text().contains("Private"));
+    let page = response.json::<AuditPage<AuditRecord>>();
+    assert_eq!(page.events.len(), 6);
+    let catalog = query(
+        Some(AuditKind::Catalog),
+        Some("ops".into()),
+        None,
+        Some("infra".into()),
+        None,
+        None,
+    )
+    .add_cookie(cookie.clone())
+    .await
+    .json::<AuditPage<AuditRecord>>();
+    assert_eq!(catalog.events.len(), 2);
+    assert!(catalog.events.iter().any(|e| matches!(&e.details,AuditDetails::Catalog {change:Some(c),..} if c.before.is_none() && c.after==Some(vec![]))));
+    let id = catalog.events[0].request_id.clone();
+    let linked = query(None, None, None, None, Some(id), None)
+        .add_cookie(cookie.clone())
+        .await
+        .json::<AuditPage<AuditRecord>>();
+    assert_eq!(linked.events.len(), 4);
+    assert!(linked.events.iter().any(
+        |e| matches!(&e.details,AuditDetails::Roles {change:Some(c),..} if c.after.revision==2)
+    ));
+    let user = query(
+        Some(AuditKind::UserAccess),
+        None,
+        Some("reader".into()),
+        None,
+        None,
+        None,
+    )
+    .add_cookie(env.auth_cookie(&admin))
+    .await
+    .json::<AuditPage<AuditRecord>>();
+    assert_eq!(user.events.len(), 2);
+    assert!(user.events.iter().any(
+        |e| matches!(&e.details, AuditDetails::UserAccess {change:Some(c),..}
+        if c.after.can_write && !c.before.can_write && c.after.assigned_access_levels==["infra"])
+    ));
+    assert!(query(None, None, None, Some("inf".into()), None, None)
+        .add_cookie(cookie.clone())
+        .await
+        .json::<AuditPage<AuditRecord>>()
+        .events
+        .is_empty());
+    read(Some("invalid".into()))
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    let time = bson::DateTime::now();
+    for i in 0..21 {
+        rows.insert_one(doc!{"action":if i%2==0 {"users.manage_access"} else {"users.assign_roles"},
+            "timestamp":time,"actor_id":"admin","target_user_id":"reader","channel":"rest","request_id":format!("denied-{i}"),"outcome":"denied"}).await.unwrap();
+    }
+    let first = read(None).await.json::<AuditPage<AuditRecord>>();
+    assert_eq!(first.events.len(), 25);
+    assert_eq!(
+        first
+            .events
+            .iter()
+            .filter(|e| e.outcome == Outcome::Denied)
+            .count(),
+        21
+    );
+    let next = first.next.unwrap();
+    let last = read(Some(next.clone()))
+        .await
+        .json::<AuditPage<AuditRecord>>();
+    assert_eq!(last.events.len(), 2);
+    assert!(last.next.is_none());
+    assert!(roles.replace_for_user("reader", 2, vec![]).await.unwrap());
+    assert!(!read(Some(next)).await.status_code().is_success());
+}

@@ -2,8 +2,8 @@ use leptos::prelude::*;
 
 #[allow(unused_imports)]
 use crate::app::{
-    delete_source, list_admin_users, list_sources, save_source, AdminUserInfo, MaintainerDto,
-    SourceInfo,
+    delete_source, list_admin_users, list_sources, save_source, save_source_details, AdminUserInfo,
+    MaintainerDto, SourceInfo,
 };
 #[allow(unused_imports)]
 use crate::auth::refresh_client::with_auth_retry;
@@ -70,14 +70,20 @@ fn initials(label: &str) -> String {
 }
 
 #[component]
-pub fn SourcesAdminPanel() -> impl IntoView {
+pub fn SourcesAdminPanel(admin: bool) -> impl IntoView {
     let (refresh, set_refresh) = signal(0u32);
 
     let sources_resource = LocalResource::new(move || {
         let _ = refresh.get();
         with_auth_retry(list_sources)
     });
-    let users_resource = LocalResource::new(move || with_auth_retry(list_admin_users));
+    let users_resource = LocalResource::new(move || async move {
+        if admin {
+            with_auth_retry(list_admin_users).await.unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    });
 
     let editing = RwSignal::new(Option::<String>::None);
     let edit_display_name = RwSignal::new(String::new());
@@ -128,18 +134,32 @@ pub fn SourcesAdminPanel() -> impl IntoView {
                 lekton_user_id: Some(r.user_id.get_untracked()),
             })
             .collect::<Vec<_>>();
-        let result = with_auth_retry(|| {
-            save_source(
-                id.clone(),
-                Some(edit_display_name.get_untracked()),
-                Some(edit_repo_url.get_untracked()),
-                Some(edit_branch.get_untracked()),
-                Some(edit_description.get_untracked()),
-                maintainers.clone(),
-                edit_review_enabled.get_untracked(),
-            )
-        })
-        .await;
+        let display_name = Some(edit_display_name.get_untracked());
+        let description = Some(edit_description.get_untracked());
+        let result = if admin {
+            with_auth_retry(|| {
+                save_source(
+                    id.clone(),
+                    display_name.clone(),
+                    Some(edit_repo_url.get_untracked()),
+                    Some(edit_branch.get_untracked()),
+                    description.clone(),
+                    maintainers.clone(),
+                    edit_review_enabled.get_untracked(),
+                )
+            })
+            .await
+        } else {
+            with_auth_retry(|| {
+                save_source_details(
+                    id.clone(),
+                    display_name.clone(),
+                    description.clone(),
+                    maintainers.clone(),
+                )
+            })
+            .await
+        };
         match result {
             Ok(_) => {
                 editing.set(None);
@@ -185,7 +205,7 @@ pub fn SourcesAdminPanel() -> impl IntoView {
             }>
                 {move || {
                     let sources = sources_resource.get()?;
-                    let users = users_resource.get()?.unwrap_or_default();
+                    let users = users_resource.get()?;
                     // StoredValue is Copy, so the users list can be shared across the
                     // nested source/maintainer closures without move conflicts.
                     let users = StoredValue::new(users);
@@ -203,7 +223,7 @@ pub fn SourcesAdminPanel() -> impl IntoView {
                                 </div>
                                 <h3 class="text-lg font-bold text-base-content/80">"No documentation sources yet"</h3>
                                 <p class="mt-1.5 max-w-md text-sm leading-relaxed text-base-content/70">
-                                    "Sources appear here once documents are ingested. Each one is identified by the "<code class="rounded bg-base-200 px-1 py-0.5 font-mono text-xs">"id"</code>" in its "<code class="rounded bg-base-200 px-1 py-0.5 font-mono text-xs">".lekton.yml"</code>". You can then attach a repository, branch, and maintainers."
+                                    "Sources appear here once documents are ingested. Each one is identified by the "<code class="rounded bg-base-200 px-1 py-0.5 font-mono text-xs">"id"</code>" in its "<code class="rounded bg-base-200 px-1 py-0.5 font-mono text-xs">".lekton.yml"</code>". You can then add a description and contacts."
                                 </p>
                             </div>
                         }.into_any());
@@ -237,16 +257,16 @@ pub fn SourcesAdminPanel() -> impl IntoView {
                                             let href = r.clone();
                                             let shown = r.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_string();
                                             view! {
-                                                <a class="inline-flex items-center gap-1.5 font-medium text-base-content/70 transition-colors hover:text-primary" href=href target="_blank" rel="noopener" on:click=|e| e.stop_propagation()>
+                                                <a class="inline-flex max-w-full items-center gap-1.5 font-medium text-base-content/70 transition-colors hover:text-primary" href=href target="_blank" rel="noopener" on:click=|e| e.stop_propagation()>
                                                     <svg class="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
-                                                    {shown}
+                                                    <span class="truncate">{shown}</span>
                                                 </a>
                                             }
                                         });
                                         let branch_view = branch.clone().map(|b| view! {
-                                            <span class="inline-flex items-center gap-1 font-mono text-[0.7rem] text-base-content/70">
+                                            <span class="inline-flex max-w-full items-center gap-1 font-mono text-[0.7rem] text-base-content/70">
                                                 <svg class="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 3v12m0 0a3 3 0 103 3M6 15a3 3 0 013-3h3a3 3 0 003-3V6m0 0a3 3 0 10-3-3 3 3 0 003 3z"/></svg>
-                                                {b}
+                                                <span class="truncate">{b}</span>
                                             </span>
                                         });
                                         let maint_view = (!maints.is_empty()).then(|| {
@@ -257,13 +277,13 @@ pub fn SourcesAdminPanel() -> impl IntoView {
                                                 let ini = initials(&display);
                                                 let ring = if linked { "ring-1 ring-primary/40 bg-primary/10 text-primary" } else { "bg-base-200 text-base-content/70" };
                                                 view! {
-                                                    <span class="inline-flex items-center gap-1.5 rounded-full bg-base-200/60 py-0.5 pl-0.5 pr-2" title=label>
+                                                    <span class="inline-flex max-w-full items-center gap-1.5 rounded-full bg-base-200/60 py-0.5 pl-0.5 pr-2" title=label>
                                                         <span class=format!("grid h-5 w-5 place-items-center rounded-full text-[0.6rem] font-bold {ring}")>{ini}</span>
                                                         <span class="max-w-[10rem] truncate text-[0.7rem] text-base-content/70">{display}</span>
                                                     </span>
                                                 }
                                             }).collect::<Vec<_>>();
-                                            view! { <div class="flex flex-wrap items-center gap-1.5">{chips}</div> }
+                                            view! { <div class="flex max-w-full flex-wrap items-center gap-1.5">{chips}</div> }
                                         });
 
                                         let is_empty_meta = repo_view.is_none() && branch_view.is_none() && maints.is_empty();
@@ -279,7 +299,7 @@ pub fn SourcesAdminPanel() -> impl IntoView {
                                             }.into_any()
                                         }
                                     } else {
-                                        view! { <span class="mt-1.5 inline-block text-xs italic text-base-content/70">"No repository metadata yet — add a repo, branch, and maintainers."</span> }.into_any()
+                                        view! { <span class="mt-1.5 inline-block text-xs italic text-base-content/70">"No metadata yet."</span> }.into_any()
                                     };
 
                                     view! {
@@ -323,10 +343,11 @@ pub fn SourcesAdminPanel() -> impl IntoView {
                                                     <div class="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
                                                         <div>
                                                             <label class="mb-1 block text-xs font-semibold text-base-content/70">"Display name"</label>
-                                                            <input type="text" class="input input-bordered input-sm w-full bg-base-100" placeholder=source.id.clone()
+                                                            <input type="text" class="input input-bordered input-sm w-full bg-base-100" aria-label="Display name" placeholder=source.id.clone()
                                                                 prop:value=move || edit_display_name.get()
                                                                 on:input=move |e| edit_display_name.set(event_target_value(&e)) />
                                                         </div>
+                                                        {admin.then(|| view! {
                                                         <div>
                                                             <label class="mb-1 block text-xs font-semibold text-base-content/70">"Mainline branch"</label>
                                                             <input type="text" class="input input-bordered input-sm w-full bg-base-100 font-mono" placeholder="main"
@@ -339,14 +360,16 @@ pub fn SourcesAdminPanel() -> impl IntoView {
                                                                 prop:value=move || edit_repo_url.get()
                                                                 on:input=move |e| edit_repo_url.set(event_target_value(&e)) />
                                                         </div>
+                                                        })}
                                                         <div class="sm:col-span-2">
                                                             <label class="mb-1 block text-xs font-semibold text-base-content/70">"Description"</label>
-                                                            <textarea class="textarea textarea-bordered textarea-sm min-h-16 w-full bg-base-100" placeholder="What lives in this source?"
+                                                            <textarea class="textarea textarea-bordered textarea-sm min-h-16 w-full bg-base-100" aria-label="Description" placeholder="What lives in this source?"
                                                                 prop:value=move || edit_description.get()
                                                                 on:input=move |e| edit_description.set(event_target_value(&e)) />
                                                         </div>
                                                     </div>
 
+                                                    {admin.then(|| view! {
                                                     <label class="mt-5 flex cursor-pointer items-start gap-3 rounded-xl border border-base-200 bg-base-100 p-3">
                                                         <input type="checkbox" class="toggle toggle-primary toggle-sm mt-0.5"
                                                             prop:checked=move || edit_review_enabled.get()
@@ -356,6 +379,7 @@ pub fn SourcesAdminPanel() -> impl IntoView {
                                                             <span class="block text-[0.7rem] text-base-content/70">"Let the documentation agent open change proposals for this source. Off by default."</span>
                                                         </span>
                                                     </label>
+                                                    })}
 
                                                     <div class="mt-5">
                                                         <div class="flex items-center justify-between">
@@ -365,7 +389,7 @@ pub fn SourcesAdminPanel() -> impl IntoView {
                                                                 "Add"
                                                             </button>
                                                         </div>
-                                                        <p class="mt-0.5 text-[0.7rem] text-base-content/70">"Add an email for external contacts, or link a Lekton user."</p>
+                                                        <p class="mt-0.5 text-[0.7rem] text-base-content/70">{if admin { "Add an email for external contacts, or link a Lekton user." } else { "Add an email for each external contact. Linked users are preserved." }}</p>
                                                         <div class="mt-2 space-y-2">
                                                             <For
                                                                 each=move || edit_maintainers.get()
@@ -373,13 +397,14 @@ pub fn SourcesAdminPanel() -> impl IntoView {
                                                                 children=move |row| {
                                                                     let users_opt = users.get_value();
                                                                     view! {
-                                                                        <div class="grid grid-cols-1 gap-2 rounded-xl border border-base-200 bg-base-100 p-2.5 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-center">
-                                                                            <input type="text" class="input input-bordered input-xs w-full" placeholder="Name"
+                                                                        <div class="grid grid-cols-1 gap-2 rounded-xl border border-base-200 bg-base-100 p-2.5 sm:items-center" class=("sm:grid-cols-[1fr_1fr_1fr_auto]",admin) class=("sm:grid-cols-[1fr_1fr_auto]",!admin)>
+                                                                            <input type="text" class="input input-bordered input-xs w-full" aria-label="Contact name" placeholder="Name"
                                                                                 prop:value=move || row.name.get()
                                                                                 on:input=move |e| row.name.set(event_target_value(&e)) />
-                                                                            <input type="email" class="input input-bordered input-xs w-full" placeholder="email@company.com"
+                                                                            <input type="email" class="input input-bordered input-xs w-full" aria-label="Contact email" placeholder="email@company.com"
                                                                                 prop:value=move || row.email.get()
                                                                                 on:input=move |e| row.email.set(event_target_value(&e)) />
+                                                                            {admin.then(|| view! {
                                                                             <select class="select select-bordered select-xs w-full"
                                                                                 prop:value=move || row.user_id.get()
                                                                                 on:change=move |e| row.user_id.set(event_target_value(&e))>
@@ -392,6 +417,7 @@ pub fn SourcesAdminPanel() -> impl IntoView {
                                                                                     view! { <option value=u.id.clone()>{label}</option> }
                                                                                 }).collect::<Vec<_>>()}
                                                                             </select>
+                                                                            })}
                                                                             <button class="btn btn-ghost btn-xs justify-self-end text-base-content/70 hover:text-error" aria-label="Remove maintainer"
                                                                                 on:click=move |_| edit_maintainers.update(|v| v.retain(|r2| r2.key != row.key))>
                                                                                 <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
@@ -415,7 +441,7 @@ pub fn SourcesAdminPanel() -> impl IntoView {
                                                         </button>
                                                         <button class="btn btn-ghost btn-sm"
                                                             on:click=move |_| editing.set(None)>"Cancel"</button>
-                                                        {has_meta.then(|| view! {
+                                                        {(admin && has_meta).then(|| view! {
                                                             <button class="btn btn-ghost btn-sm ml-auto text-error hover:bg-error/10"
                                                                 prop:disabled=move || deleting.get()
                                                                 on:click=move |_| { delete_action.dispatch(()); }>

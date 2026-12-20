@@ -23,7 +23,7 @@ Lekton is a dynamic IDP built with **Leptos (frontend)** and **Axum (backend)**.
 4.  **Auth Refresh Contract:** For client-side calls to authenticated server functions that return the shared unauthorized sentinel, wrap the call with `auth::refresh_client::with_auth_retry(...)`. Do not duplicate ad hoc auth-refresh, retry, or login-redirect logic in page components.
 5.  **Centralized Configuration:** New application configuration must be modeled in the typed `config-rs` configuration (`src/config.rs` + `config/default.toml`) and loaded through `AppConfig`. Avoid introducing new scattered `std::env::var` reads in runtime code unless there is a strong, explicit reason.
 6.  **Documentation:** Keep `docs/REQUIREMENTS.md` updated with major design changes.
-7.  **Trunk-Based Development:** Prefer small, frequent commits to the main branch. Use feature flags for long-running changes.
+7.  **Short-Lived Branches:** Work on short-lived branches merged into `main` through small pull requests. Use feature flags for long-running changes.
 
 ## 📁 Project Structure
 ```
@@ -71,6 +71,11 @@ config/default.toml # Embedded default configuration (overridden by LKN__ env va
 -   **Formatting:** Run `cargo fmt --all` before finishing Rust changes. Prefer `just fmt` locally and keep the tree passing `cargo fmt --all --check`, because CI enforces formatting on pushes and pull requests.
 -   **Tests:** Every feature requires unit tests. Integration tests for API endpoints.
 -   **Documentation:** If you change an interface, update the relevant Markdown documentation.
+-   **Pull requests:** Open a PR only when the developer asks for one. One request is one PR; split it only when asked. Follow [Writing a pull request](CONTRIBUTING.md#writing-a-pull-request) even when supplying the PR body directly.
+    -   Titles describe the change in plain language from the user's point of view, e.g. "Show access and role changes together in the audit log".
+    -   Include before/after screenshots for UI changes, a short video for motion or timing, and diagrams for changed flows or data models. Refresh them when the implementation changes.
+    -   Attach PR evidence to the PR itself; never commit PR-only screenshots or recordings.
+    -   Treat CI and bot findings as claims: verify each against the source, fix real ones, and reply with a reason when dismissing one.
 
 ## 🔗 Useful Links
 - [Requirements](docs/REQUIREMENTS.md)

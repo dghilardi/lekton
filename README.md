@@ -535,8 +535,11 @@ Most write endpoints are driven by the [`lekton-sync`](cli/README.md) CLI in CI/
 
 In **User Management**, open **Roles** for another account. Choose a role
 and its scope. For a single source, enter the exact source ID. Optionally
-set an expiry in UTC. **Add role** and **Remove** edit a local draft.
-**Save roles** applies the whole draft. Remove expired entries before saving.
+pick the last day the role stays valid; it expires at the end of that day,
+UTC. **Add role**, **Remove** and **Undo** edit a local draft, with new and
+removed roles highlighted and the number of unsaved changes beside
+**Save roles**, which applies the whole draft. Remove expired entries before
+saving.
 If another administrator saved first, reload and reconcile the changes.
 
 A Super Admin can also read `GET /api/v1/admin/users/{id}/roles` and send the
@@ -558,18 +561,26 @@ Access Administrator grants with explicit levels. Global grants for that
 role are inactive and must be removed before saving.
 
 The [role matrix](docs/REQUIREMENTS.md#administrative-permissions) describes
-the intended permissions. Global Auditors can read role history and global
+the intended permissions. Global Auditors can read the audit log and global
 Platform Operators can reindex. In MCP, Feedback Managers and Source
-Maintainers can claim feedback for a document in their scope. Listing
-feedback requires a global grant. See [feedback deliveries](docs/adr/0001-feedback-deliveries.md).
+Maintainers can list and claim feedback on their sources. A report with
+no unique current owner requires a global grant. A feedback grant never
+grants document access. See [feedback deliveries](docs/adr/0001-feedback-deliveries.md).
 Other grants become effective as their endpoints migrate.
 Self-assignment and granting Super Admin are forbidden. This endpoint cannot
 change the account's administrator flag or content visibility.
 
+With documentation feedback enabled, Feedback Managers and Source
+Maintainers can open **Documentation Feedback** from the account menu.
+They can resolve reports in scope, choose another authorized report as a
+duplicate target and complete an authorized delivery with a note.
+The Audit Log remains limited to global Auditors and Super Admins.
+
 Open **User Management** in the account menu to assign levels, or
 **Access Levels** to create a level or change inheritance. To share
-`infra-docs` with `cloud-developer`, edit `cloud-developer` and select
-`infra-docs` under **Inherits from**. **Delete** appears on the levels you
+`infra-docs` with `cloud-developer`, open **Inheritance** on
+`cloud-developer` (**Edit** for a Super Admin) and select `infra-docs` under
+**Inherits from**. **Delete** appears on the levels you
 control and succeeds only while nothing uses them.
 
 An Access Administrator can replace an ordinary user's assigned levels
@@ -595,18 +606,39 @@ A level can be deleted only while nothing refers to it. Access
 Administrators can delete the unused levels they control, for example one
 created by mistake. Deleting a level removes every grant on it.
 
-#### Reviewing role changes
+#### Maintaining documentation sources
 
-Open **Role History** in the account menu as a Super Admin or global Auditor.
-Search by exact actor, target user or request ID. Select a request ID to see
-its related events. **Requested** shows the previous and proposed grants.
-Only **Applied** confirms success. If an outcome is missing or unknown, check
-the stored revision and assignments before assuming a change took effect.
+Enable the registry with `LKN__FEATURES__SOURCES=true`. Assign **Source
+Maintainer** on an exact source ID, then open **Documentation Sources**
+from the account menu. A global grant covers all sources. The web panel
+and MCP `list_sources` include discovered sources and saved entries with
+zero documents.
 
-Catalog changes made in the UI or via REST are recorded separately in
-MongoDB's `audit_events`. Filter by `action: "access_levels.manage"` and
-`target_level`, then use `request_id` to match the proposed change to its
-outcome. Labels and descriptions are omitted.
+Source Maintainers can edit the display name, description and external
+contacts. A contact is informational and grants no permissions. Super Admins
+control linked users, repository URL, mainline branch, automated review and
+metadata deletion. Removing metadata does not remove documents or grants.
+
+#### Reviewing the audit log
+
+Open **Audit Log** in the account menu as a Super Admin or global Auditor.
+The timeline shows role changes, user access assignments, access level
+operations, feedback, source metadata and credential changes in UTC. Search
+by exact actor ID, target user ID or request ID. Select **Sources** to see
+metadata saves and deletions without exposing repository URLs or contacts.
+Select **Credentials** to see PAT and service token changes and refusals; the
+target user ID finds the PATs of one owner. Events never show token values,
+names or scopes.
+Select **Access levels** to search the catalog by exact level name.
+
+Select a request ID to clear the other filters and see all related events.
+For example, creating a level as an Access Administrator also grants the
+creator control of that level. Check the outcome of each change separately.
+
+Expand **Requested** to compare the previous and proposed values. Catalog
+events flag changes to labels and descriptions without storing the text.
+Only **Applied** confirms success. If an outcome is missing or unknown,
+check the current assignments or catalog before assuming a change took effect.
 
 ### Auth & MCP
 

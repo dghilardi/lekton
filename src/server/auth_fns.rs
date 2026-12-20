@@ -72,6 +72,31 @@ pub struct NavigationHints {
     pub can_read_audit: bool,
     #[serde(default)]
     pub can_manage_access: bool,
+    #[serde(default)]
+    pub can_manage_feedback: bool,
+    #[serde(default)]
+    pub can_manage_sources: bool,
+}
+
+#[cfg(feature = "ssr")]
+fn has_source_permission(
+    permission: crate::auth::authorization::Permission,
+    enabled: bool,
+    grants: &[crate::auth::authorization::Grant],
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    use crate::auth::authorization::allows;
+
+    enabled
+        && grants.iter().any(|grant| {
+            allows(
+                false,
+                std::slice::from_ref(grant),
+                permission,
+                &grant.scope,
+                now,
+            )
+        })
 }
 
 #[server(GetNavigationHints, "/api")]
@@ -117,6 +142,18 @@ pub async fn get_navigation_hints(user_id: String) -> Result<NavigationHints, Se
     });
     Ok(NavigationHints {
         can_manage_access,
+        can_manage_sources: has_source_permission(
+            Permission::SourcesRead,
+            state.features.sources,
+            &roles.grants,
+            now,
+        ),
+        can_manage_feedback: has_source_permission(
+            Permission::FeedbackRead,
+            state.features.documentation_feedback,
+            &roles.grants,
+            now,
+        ),
         can_reindex,
         can_read_audit,
     })
@@ -180,10 +217,63 @@ pub async fn logout_user() -> Result<(), ServerFnError> {
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
-    use super::logout_cookies;
+    use super::{has_source_permission, logout_cookies};
+    use crate::auth::authorization::Permission;
+    use crate::auth::authorization::{Grant, Role, Scope};
     use crate::auth::extractor::{
         ACCESS_TOKEN_COOKIE, DEMO_USER_COOKIE, LOGGED_IN_COOKIE, REFRESH_TOKEN_COOKIE,
     };
+
+    #[test]
+    fn feedback_navigation_requires_an_enabled_feature_and_live_read_permission() {
+        let now = chrono::Utc::now();
+        let source = Scope::Source("docs".into());
+        let grant = |role, scope| Grant {
+            role,
+            scope,
+            expires_at: None,
+        };
+        let grants = [
+            grant(Role::ContentManager, source.clone()),
+            grant(Role::FeedbackManager, Scope::Source("*".into())),
+            grant(Role::FeedbackManager, Scope::AccessLevel("docs".into())),
+            Grant {
+                expires_at: Some(now),
+                ..grant(Role::FeedbackManager, source.clone())
+            },
+        ];
+        assert!(!has_source_permission(
+            Permission::FeedbackRead,
+            true,
+            &grants,
+            now
+        ));
+        for role in [Role::FeedbackManager, Role::SourceMaintainer] {
+            let mixed = [grants[0].clone(), grant(role, source.clone())];
+            assert_eq!(
+                has_source_permission(Permission::SourcesRead, true, &mixed, now),
+                role == Role::SourceMaintainer
+            );
+            assert!(has_source_permission(
+                Permission::FeedbackRead,
+                true,
+                &mixed,
+                now
+            ));
+            assert!(!has_source_permission(
+                Permission::FeedbackRead,
+                false,
+                &mixed,
+                now
+            ));
+        }
+        assert!(has_source_permission(
+            Permission::FeedbackRead,
+            true,
+            &[grant(Role::FeedbackManager, Scope::Global)],
+            now
+        ));
+    }
 
     #[test]
     fn oidc_logout_clears_access_refresh_and_logged_in_cookies() {

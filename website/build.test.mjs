@@ -30,6 +30,15 @@ test('each locale produces complete static HTML with project-relative assets and
     assert.match(html, new RegExp(`<html lang="${lang}">`));
     assert.ok(html.includes(content[lang].headingFirst));
     assert.ok(html.includes(content[lang].requirementsTitle));
+    for (const screen of ['doc', 'api', 'prompt', 'search']) {
+      for (const theme of ['light', 'dark']) {
+        const path = `assets/screens/${screen}-${theme}.png`;
+        assert.ok(html.includes((lang === 'en' ? './' : '../') + path));
+        const capture = await readFile(new URL('./dist/' + path, import.meta.url));
+        assert.equal(capture.readUInt32BE(16), 1100);
+        assert.equal(capture.readUInt32BE(20), 710);
+      }
+    }
     assert.doesNotMatch(html, /\{\{\w+\}\}/);
     assert.doesNotMatch(html, /(?:src|href)="\/assets\//);
     assert.match(html, lang === 'en' ? /href="\.\/it\/"/ : /href="\.\.\/"/);

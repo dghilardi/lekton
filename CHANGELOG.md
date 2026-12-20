@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Updated the OpenAPI viewer (Scalar) to 1.88. Its operation links are now real links, and code samples keep the portal's AA-contrast syntax colours.
+
 - Updated `metrics-exporter-prometheus` to 0.19 and `metrics` to 0.25 together, so the application and the Prometheus exporter keep sharing one metrics recorder.
 
 - The English and Italian project pages now show the demo portal in both themes, illustrate how document access affects an MCP client and separate local setup from optional services.

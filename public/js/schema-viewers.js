@@ -62,19 +62,6 @@ export async function mount(kind, id, content) {
         forceDarkModeState: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
       });
       instance = window.Scalar.createApiReference(target, config());
-      // Scalar's operation links have click handlers but no href. Preserve
-      // those handlers while making the same operation navigation keyboard usable.
-      const enhanced = new WeakSet();
-      const enhanceLinks = () => target.querySelectorAll('a.endpoint:not([href])').forEach(link => {
-        if (enhanced.has(link)) return;
-        enhanced.add(link); link.tabIndex = 0; link.setAttribute('role', 'button');
-        link.addEventListener('keydown', event => {
-          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); link.click(); }
-        });
-      });
-      linkObserver = new MutationObserver(enhanceLinks);
-      linkObserver.observe(target, { childList: true, subtree: true });
-      enhanceLinks();
       themeObserver = new MutationObserver(() => instance.updateConfiguration(config()));
       themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     } else {

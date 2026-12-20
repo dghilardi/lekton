@@ -45,6 +45,8 @@ use crate::db::user_repository::UserRepository;
 pub struct McpAuthState {
     pub service_token_repo: Arc<dyn ServiceTokenRepository>,
     pub user_repo: Arc<dyn UserRepository>,
+    /// When `false`, PATs without limits are rejected.
+    pub allow_unlimited_pats: bool,
 }
 
 /// Axum middleware that validates a PAT bearer token and injects [`UserContext`].
@@ -65,7 +67,8 @@ pub async fn pat_auth_middleware(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
-    if !token.is_active || !token.is_pat() {
+    if !token.is_active || !token.is_pat() || (token.grants.is_none() && !auth.allow_unlimited_pats)
+    {
         return Err(StatusCode::UNAUTHORIZED);
     }
 

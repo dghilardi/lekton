@@ -420,6 +420,11 @@ pub struct McpConfig {
     ///
     /// Only applies in stateful mode.
     pub completed_cache_ttl_secs: u64,
+    /// Accept and create PATs without limits: legacy user PATs with all of
+    /// their owner's rights and full-admin machine PATs. Set to `false` once
+    /// they have been replaced by limited tokens; they then stop working.
+    #[serde(default = "default_true")]
+    pub allow_unlimited_pats: bool,
 }
 
 fn default_mcp_allowed_hosts() -> Vec<String> {

@@ -134,6 +134,9 @@ pub struct AppState {
     pub user_prompt_preference_repo:
         Arc<dyn crate::db::user_prompt_preference_repository::UserPromptPreferenceRepository>,
     pub demo_mode: bool,
+    /// See `McpConfig::allow_unlimited_pats`.
+    #[from_ref(skip)]
+    pub allow_unlimited_pats: bool,
     pub leptos_options: LeptosOptions,
     // ── Auth (phase 5) ────────────────────────────────────────────────────────
     pub audit_repo: Arc<dyn crate::db::audit_repository::AuditRepository>,

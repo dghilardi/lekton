@@ -173,13 +173,18 @@ impl UserRepository for MockUserRepository {
     async fn update_user_effective_levels(
         &self,
         user_id: &str,
+        expected_assigned: &[String],
         effective: Vec<String>,
-    ) -> Result<(), AppError> {
+    ) -> Result<bool, AppError> {
         let mut users = self.users.lock().unwrap();
-        if let Some(u) = users.iter_mut().find(|u| u.id == user_id) {
+        if let Some(u) = users
+            .iter_mut()
+            .find(|u| u.id == user_id && u.assigned_access_levels == expected_assigned)
+        {
             u.effective_access_levels = effective;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     async fn list_users_with_assigned_level(

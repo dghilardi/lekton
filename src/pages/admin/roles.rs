@@ -80,6 +80,17 @@ enum Change {
     Removed,
 }
 
+/// Apply a Remove or Undo toggle to `draft`. Undoing a removal replaces any
+/// newer draft grant on the same `(role, scope)` so duplicates cannot be sent.
+fn toggle_grant(draft: &mut Vec<Grant>, grant: &Grant, removed: bool) {
+    if removed {
+        draft.retain(|x| !(x.role == grant.role && x.scope == grant.scope));
+        draft.push(grant.clone());
+    } else {
+        draft.retain(|x| x != grant);
+    }
+}
+
 /// Saved grants in their order, then new ones, each with what saving would do.
 fn changes(saved: &[Grant], draft: &[Grant]) -> Vec<(Grant, Change)> {
     let kept_or_removed = saved.iter().map(|g| {
@@ -147,6 +158,7 @@ pub fn RoleEditor(user_id: String, levels: Vec<String>) -> impl IntoView {
     let saved = RwSignal::new(None::<Assignments>);
     let draft = RwSignal::new(Vec::<Grant>::new());
     let error = RwSignal::new(None::<&'static str>);
+    let form_error = RwSignal::new(None::<&'static str>);
     let conflict = RwSignal::new(false);
     let success = RwSignal::new(false);
     let action = crate::components::browser_action(move |next: &Option<Assignments>| {
@@ -176,12 +188,20 @@ pub fn RoleEditor(user_id: String, levels: Vec<String>) -> impl IntoView {
         match reply {
             Reply::Saved(data) | Reply::Loaded(data) => {
                 error.set(None);
+                form_error.set(None);
                 conflict.set(false);
                 draft.set(data.grants.clone());
                 saved.set(Some(data));
             }
-            Reply::Conflict => conflict.set(true),
-            Reply::Failed(message) => error.set(Some(message)),
+            Reply::Conflict => {
+                error.set(None);
+                form_error.set(None);
+                conflict.set(true);
+            }
+            Reply::Failed(message) => {
+                conflict.set(false);
+                error.set(Some(message));
+            }
         }
     });
 
@@ -203,11 +223,11 @@ pub fn RoleEditor(user_id: String, levels: Vec<String>) -> impl IntoView {
         match draft.with(|current| new_grant(role, scope, &expiry.get(), current)) {
             Ok(grant) => {
                 draft.update(|v| v.push(grant));
-                error.set(None);
+                form_error.set(None);
                 source.set(String::new());
                 expiry.set(String::new());
             }
-            Err(msg) => error.set(Some(msg)),
+            Err(msg) => form_error.set(Some(msg)),
         }
     };
     let pending = action.pending();
@@ -250,14 +270,9 @@ pub fn RoleEditor(user_id: String, levels: Vec<String>) -> impl IntoView {
                                             Change::Kept => None,
                                         }}
                                         <button class="btn btn-ghost btn-xs" on:click=move |_| {
-                                            draft.update(|v| {
-                                                if removed {
-                                                    v.push(g.clone());
-                                                } else {
-                                                    v.retain(|x| x != &g);
-                                                }
-                                            });
+                                            draft.update(|v| toggle_grant(v, &g, removed));
                                             success.set(false);
+                                            form_error.set(None);
                                             error.set(None);
                                         }>{if removed { "Undo" } else { "Remove" }}</button>
                                     </span>
@@ -331,7 +346,7 @@ pub fn RoleEditor(user_id: String, levels: Vec<String>) -> impl IntoView {
             <div role="status">
                 {move || if pending.get() { "Updating roles…" } else if success.get() { "Roles saved." } else { "" }}
             </div>
-            {move || error.get().map(|msg| view! { <p role="alert">{msg}</p> })}
+            {move || form_error.get().or_else(|| error.get()).map(|msg| view! { <p role="alert">{msg}</p> })}
             <Show when=move || conflict.get()>
                 <p role="alert">"Roles changed elsewhere. Reload to discard this draft and review the current roles."</p>
             </Show>
@@ -392,5 +407,22 @@ mod tests {
         assert!(changes(&saved, &saved)
             .iter()
             .all(|(_, c)| *c == Change::Kept));
+    }
+
+    #[test]
+    fn undo_replaces_newer_draft_grant_with_same_role_and_scope() {
+        let original = Grant {
+            role: Role::Auditor,
+            scope: Scope::Global,
+            expires_at: None,
+        };
+        let replacement = Grant {
+            role: Role::Auditor,
+            scope: Scope::Global,
+            expires_at: Some("2099-12-02T00:00:00Z".parse().unwrap()),
+        };
+        let mut draft = vec![replacement];
+        toggle_grant(&mut draft, &original, true);
+        assert_eq!(draft, vec![original]);
     }
 }

@@ -18,13 +18,25 @@ All notable changes to this project will be documented in this file.
 
 - Require an exact, existing non-system level for each Access Administrator grant. Replace inactive global grants in the role editor.
 
-- **Breaking:** documentation feedback is resolved through deliveries (ADR-0001). `claim_documentation_feedback` now takes only the item and makes the caller its only claimant. New MCP tools let the claimant plan one delivery per repository, each with its `Lekton-Delivery: lkd_…` commit trailer, attach pull requests, cancel deliveries and submit the item for review (`in_review`). Claiming needs `feedback.claim` globally or on the target document's source, and `list_documentation_feedback` needs `feedback.read` on the same scope. Existing claims become one pending delivery each.
+- **Breaking:** documentation feedback is resolved through deliveries (ADR-0001). `claim_documentation_feedback` now takes only the item and makes the caller its only claimant. New MCP tools let the claimant plan one delivery per repository, each with its `Lekton-Delivery: lkd_…` commit trailer, attach pull requests, cancel deliveries and submit the item for review (`in_review`). Claiming needs `feedback.claim` globally or on the target document's source, and `list_documentation_feedback` needs `feedback.read` on the same scope; user-less unbounded machine PATs no longer bypass these checks on `list_documentation_feedback` and feedback workflow writes (create a bounded PAT with `feedback_manager`/`source_maintainer` grants, or use a user PAT with those roles). Existing claims become one pending delivery in `in_review` each, and legacy claims without a source are reopened.
 
 ### Removed
 
 - **Breaking:** `POST /api/v1/feedback/resolve` and the `Resolves-Lekton-Feedback` trailer. Any writable service token could close any claimed item by naming its source; nothing called the endpoint.
 
 ### Fixed
+
+- Route web UI service token creation and deactivation (`src/server/service_tokens.rs`) through the audited `CredentialWriter`, return the persisted token ID, verify live administrator status in MongoDB for credential writes and custom CSS saves, and avoid recording non-UUID caller IDs on early credential refusals so raw secrets cannot reach `audit_events`.
+
+- Reject PATs (including writable machine PATs) in service-token authentication (`/api/v1/deliveries/*` and other service-token routes).
+
+- Make `lekton-sync` treat `405 Method Not Allowed` (in addition to `404 Not Found`) from `/api/v1/deliveries/*` as an unsupported server and skip deliveries cleanly against older servers or instances with documentation feedback disabled; batch delivery reports at 500 IDs per call and avoid advancing `last-sync` when a delivery exhausts conflict retries.
+
+- Prevent cross-delegate lockout when an Access Administrator adds an inherited parent to a level delegated to another active administrator; ignore inactive legacy global grants during delegated level creation and deletion; guard `recompute_access_levels` writes on `assigned_access_levels` so concurrent revocations cannot be overwritten.
+
+- Add Migration 028 indexes for the unfiltered/actor/target `audit_events` timeline, unique `source_sync_references.source_id`, and `role_assignments.grants.scope`, and add a top-level `timestamp <=` bound to audit cursor queries.
+
+- Gate Leptos schema-endpoint reindex server functions on `features.schema_registry`, add **Audit Log** to the admin sidebar, let Super Admins uncheck pre-existing deleted access levels in User Management, and fix UI edge cases in the role editor Undo action, access-level create dialog reset, feedback empty-page navigation, and `cli/Dockerfile` default runtime target.
 
 - Show server errors in the access level and user panels without the framework and error-kind prefixes, explain why a level, an Edit button or one's own account is locked, and keep locked level checkboxes legible.
 

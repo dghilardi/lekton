@@ -258,13 +258,15 @@ impl DocumentationFeedback {
         Ok(())
     }
 
-    /// Complete a pending delivery. The item is resolved when it is in review
-    /// and no other delivery is left pending.
+    /// Complete a pending delivery. The item must be active (`in_progress` or
+    /// `in_review`) and is resolved when it is in review and no other delivery
+    /// is left pending.
     pub fn complete_delivery(
         &mut self,
         delivery_id: &str,
         completion: DeliveryCompletion,
     ) -> Result<(), AppError> {
+        self.require_active()?;
         let delivery = self.pending_delivery(delivery_id)?;
         delivery.status = DeliveryStatus::Completed;
         delivery.completion = Some(completion);
@@ -296,7 +298,8 @@ impl DocumentationFeedback {
     }
 
     /// An item in review is resolved when every remaining delivery is
-    /// completed, and goes back to `in_progress` when none remains.
+    /// completed, and goes back to `in_progress` (or `open` if it has no
+    /// claimant, e.g. migrated legacy claims) when none remains.
     fn settle(&mut self) {
         if self.status != DocumentationFeedbackStatus::InReview {
             return;
@@ -307,7 +310,11 @@ impl DocumentationFeedback {
             .filter(|d| d.status != DeliveryStatus::Cancelled)
             .peekable();
         if active.peek().is_none() {
-            self.status = DocumentationFeedbackStatus::InProgress;
+            self.status = if self.claimed_by.is_some() {
+                DocumentationFeedbackStatus::InProgress
+            } else {
+                DocumentationFeedbackStatus::Open
+            };
         } else if active.all(|d| d.status == DeliveryStatus::Completed) {
             self.status = DocumentationFeedbackStatus::Resolved;
         }
@@ -554,5 +561,28 @@ mod tests {
         assert_eq!(item.status, DocumentationFeedbackStatus::InReview);
         item.complete_delivery("lkd_b", completion()).unwrap();
         assert_eq!(item.status, DocumentationFeedbackStatus::Resolved);
+    }
+
+    #[test]
+    fn resolved_item_rejects_pending_delivery_completion_and_migrated_cancel_reopens() {
+        let mut resolved = claimed();
+        resolved.add_delivery("agent", delivery("lkd_a")).unwrap();
+        resolved.status = DocumentationFeedbackStatus::Resolved;
+        assert!(resolved.complete_delivery("lkd_a", completion()).is_err());
+
+        // A migrated claim has status InReview and claimed_by: None.
+        let mut migrated = item();
+        migrated.status = DocumentationFeedbackStatus::InReview;
+        migrated.deliveries.push(delivery("lkd_m"));
+        migrated.cancel_delivery("admin", true, "lkd_m").unwrap();
+        assert_eq!(migrated.status, DocumentationFeedbackStatus::Open);
+
+        let mut migrated_done = item();
+        migrated_done.status = DocumentationFeedbackStatus::InReview;
+        migrated_done.deliveries.push(delivery("lkd_m2"));
+        migrated_done
+            .complete_delivery("lkd_m2", completion())
+            .unwrap();
+        assert_eq!(migrated_done.status, DocumentationFeedbackStatus::Resolved);
     }
 }

@@ -152,8 +152,9 @@ grant cannot expose operations spanning other sources. Check the current
 grants on each page, including requests using filters or cursors.
 
 The `list_audit` server function returns role changes, user access
-assignments, access level catalog operations and administrative feedback
-events in a single timeline. Decode only explicitly supported actions. Exclude
+assignments, access level catalog operations, administrative feedback
+events, source metadata operations and credential changes in a single timeline.
+Decode only explicitly supported actions. Exclude
 other actions until they have an explicit disclosure policy. Support
 exact filters by action type, actor ID, target user ID, target level name
 and request ID. A level name matches the catalog target, not a value

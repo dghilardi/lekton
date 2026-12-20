@@ -77,6 +77,7 @@ pub fn AccessLevelManager() -> impl IntoView {
     let new_name = RwSignal::new(String::new());
     let new_label = RwSignal::new(String::new());
     let new_description = RwSignal::new(String::new());
+    let new_inherits_text = RwSignal::new(String::new());
     let new_inherits = RwSignal::new(Vec::<String>::new());
 
     let error_msg = RwSignal::new(Option::<String>::None);
@@ -120,6 +121,7 @@ pub fn AccessLevelManager() -> impl IntoView {
                 new_name.set(String::new());
                 new_label.set(String::new());
                 new_description.set(String::new());
+                new_inherits_text.set(String::new());
                 new_inherits.set(vec![]);
                 error_msg.set(None);
                 set_refresh.update(|c| *c += 1);
@@ -361,8 +363,10 @@ pub fn AccessLevelManager() -> impl IntoView {
                                         type="text"
                                         class="input input-sm input-bordered mt-1 w-full"
                                         placeholder="e.g. internal,developer"
+                                        prop:value=move || new_inherits_text.get()
                                         on:input=move |e| {
                                             let val = event_target_value(&e);
+                                            new_inherits_text.set(val.clone());
                                             new_inherits.set(
                                                 val.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
                                             );
@@ -371,8 +375,15 @@ pub fn AccessLevelManager() -> impl IntoView {
                                 </div>
                             </Show>
                             <div class="flex gap-2">
-                                <button class="btn btn-primary btn-sm" on:click=move |_| { create_action.dispatch(()); }>"Create"</button>
-                                <button class="btn btn-ghost btn-sm" on:click=move |_| show_create.set(false)>"Cancel"</button>
+                                <button class="btn btn-primary btn-sm" disabled=create_action.pending() on:click=move |_| { create_action.dispatch(()); }>"Create"</button>
+                                <button class="btn btn-ghost btn-sm" on:click=move |_| {
+                                    show_create.set(false);
+                                    new_name.set(String::new());
+                                    new_label.set(String::new());
+                                    new_description.set(String::new());
+                                    new_inherits_text.set(String::new());
+                                    new_inherits.set(vec![]);
+                                }>"Cancel"</button>
                             </div>
                         </div>
                     </Show>

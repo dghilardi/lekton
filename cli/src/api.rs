@@ -44,7 +44,8 @@ pub struct LastSyncResponse {
 pub struct CompleteDeliveriesRequest {
     pub service_token: String,
     pub source_id: String,
-    pub reference: SyncReference,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<SyncReference>,
     pub delivery_ids: Vec<String>,
 }
 

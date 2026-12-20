@@ -190,3 +190,117 @@ async fn rest_credential_writes_and_refusals_are_audited_without_secrets() {
         assert!(!dump.contains(secret), "{secret} leaked into audit");
     }
 }
+
+#[tokio::test]
+async fn web_service_tokens_are_audited_return_stored_id_and_reject_demoted_admins() {
+    use axum::{
+        body::Body, extract::State, http::Request, response::IntoResponse, routing::post, Router,
+    };
+    use lekton::app::AppState;
+    use lekton::server::service_tokens::{
+        CreateServiceToken, CreateTokenResult, DeactivateServiceToken,
+    };
+    use leptos::{prelude::provide_context, server_fn::ServerFn};
+
+    async fn server_fn(State(state): State<AppState>, request: Request<Body>) -> impl IntoResponse {
+        leptos_axum::handle_server_fns_with_context(move || provide_context(state.clone()), request)
+            .await
+    }
+
+    let env = common::TestEnv::start().await;
+    let alice = env.create_test_user("alice", "alice@test.com", false).await;
+    let root = env.create_test_user("root", "root@test.com", true).await;
+    let root_cookie = env.auth_cookie(&root);
+
+    let server = axum_test::TestServer::new(
+        Router::new()
+            .route(CreateServiceToken::PATH, post(server_fn))
+            .route(DeactivateServiceToken::PATH, post(server_fn))
+            .with_state(env.app_state.clone()),
+    );
+
+    // Non-admin refusal is audited before validation.
+    let denied = server
+        .post(CreateServiceToken::PATH)
+        .add_cookie(env.auth_cookie(&alice))
+        .form(&CreateServiceToken {
+            name: "".into(),
+            scopes: "".into(),
+            can_write: false,
+        })
+        .await;
+    assert!(!denied.status_code().is_success());
+
+    // Admin creates a service token; returned ID matches DB record.
+    let resp = server
+        .post(CreateServiceToken::PATH)
+        .add_cookie(root_cookie.clone())
+        .form(&CreateServiceToken {
+            name: "web-ci".into(),
+            scopes: "docs/*".into(),
+            can_write: true,
+        })
+        .await;
+    resp.assert_status_ok();
+    let created: CreateTokenResult = resp.json();
+    let stored = env
+        .app_state
+        .service_token_repo
+        .find_by_id(&created.id)
+        .await
+        .unwrap()
+        .expect("returned id must match the stored service token");
+    assert_eq!(stored.name, "web-ci");
+
+    // Admin deactivates it through the web server function.
+    server
+        .post(DeactivateServiceToken::PATH)
+        .add_cookie(root_cookie.clone())
+        .form(&DeactivateServiceToken {
+            id: created.id.clone(),
+        })
+        .await
+        .assert_status_ok();
+    assert!(
+        !env.app_state
+            .service_token_repo
+            .find_by_id(&created.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_active
+    );
+
+    // Demoting root in MongoDB blocks their stale admin JWT immediately.
+    env.db
+        .collection::<Document>("users")
+        .update_one(
+            mongodb::bson::doc! {"id": "root"},
+            mongodb::bson::doc! {"$set": {"is_admin": false}},
+        )
+        .await
+        .unwrap();
+    let demoted = server
+        .post(CreateServiceToken::PATH)
+        .add_cookie(root_cookie)
+        .form(&CreateServiceToken {
+            name: "after-demotion".into(),
+            scopes: "other/*".into(),
+            can_write: true,
+        })
+        .await;
+    assert!(!demoted.status_code().is_success());
+
+    let events = credential_events(&env, None).await;
+    let expected = [
+        ("alice", "create", Outcome::Denied),
+        ("root", "create", Outcome::Requested),
+        ("root", "create", Outcome::Applied),
+        ("root", "deactivate", Outcome::Requested),
+        ("root", "deactivate", Outcome::Applied),
+        ("root", "create", Outcome::Denied),
+    ]
+    .map(|(a, o, r)| (a.to_owned(), o.to_owned(), r));
+    assert_eq!(summary(&events), expected);
+    assert!(events.iter().all(|e| e.channel == "web"));
+}

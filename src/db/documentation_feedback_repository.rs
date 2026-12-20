@@ -132,7 +132,7 @@ pub trait DocumentationFeedbackRepository: Send + Sync {
 
 /// Last sync reference of one source, in `source_sync_references`.
 #[cfg(feature = "ssr")]
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct SourceSyncReference {
     source_id: String,
     reference: SyncReference,
@@ -502,23 +502,31 @@ impl DocumentationFeedbackRepository for MongoDocumentationFeedbackRepository {
         reference: SyncReference,
         recorded_by: &str,
     ) -> Result<(), AppError> {
-        // shortcut: no unique index on source_id; two concurrent first syncs of
-        // one source can insert twice and either reference is then read. Add a
-        // unique index in a migration if that ever matters.
-        self.sync_references
-            .replace_one(
-                mongodb::bson::doc! { "source_id": source_id },
-                SourceSyncReference {
-                    source_id: source_id.to_string(),
-                    reference,
-                    recorded_by: recorded_by.to_string(),
-                    recorded_at: chrono::Utc::now(),
-                },
-            )
-            .upsert(true)
-            .await
-            .map_err(|e| AppError::Database(format!("record source_sync_reference: {e}")))?;
-        Ok(())
+        let doc = SourceSyncReference {
+            source_id: source_id.to_string(),
+            reference,
+            recorded_by: recorded_by.to_string(),
+            recorded_at: chrono::Utc::now(),
+        };
+        let replace = || {
+            self.sync_references
+                .replace_one(mongodb::bson::doc! { "source_id": source_id }, doc.clone())
+                .upsert(true)
+        };
+        match replace().await {
+            Ok(_) => Ok(()),
+            // Two concurrent first syncs can collide on the unique `source_id`
+            // index; retry once to update the newly inserted row.
+            Err(e) if e.to_string().contains("E11000") => {
+                replace().await.map_err(|e| {
+                    AppError::Database(format!("record source_sync_reference: {e}"))
+                })?;
+                Ok(())
+            }
+            Err(e) => Err(AppError::Database(format!(
+                "record source_sync_reference: {e}"
+            ))),
+        }
     }
 }
 

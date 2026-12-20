@@ -54,13 +54,16 @@ pub trait UserRepository: Send + Sync {
         plan: Option<String>,
     ) -> Result<(), AppError>;
 
-    /// Update only the pre-computed `effective_access_levels` for a user.
-    /// Used by the background cascade-recompute job.
+    /// Update only the pre-computed `effective_access_levels` for a user,
+    /// guarded on `assigned_access_levels` still matching `expected_assigned`.
+    /// Returns `false` if the user's assignments changed concurrently so the
+    /// background recompute job can never overwrite a concurrent revocation.
     async fn update_user_effective_levels(
         &self,
         user_id: &str,
+        expected_assigned: &[String],
         effective: Vec<String>,
-    ) -> Result<(), AppError>;
+    ) -> Result<bool, AppError>;
 
     /// List all users that have `level_name` in their `assigned_access_levels`.
     /// Used by the background cascade-recompute job to find affected users.
@@ -231,20 +234,27 @@ impl UserRepository for MongoUserRepository {
     async fn update_user_effective_levels(
         &self,
         user_id: &str,
+        expected_assigned: &[String],
         effective: Vec<String>,
-    ) -> Result<(), AppError> {
+    ) -> Result<bool, AppError> {
         use mongodb::bson::doc;
 
+        let expected_bson: Vec<bson::Bson> = expected_assigned
+            .iter()
+            .cloned()
+            .map(bson::Bson::String)
+            .collect();
         let effective_bson: Vec<bson::Bson> =
             effective.into_iter().map(bson::Bson::String).collect();
 
-        self.users
+        let result = self
+            .users
             .update_one(
-                doc! { "id": user_id },
+                doc! { "id": user_id, "assigned_access_levels": expected_bson },
                 doc! { "$set": { "effective_access_levels": effective_bson } },
             )
             .await?;
-        Ok(())
+        Ok(result.matched_count == 1)
     }
 
     async fn list_users_with_assigned_level(

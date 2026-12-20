@@ -824,3 +824,79 @@ async fn inheritance_is_delegated_from_the_parent_and_cannot_expand_the_actor() 
         .await
         .assert_status(StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn delegate_cannot_lock_out_another_access_administrator_via_inheritance() {
+    use axum::http::StatusCode;
+    use lekton::auth::authorization::{Grant, Role, Scope};
+
+    let env = common::TestEnv::start().await;
+    env.access_level_repo.seed_defaults().await.unwrap();
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    let alice = env.create_test_user("alice", "alice@test.com", false).await;
+    let mallory = env
+        .create_test_user("mallory", "mallory@test.com", false)
+        .await;
+    let server = env.server_permissive();
+
+    for (name, parents) in [
+        ("team-a", vec![]),
+        ("team-b", vec![]),
+        ("sub-team", vec!["team-b"]),
+    ] {
+        server
+            .post("/api/v1/admin/access-levels")
+            .add_cookie(env.auth_cookie(&admin))
+            .json(&json!({"name":name,"label":name,"description":"","inherits_from":parents}))
+            .await
+            .assert_status(StatusCode::CREATED);
+    }
+
+    let grant = |name: &str| Grant {
+        role: Role::AccessAdministrator,
+        scope: Scope::AccessLevel(name.into()),
+        expires_at: None,
+    };
+    let roles = &env.app_state.role_repo;
+    assert!(roles
+        .replace_for_user("alice", 0, vec![grant("team-b"), grant("sub-team")])
+        .await
+        .unwrap());
+    assert!(roles
+        .replace_for_user("mallory", 0, vec![grant("team-a")])
+        .await
+        .unwrap());
+
+    // Mallory creates a fresh empty level she controls, then tries to inject it
+    // into Alice's level (`team-b`) and into `sub-team` — both must be denied.
+    server
+        .post("/api/v1/admin/access-levels")
+        .add_cookie(env.auth_cookie(&mallory))
+        .json(&json!({"name":"poison","label":"poison","description":"","inherits_from":[]}))
+        .await
+        .assert_status(StatusCode::CREATED);
+
+    for (target, parents) in [
+        ("team-b", json!(["poison"])),
+        ("sub-team", json!(["team-b", "poison"])),
+    ] {
+        server
+            .put(&format!("/api/v1/admin/access-levels/{target}"))
+            .add_cookie(env.auth_cookie(&mallory))
+            .json(&json!({"label":target,"description":"","inherits_from":parents}))
+            .await
+            .assert_status(StatusCode::FORBIDDEN);
+    }
+
+    // Alice remains able to assign `team-b` to another user.
+    let staff = env.create_test_user("staff", "staff@test.com", false).await;
+    server
+        .put(&format!(
+            "/api/v1/admin/users/{}/access-levels",
+            staff.user_id
+        ))
+        .add_cookie(env.auth_cookie(&alice))
+        .json(&json!({"assigned_access_levels": ["team-b"]}))
+        .await
+        .assert_status_ok();
+}

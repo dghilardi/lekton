@@ -190,12 +190,22 @@ fn DocumentationFeedbackList(
     choices: Signal<Vec<DocumentationFeedbackChoice>>,
 ) -> impl IntoView {
     if result.items.is_empty() {
+        let has_prev = result.page > 0;
         return view! {
             <div role="status" class="flex flex-col items-center justify-center py-10 px-4 text-center border-2 border-dashed border-base-300 rounded-xl bg-base-200/20">
                 <h2 class="font-bold text-lg text-base-content/70">"No matching feedback items"</h2>
                 <p class="text-sm text-base-content/65 max-w-xl mt-1">
                     "Try a different search or select All statuses to see more feedback in your scope."
                 </p>
+                {has_prev.then(|| view! {
+                    <button
+                        type="button"
+                        class="btn btn-sm btn-outline mt-4"
+                        on:click=move |_| set_page.set(result.page - 1)
+                    >
+                        "Previous page"
+                    </button>
+                })}
             </div>
         }.into_any();
     }

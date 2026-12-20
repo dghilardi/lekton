@@ -21,6 +21,7 @@ use crate::server::users::AdminUserInfo;
 // ── Guard helper ──────────────────────────────────────────────────────────────
 
 /// Reject the request with 403 Forbidden if the caller is not an admin.
+#[cfg(test)]
 fn require_admin(user: &crate::auth::models::AuthenticatedUser) -> Result<(), AppError> {
     if user.is_admin {
         Ok(())
@@ -295,7 +296,7 @@ pub async fn list_service_tokens_handler(
     State(state): State<AppState>,
     RequiredAuthUser(user): RequiredAuthUser,
 ) -> Result<Json<Vec<ServiceTokenSummary>>, AppError> {
-    require_admin(&user)?;
+    crate::auth::guard::require_live_administrator(&state, &user).await?;
 
     let tokens = state.service_token_repo.list_all().await?;
     let summaries = tokens

@@ -1,5 +1,5 @@
-//! One assignment set per principal. Mongo's built-in _id index covers the
-//! only lookup. A revision prevents stale edits from restoring revoked roles.
+//! One assignment set per principal, keyed by `user:<id>`. A revision prevents
+//! stale edits from restoring revoked roles.
 use crate::auth::authorization::{Grant, Scope};
 use crate::error::AppError;
 use async_trait::async_trait;
@@ -77,12 +77,17 @@ impl RoleRepository for MongoRoleRepository {
             // alone lets concurrent first writers observe a stale revision.
             let initial = bson::serialize_to_document(&assignments)
                 .map_err(|e| AppError::Database(e.to_string()))?;
-            let result = self
+            match self
                 .assignments
                 .update_one(doc! {"_id": key}, doc! {"$setOnInsert": initial})
                 .upsert(true)
-                .await?;
-            return Ok(result.upserted_id.is_some());
+                .await
+            {
+                Ok(result) => return Ok(result.upserted_id.is_some()),
+                // Concurrent first-writers can collide on the unique `_id` index.
+                Err(e) if e.to_string().contains("E11000") => return Ok(false),
+                Err(e) => return Err(e.into()),
+            }
         }
         let result = self
             .assignments

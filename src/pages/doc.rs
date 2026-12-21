@@ -324,13 +324,18 @@ pub fn DocPage() -> impl IntoView {
                         // Edit affordance by provenance: upload-origin docs use the
                         // upload form, hand-made docs use the markdown editor, and
                         // externally-managed (sync) docs are read-only (no button).
-                        let can_edit_upload = move || upload_enabled.get() && is_admin() && is_upload_doc;
-                        // Content Managers edit hand-authored pages; the server checks levels.
-                        let can_edit_pages = move || {
-                            is_admin() || navigation.get().is_some_and(|h| h.can_edit_pages)
+                        let hint = move |pred: fn(&crate::server::auth_fns::NavigationHints) -> bool| {
+                            is_admin() || navigation.get().is_some_and(|h| pred(&h))
                         };
+                        let can_edit_upload = move || {
+                            upload_enabled.get() && is_upload_doc && hint(|h| h.can_upload_documents)
+                        };
+                        let can_archive = move || {
+                            upload_enabled.get() && is_upload_doc && hint(|h| h.can_archive_documents)
+                        };
+                        // Content Managers edit hand-authored pages; the server checks levels.
                         let can_edit = move || {
-                            editor_enabled.get() && can_edit_pages() && !is_upload_doc && !is_sync_doc
+                            editor_enabled.get() && hint(|h| h.can_edit_pages) && !is_upload_doc && !is_sync_doc
                         };
                         let edit_href = format!("/edit/{current_slug}");
                         let upload_edit_href = format!("/admin/upload?edit={current_slug}");
@@ -425,7 +430,7 @@ pub fn DocPage() -> impl IntoView {
                                                 "Edit"
                                             </a>
                                         </Show>
-                                        <Show when=can_edit_upload>
+                                        <Show when=can_archive>
                                             <button
                                                 type="button"
                                                 on:click=move |_| show_archive_confirm.set(true)

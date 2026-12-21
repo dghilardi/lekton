@@ -715,19 +715,18 @@ pub async fn editor_upload_asset_handler(
 
 /// Axum handler for `POST /api/v1/document-upload/asset`.
 ///
-/// Admin-only upload backing the guided document-upload form. Accepts multipart
-/// with a `file` field and PDF content. Mounted only when the `document_upload`
-/// feature is enabled, so it stays available even in a read-only portal where
-/// the editor upload surface is gated off.
+/// Upload backing the guided document-upload form, for Super Admins and
+/// global Content Managers (`documents.edit`). Accepts multipart with a `file`
+/// field and PDF content. Mounted only when the `document_upload` feature is
+/// enabled, so it stays available even in a read-only portal where the editor
+/// upload surface is gated off.
 #[cfg(feature = "ssr")]
 pub async fn admin_upload_asset_handler(
     axum::extract::State(state): axum::extract::State<crate::app::AppState>,
     crate::auth::extractor::RequiredAuthUser(user): crate::auth::extractor::RequiredAuthUser,
     mut multipart: axum::extract::Multipart,
 ) -> Result<axum::Json<EditorUploadResponse>, AppError> {
-    if !user.is_admin {
-        return Err(AppError::Forbidden("Admin privileges required".into()));
-    }
+    crate::server::document_upload::upload_reader(&state, &user).await?;
 
     let mut file_data = None;
     let mut file_name = None;

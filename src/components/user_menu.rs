@@ -85,6 +85,9 @@ pub fn UserMenu() -> impl IntoView {
                                 <Show when=move || !is_admin && editor_enabled.get() && navigation.get().is_some_and(|h| h.can_edit_pages)>
                                     <li><a href="/edit">"Create Page"</a></li>
                                 </Show>
+                                <Show when=move || !is_admin && navigation.get().is_some_and(|h| h.can_upload_documents)>
+                                    <li><a href="/admin/upload">"Upload Document"</a></li>
+                                </Show>
                                 <li>
                                     <a href="/profile">
                                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">

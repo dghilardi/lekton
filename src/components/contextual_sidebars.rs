@@ -285,7 +285,7 @@ pub fn AdminSidebar() -> impl IntoView {
                 </a>
             </li>
             </Show>
-            <Show when=move || upload_enabled.get() && is_admin()>
+            <Show when=move || upload_enabled.get() && (is_admin() || has_hint(|h| h.can_upload_documents))>
             <li>
                 <a href="/admin/upload" aria-current=move || if pathname.get() == "/admin/upload" { Some("page") } else { None } class="gap-3 group transition-colors">
                     <svg class="w-4 h-4 opacity-70" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
@@ -566,6 +566,8 @@ mod tests {
     fn pure_content_manager_stays_out_of_admin_navigation() {
         let hints = NavigationHints {
             can_edit_pages: true,
+            can_upload_documents: true,
+            can_archive_documents: true,
             ..Default::default()
         };
         assert_eq!(
@@ -583,6 +585,8 @@ mod tests {
             can_reindex: true,
             can_read_audit: true,
             can_edit_pages: true,
+            can_upload_documents: true,
+            can_archive_documents: true,
         };
         let mut features = all_features();
         assert_eq!(

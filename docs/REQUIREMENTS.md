@@ -409,6 +409,16 @@ an archiving sync, finalize or promote a release.
 * **Audit:** every save attempt records an intent before the write and then its
   outcome (`documents.edit`), with the slug and resulting level only, never the
   title or body. A refusal before the page is resolved records no slug.
+* **PDF upload form** (`document_upload` feature): the same people, under the
+  same level rules, create and edit documents from a PDF, generate their summary
+  and upload the file. A Content Manager links or summarizes only a PDF they
+  uploaded that no page links yet, or one whose linking pages they can all
+  read, so a PDF never reaches readers its pages keep it from. Saves are
+  audited like editor saves (`documents.edit`).
+* **Archiving:** upload-form documents can be archived by a Super Admin or a
+  global Content Manager (`documents.archive`) who can read them. Each attempt
+  is audited as `documents.archive` with the slug and level. Archiving
+  hand-authored pages is not offered yet.
 
 ### 4.3. Documentation Rendering
 

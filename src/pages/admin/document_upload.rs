@@ -457,11 +457,11 @@ pub fn DocumentUploadManager() -> impl IntoView {
     }
 }
 
-/// Wrapper so `LocalResource` gets a plain async fn (the server fn lives in the
-/// access-levels server module).
+/// Levels the caller may save at: every level for a Super Admin, the levels a
+/// Content Manager reads otherwise.
 async fn list_levels() -> Result<Vec<crate::server::access_levels::AccessLevelInfo>, ServerFnError>
 {
-    crate::server::access_levels::list_admin_access_levels().await
+    crate::editor::component::list_editor_access_levels().await
 }
 
 /// Strip the `ServerFnError`/sentinel noise from an error string for display.

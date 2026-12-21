@@ -139,8 +139,8 @@ pub enum ContentOperation {
     Update,
 }
 
-/// A hand-authored page saved from the editor. Keep titles and bodies out:
-/// only the slug and the access level the page ends up with.
+/// A page saved from the editor or the upload form, or archived. Keep titles
+/// and bodies out: only the slug and the page's access level.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ContentEvent {
     #[serde(with = "crate::db::bson_datetime")]
@@ -319,6 +319,13 @@ pub enum AuditDetails {
         #[serde(skip_serializing_if = "Option::is_none")]
         access_level: Option<String>,
     },
+    #[serde(rename = "documents.archive")]
+    Archive {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        slug: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        access_level: Option<String>,
+    },
     // FeedbackAction supplies and validates the action tag for this whole family.
     #[serde(untagged)]
     Feedback {
@@ -491,7 +498,9 @@ fn action_filter(kind: Option<AuditKind>) -> Result<bson::Document, AppError> {
         Some(AuditKind::Catalog) => Ok(doc! {"action":"access_levels.manage"}),
         Some(AuditKind::Source) => Ok(doc! {"action":"sources.manage"}),
         Some(AuditKind::Credential) => Ok(doc! {"action":"credentials.manage"}),
-        Some(AuditKind::Content) => Ok(doc! {"action":"documents.edit"}),
+        Some(AuditKind::Content) => {
+            Ok(doc! {"action":{"$in":["documents.edit","documents.archive"]}})
+        }
         Some(AuditKind::Feedback) | None => {
             let mut actions = Vec::new();
             if kind.is_none() {
@@ -503,6 +512,7 @@ fn action_filter(kind: Option<AuditKind>) -> Result<bson::Document, AppError> {
                         "sources.manage",
                         "credentials.manage",
                         "documents.edit",
+                        "documents.archive",
                     ]
                     .map(bson::Bson::from),
                 );
@@ -799,7 +809,7 @@ mod tests {
     fn content_events_round_trip_without_titles_or_bodies() {
         assert_eq!(
             action_filter(Some(AuditKind::Content)).unwrap(),
-            bson::doc! {"action": "documents.edit"}
+            bson::doc! {"action": {"$in": ["documents.edit", "documents.archive"]}}
         );
         let all = action_filter(None).unwrap();
         let all = all
@@ -808,6 +818,7 @@ mod tests {
             .get_array("$in")
             .unwrap();
         assert!(all.contains(&bson::Bson::from("documents.edit")));
+        assert!(all.contains(&bson::Bson::from("documents.archive")));
 
         let event = ContentEvent {
             timestamp: DateTime::from_timestamp_millis(42).unwrap(),
@@ -856,6 +867,22 @@ mod tests {
                 slug: None,
                 access_level: None
             }
+        ));
+
+        let archived = ContentEvent {
+            action: Permission::DocumentsArchive,
+            operation: None,
+            ..event
+        };
+        let record: AuditRecord =
+            bson::deserialize_from_document(bson::serialize_to_document(&archived).unwrap())
+                .unwrap();
+        assert!(matches!(
+            record.details,
+            AuditDetails::Archive {
+                slug: Some(slug),
+                access_level: Some(level),
+            } if slug == "guides/setup" && level == "internal"
         ));
     }
 

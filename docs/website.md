@@ -106,7 +106,9 @@ points crawlers at the public URL rather than creating localhost canonicals.
 
 Open Graph and Twitter metadata include the same 1200×630 PNG brand image and
 localized alternative text. `website/social.svg` is its editable source, using
-the current default light-theme colors and the existing stacked-layer logo.
+the default light-theme colors and the Lekton pages mark. The website build
+copies the portal favicon from `public/favicon.svg`. The inline mark inherits
+the active theme’s primary color.
 After a brand change, regenerate with `rsvg-convert website/social.svg -o website/social.png`
 and preserve the raster's provenance; no image converter is required to build
 or serve the website.

@@ -56,7 +56,7 @@ export const content = {
     closeBody: 'Try the local instance, sync a small repository, and see how the portal fits your team’s workflow.',
     releases: 'Choose a version', documentation: 'Documentation', license: 'AGPL-3.0',
     footerCopy: 'Open source. Self-hosted. Built in Rust.',
-    shareImageAlt: 'Lekton stacked-layer logo',
+    shareImageAlt: 'Lekton logo with turning pages forming the letter L',
   },
   it: {
     title: 'Lekton — Portale per sviluppatori self-hosted',
@@ -115,6 +115,6 @@ export const content = {
     closeBody: 'Prova l’istanza locale, sincronizza un piccolo repository e valuta come il portale si inserisce nel lavoro del tuo team.',
     releases: 'Scegli una versione', documentation: 'Documentazione', license: 'AGPL-3.0',
     footerCopy: 'Open source. Sulla tua infrastruttura. Sviluppato in Rust.',
-    shareImageAlt: 'Logo di Lekton a livelli sovrapposti',
+    shareImageAlt: 'Logo di Lekton con pagine sfogliate a forma di L',
   },
 };

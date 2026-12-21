@@ -61,6 +61,12 @@ test('each locale produces complete static HTML with project-relative assets and
   const sitemap = await readFile(new URL('./dist/sitemap.xml', import.meta.url), 'utf8');
   assert.deepEqual([...sitemap.matchAll(/<loc>(.*?)<\/loc>/g)].map(match => match[1]), [defaultSiteUrl, `${defaultSiteUrl}it/`]);
   assert.doesNotMatch(sitemap, /lastmod|localhost/);
+  const favicon = await readFile(new URL('./dist/assets/favicon.svg', import.meta.url), 'utf8');
+  const mark = favicon.match(/<path d="([^"]+)"/)[1];
+  const homepage = await readFile(new URL('./dist/index.html', import.meta.url), 'utf8');
+  const socialSource = await readFile(new URL('./social.svg', import.meta.url), 'utf8');
+  assert.ok(homepage.includes(mark));
+  assert.ok(socialSource.includes(mark));
   const socialImage = await readFile(new URL('./dist/assets/social.png', import.meta.url));
   assert.equal(socialImage.subarray(1, 4).toString(), 'PNG');
   assert.equal(socialImage.readUInt32BE(16), 1200);

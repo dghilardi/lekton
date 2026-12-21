@@ -118,7 +118,7 @@ Lekton uses the existing portal identity: warm light surfaces, cool blue-slate d
 
 ### Primary
 
-Amber identifies principal actions, links, the stacked outline mark, and active navigation. Light uses the richer amber; dark uses the brighter amber with dark text on filled actions. The paired `primary-content` token owns contrast on filled controls.
+Amber identifies principal actions, links, the Lekton pages mark, and active navigation. Light uses the richer amber; dark uses the brighter amber with dark text on filled actions. The paired `primary-content` token owns contrast on filled controls.
 
 ### Secondary
 
@@ -154,7 +154,7 @@ The website is flat: borders, spacing, and tonal surfaces provide grouping witho
 
 ## Shapes
 
-Controls use the established field radius, selector items use the selector radius, and framed or grouped surfaces use the box radius. Badges have their own compact radius. Thin one-pixel borders distinguish adjoining surfaces. The stacked outline logo and simple stroked icons continue the product’s existing identity.
+Controls use the established field radius, selector items use the selector radius, and framed or grouped surfaces use the box radius. Badges have their own compact radius. Thin one-pixel borders distinguish adjoining surfaces. The Lekton mark combines an L with two turning pages. It uses a single solid fill inherited from the theme via `currentColor`. Interface icons retain their simple strokes.
 
 ## Components
 

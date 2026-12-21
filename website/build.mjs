@@ -21,7 +21,8 @@ await rm(destination, { recursive: true, force: true });
 await mkdir(resolve(destination, 'assets'), { recursive: true });
 await writeFile(resolve(destination, 'assets/theme.css'), theme);
 await cp(resolve(root, 'website/screens'), resolve(destination, 'assets/screens'), { recursive: true });
-for (const name of ['site.css', 'site.js', 'theme-init.js', 'favicon.svg', 'social.png']) {
+await copyFile(resolve(root, 'public/favicon.svg'), resolve(destination, 'assets/favicon.svg'));
+for (const name of ['site.css', 'site.js', 'theme-init.js', 'social.png']) {
   await copyFile(resolve(root, 'website', name), resolve(destination, 'assets', name));
 }
 for (const [lang, translations] of Object.entries(content)) {

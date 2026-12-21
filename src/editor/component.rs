@@ -27,6 +27,9 @@ extern "C" {
 pub const MANAGED_PAGE_MESSAGE: &str =
     "This page is managed outside the editor and can't be edited here.";
 
+/// Why a Content Manager cannot open a page: it is at a level they cannot read.
+pub const PAGE_DENIED_MESSAGE: &str = "You can't edit this page";
+
 /// Metadata + rendered body returned to the editor for an existing page.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct EditorDoc {
@@ -1012,12 +1015,21 @@ fn EditorUnavailable(error: ServerFnError, slug: String) -> impl IntoView {
         ServerFnError::ServerError(message) => message.as_str(),
         _ => "",
     };
-    if crate::auth::refresh_client::is_auth_error(&error)
-        || message == crate::auth::models::ADMIN_REQUIRED_MESSAGE
-    {
+    let access_message = match message {
+        PAGE_DENIED_MESSAGE => Some("This page is at an access level you can't read, so you can't edit it."),
+        "Insufficient permissions" | crate::auth::models::ADMIN_REQUIRED_MESSAGE => Some(
+            "Editing pages is limited to administrators and Content Managers. Ask an administrator for the Content Manager role.",
+        ),
+        _ => None,
+    };
+    if crate::auth::refresh_client::is_auth_error(&error) || access_message.is_some() {
         let signed_in = !crate::auth::refresh_client::is_auth_error(&error);
         return view! {
-            <RequireRole signed_in=Signal::derive(move || signed_in) action="Editing pages" />
+            <RequireRole
+                signed_in=Signal::derive(move || signed_in)
+                action="Editing pages"
+                access_message=access_message
+            />
         }
         .into_any();
     }

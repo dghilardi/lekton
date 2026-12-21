@@ -11,7 +11,7 @@ use crate::db::audit_repository::{Channel, ContentEvent, ContentOperation, Outco
 use crate::error::AppError;
 use chrono::Utc;
 
-pub(crate) const PAGE_DENIED: &str = "You can't edit this page";
+pub(crate) use super::component::PAGE_DENIED_MESSAGE as PAGE_DENIED;
 pub(crate) const LEVEL_DENIED: &str = "Choose an access level you can read";
 pub(crate) const LEVEL_CHANGE_DENIED: &str = "Only a Super Admin can change a page's access level";
 

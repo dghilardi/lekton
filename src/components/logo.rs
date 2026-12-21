@@ -42,6 +42,18 @@ pub async fn check_logo_availability() -> Result<LogoConfig, ServerFnError> {
     })
 }
 
+const MARK_PATH: &str =
+    "M12 19 34 8v62h57L79 91H12z M43 22 64 12 51 61h-8z M60 61l12-30 20-7-21 37z";
+
+#[component]
+pub fn LektonMark(class: &'static str) -> impl IntoView {
+    view! {
+        <svg class=class viewBox="0 0 100 100" fill="currentColor" aria-hidden="true">
+            <path d=MARK_PATH/>
+        </svg>
+    }
+}
+
 #[component]
 pub fn BrandedLogo() -> impl IntoView {
     let logo_config = Resource::new(|| (), |_| check_logo_availability());
@@ -74,11 +86,7 @@ pub fn BrandedLogo() -> impl IntoView {
 
             <div class="relative w-8 h-8 flex items-center justify-center">
                 <Suspense fallback=move || view! {
-                    <svg class="w-7 h-7 text-primary" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M12 2L2 7l10 5 10-5-10-5Z"/>
-                        <path d="M2 17l10 5 10-5"/>
-                        <path d="M2 12l10 5 10-5"/>
-                    </svg>
+                    <LektonMark class="w-7 h-7 text-primary"/>
                 }>
                     {move || {
                         if let Some(Ok(config)) = logo_config.get() {
@@ -92,11 +100,7 @@ pub fn BrandedLogo() -> impl IntoView {
                                         <img src=url alt="Logo" class="w-full h-full object-contain" />
                                     }.into_any(),
                                     None => view! {
-                                        <svg class="w-7 h-7 text-primary" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                                            <path d="M12 2L2 7l10 5 10-5-10-5Z"/>
-                                            <path d="M2 17l10 5 10-5"/>
-                                            <path d="M2 12l10 5 10-5"/>
-                                        </svg>
+                                        <LektonMark class="w-7 h-7 text-primary"/>
                                     }.into_any(),
                                 }
                             } else {
@@ -107,11 +111,7 @@ pub fn BrandedLogo() -> impl IntoView {
                                             <img src=url alt="Logo" class="absolute inset-0 w-full h-full object-contain lekton-logo-light" />
                                         }.into_any(),
                                         None => view! {
-                                            <svg class="absolute inset-0 w-7 h-7 m-auto text-primary lekton-logo-light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                                                <path d="M12 2L2 7l10 5 10-5-10-5Z"/>
-                                                <path d="M2 17l10 5 10-5"/>
-                                                <path d="M2 12l10 5 10-5"/>
-                                            </svg>
+                                            <LektonMark class="absolute inset-0 w-7 h-7 m-auto text-primary lekton-logo-light"/>
                                         }.into_any(),
                                     }}
                                     {match dark_url {
@@ -119,11 +119,7 @@ pub fn BrandedLogo() -> impl IntoView {
                                             <img src=url alt="Logo" class="absolute inset-0 w-full h-full object-contain lekton-logo-dark" />
                                         }.into_any(),
                                         None => view! {
-                                            <svg class="absolute inset-0 w-7 h-7 m-auto text-primary lekton-logo-dark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                                                <path d="M12 2L2 7l10 5 10-5-10-5Z"/>
-                                                <path d="M2 17l10 5 10-5"/>
-                                                <path d="M2 12l10 5 10-5"/>
-                                            </svg>
+                                            <LektonMark class="absolute inset-0 w-7 h-7 m-auto text-primary lekton-logo-dark"/>
                                         }.into_any(),
                                     }}
                                 }.into_any()
@@ -131,11 +127,7 @@ pub fn BrandedLogo() -> impl IntoView {
                         } else {
                             // Resource not yet resolved or server error — show inline SVG
                             view! {
-                                <svg class="w-7 h-7 text-primary" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                                    <path d="M12 2L2 7l10 5 10-5-10-5Z"/>
-                                    <path d="M2 17l10 5 10-5"/>
-                                    <path d="M2 12l10 5 10-5"/>
-                                </svg>
+                                <LektonMark class="w-7 h-7 text-primary"/>
                             }.into_any()
                         }
                     }}
@@ -147,5 +139,18 @@ pub fn BrandedLogo() -> impl IntoView {
                 "Lekton"
             </span>
         </a>
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn built_in_mark_inherits_color_and_matches_the_favicon() {
+        let html = view! { <LektonMark class="text-primary"/> }.to_html();
+        assert!(html.contains(r#"fill="currentColor""#));
+        assert!(html.contains(MARK_PATH));
+        assert!(include_str!("../../public/favicon.svg").contains(MARK_PATH));
     }
 }

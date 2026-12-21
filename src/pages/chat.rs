@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::components::LektonMark;
 use leptos::portal::Portal;
 use leptos::prelude::StoredValue;
 use leptos::prelude::*;
@@ -581,7 +582,7 @@ fn ChatContent() -> impl IntoView {
                                             {if is_user {
                                                 view! { <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg> }.into_any()
                                             } else {
-                                                view! { <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5Z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg> }.into_any()
+                                                view! { <LektonMark class="w-4 h-4"/> }.into_any()
                                             }}
                                         </div>
 
@@ -653,7 +654,7 @@ fn ChatContent() -> impl IntoView {
                         <div class="flex w-full group justify-start">
                             <div class="flex max-w-[85%] md:max-w-[75%] gap-3 flex-row">
                                 <div class="w-8 h-8 rounded-lg flex-shrink-0 flex items-center justify-center shadow-sm bg-base-300 text-base-content">
-                                    <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5Z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+                                    <LektonMark class="w-4 h-4"/>
                                 </div>
                                 <div class="flex flex-col gap-1">
                                     <div class="px-4 py-2.5 rounded-2xl shadow-sm text-[15px] leading-relaxed relative bg-base-200/80 text-base-content border border-base-200 rounded-tl-none prose prose-sm max-w-none prose-headings:text-base-content prose-p:text-base-content/90">

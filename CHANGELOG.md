@@ -14,6 +14,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Lekton’s new logo combines the letter L with turning pages and follows the active theme.
+
 - **Breaking:** the PDF upload endpoint (`POST /api/v1/document-upload/asset`) and the summary stream (`GET /api/v1/document-upload/summary`) now check current grants instead of the admin flag in the session. Someone whose admin flag was revoked after sign-in is refused unless they hold the Content Manager role.
 
 - Integration tests now build as one test binary (`tests/integration/`) and run four at a time, so a library change relinks one binary instead of 43. Run them with `just test-integration` or `cargo test --features ssr --test integration -- --test-threads=4` (filter with a module name such as `test_auth::`). Search tests wait for Meilisearch's task queue to empty instead of sleeping 2 s.

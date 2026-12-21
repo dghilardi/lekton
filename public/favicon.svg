@@ -1,5 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#b45f06" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M12 2L2 7l10 5 10-5-10-5Z"/>
-  <path d="M2 17l10 5 10-5"/>
-  <path d="M2 12l10 5 10-5"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="#a83e00">
+  <style>
+    @media (prefers-color-scheme: dark) { svg { fill: oklch(79% 0.155 72); } }
+  </style>
+  <path d="M12 19 34 8v62h57L79 91H12z M43 22 64 12 51 61h-8z M60 61l12-30 20-7-21 37z"/>
 </svg>

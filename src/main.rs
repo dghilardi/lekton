@@ -325,9 +325,10 @@ where
         );
     }
 
-    // ── Document upload (admin form) ─────────────────────────────────────────
-    // Admin-only PDF upload backing the guided document-upload form. Gated by
-    // its own feature so it works even when the editor is off (read-only portal).
+    // ── Document upload form ─────────────────────────────────────────────────
+    // PDF upload backing the guided document-upload form (Super Admins and
+    // Content Managers). Gated by its own feature so it works even when the
+    // editor is off (read-only portal).
     if features.document_upload {
         router = router.route(
             "/api/v1/document-upload/asset",

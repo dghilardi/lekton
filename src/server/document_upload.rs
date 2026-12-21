@@ -4,66 +4,137 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ssr")]
 use crate::app::AppState;
 #[cfg(feature = "ssr")]
+use crate::auth::models::{AuthenticatedUser, UserContext};
+#[cfg(feature = "ssr")]
+use crate::db::models::{Asset, Document};
+#[cfg(feature = "ssr")]
 use crate::db::usage_models::UsageKey;
 #[cfg(feature = "ssr")]
-use crate::server::require_admin_user;
+use crate::editor::access::{check_levels, StoredPage};
+#[cfg(feature = "ssr")]
+use crate::error::AppError;
 
 /// Number of leading PDF pages read to generate a summary. Enough to convey the
 /// document's topic without feeding the whole file to the LLM.
 #[cfg(feature = "ssr")]
 const SUMMARY_PREVIEW_PAGES: usize = 3;
 
+#[cfg(feature = "ssr")]
+pub(crate) const PDF_DENIED: &str = "You can't use this PDF";
+
+/// Who may use the upload form: a Super Admin (`None`), or a global Content
+/// Manager within the levels they read, as in the page editor.
+#[cfg(feature = "ssr")]
+pub(crate) async fn upload_reader(
+    state: &AppState,
+    user: &AuthenticatedUser,
+) -> Result<Option<UserContext>, AppError> {
+    let reader = crate::editor::access::editor_reader(state, user).await?;
+    if !state.features.document_upload {
+        return Err(AppError::BadRequest("Document upload is disabled".into()));
+    }
+    Ok(reader)
+}
+
+/// The asset behind `key`, if the caller may summarize or link it.
+#[cfg(feature = "ssr")]
+pub(crate) async fn usable_asset(
+    state: &AppState,
+    reader: Option<&UserContext>,
+    key: &str,
+) -> Result<Asset, AppError> {
+    let asset = state
+        .asset_repo
+        .find_by_key(key)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Asset not found".into()))?;
+    let Some(reader) = reader else {
+        return Ok(asset);
+    };
+    let mut pages = Vec::with_capacity(asset.referenced_by.len());
+    for reference in &asset.referenced_by {
+        pages.push(state.document_repo.find_by_slug(&reference.slug).await?);
+    }
+    let pages: Vec<_> = pages.iter().map(|page| page.as_ref().map(stored)).collect();
+    match asset_usable(reader, &asset.uploaded_by, &pages) {
+        true => Ok(asset),
+        false => Err(AppError::Forbidden(PDF_DENIED.into())),
+    }
+}
+
+/// A Content Manager may use a file they uploaded that no page links yet, or
+/// one whose pages they can all read. Anything else could expose a file to
+/// readers its pages keep it from.
+#[cfg(feature = "ssr")]
+fn asset_usable(reader: &UserContext, uploaded_by: &str, pages: &[Option<StoredPage<'_>>]) -> bool {
+    if pages.is_empty() {
+        return uploaded_by == reader.user.email;
+    }
+    pages
+        .iter()
+        .all(|page| page.is_some_and(|page| check_levels(reader, Some(page), None).is_ok()))
+}
+
+#[cfg(feature = "ssr")]
+fn stored(doc: &Document) -> StoredPage<'_> {
+    StoredPage {
+        level: &doc.access_level,
+        draft: doc.is_draft,
+    }
+}
+
+#[cfg(feature = "ssr")]
+fn upload_error(error: AppError) -> ServerFnError {
+    match error {
+        AppError::BadRequest(message) => crate::server::bad_request(message),
+        AppError::Forbidden(message) | AppError::NotFound(message) => ServerFnError::new(message),
+        other => ServerFnError::new(other.to_string()),
+    }
+}
+
 /// Generate an AI summary from the first pages of an already-uploaded PDF asset.
 ///
 /// `asset_key` is the logical asset key returned by the upload endpoint. The
 /// PDF's leading pages are extracted (native text only — fast, no VLM) and sent
-/// to the chat LLM for a short description. Requires admin, the
-/// `document_upload` feature, and RAG (for the chat LLM).
+/// to the chat LLM for a short description. Requires a Super Admin or Content
+/// Manager allowed to use the PDF, the `document_upload` feature, and RAG (for
+/// the chat LLM).
 #[server(GenerateDocumentSummary, "/api")]
 pub async fn generate_document_summary(asset_key: String) -> Result<String, ServerFnError> {
     let state = expect_context::<AppState>();
-    let admin = require_admin_user(&state).await?;
+    let user = crate::server::require_any_user(&state).await?;
 
-    if !state.features.document_upload {
-        return Err(ServerFnError::new("Document upload is disabled"));
+    async {
+        let reader = upload_reader(&state, &user).await?;
+        let chat = state
+            .chat_service
+            .as_ref()
+            .ok_or_else(|| AppError::BadRequest("AI summary requires RAG to be enabled".into()))?;
+        let asset = usable_asset(&state, reader.as_ref(), &asset_key).await?;
+        if !asset.content_type.starts_with("application/pdf") {
+            return Err(AppError::BadRequest(
+                "Summary generation supports PDF files only".into(),
+            ));
+        }
+
+        let bytes = state
+            .storage_client
+            .get_object(&asset.s3_key)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Asset content not found in storage".into()))?;
+        let preview =
+            crate::rag::extraction::extract_preview(&bytes, SUMMARY_PREVIEW_PAGES).await?;
+        if preview.trim().is_empty() {
+            return Err(AppError::BadRequest(
+                "Couldn't extract any text from the first pages of this PDF".into(),
+            ));
+        }
+
+        chat.summarize(&UsageKey::User(user.user_id.clone()), None, &preview)
+            .await
     }
-    let chat = state
-        .chat_service
-        .as_ref()
-        .ok_or_else(|| ServerFnError::new("AI summary requires RAG to be enabled"))?;
-
-    let asset = state
-        .asset_repo
-        .find_by_key(&asset_key)
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?
-        .ok_or_else(|| ServerFnError::new("Asset not found"))?;
-
-    if !asset.content_type.starts_with("application/pdf") {
-        return Err(ServerFnError::new(
-            "Summary generation supports PDF files only",
-        ));
-    }
-
-    let bytes = state
-        .storage_client
-        .get_object(&asset.s3_key)
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?
-        .ok_or_else(|| ServerFnError::new("Asset content not found in storage"))?;
-
-    let preview = crate::rag::extraction::extract_preview(&bytes, SUMMARY_PREVIEW_PAGES)
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?;
-    if preview.trim().is_empty() {
-        return Err(ServerFnError::new(
-            "Couldn't extract any text from the first pages of this PDF",
-        ));
-    }
-
-    chat.summarize(&UsageKey::User(admin.user_id.clone()), None, &preview)
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))
+    .await
+    .map_err(upload_error)
 }
 
 /// Fields submitted by the admin document-upload form.
@@ -89,92 +160,110 @@ pub struct DocumentUploadForm {
 /// indexes it for search and RAG and links the PDF so its chunks inherit the
 /// document's access level.
 ///
-/// Requires admin and the `document_upload` feature. When `form.slug` is `None`
-/// the slug is derived from the title and must be free; when set, that document
-/// is updated.
+/// Requires a Super Admin, or a global Content Manager within the levels they
+/// read, and the `document_upload` feature. When `form.slug` is `None` the slug
+/// is derived from the title and must be free; when set, that document is
+/// updated. Every save is audited as `documents.edit`.
 #[server(SaveDocumentWithAttachment, "/api")]
 pub async fn save_document_with_attachment(
     form: DocumentUploadForm,
 ) -> Result<String, ServerFnError> {
-    let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
+    use crate::auth::authorization::Permission;
+    use crate::editor::access::{outcome, ContentAudit};
 
-    if !state.features.document_upload {
-        return Err(ServerFnError::new("Document upload is disabled"));
-    }
+    let state = expect_context::<AppState>();
+    let user = crate::server::require_any_user(&state).await?;
+    let mut audit = ContentAudit::new(&state, &user.user_id, Permission::DocumentsEdit);
+    let result = save_upload(&state, &user, &mut audit, form).await;
+    audit.finish(outcome(&result)).await;
+    result.map_err(upload_error)
+}
+
+#[cfg(feature = "ssr")]
+async fn save_upload(
+    state: &AppState,
+    user: &AuthenticatedUser,
+    audit: &mut crate::editor::access::ContentAudit<'_>,
+    form: DocumentUploadForm,
+) -> Result<String, AppError> {
+    use crate::db::audit_repository::ContentOperation;
+
+    let reader = upload_reader(state, user).await?;
 
     let title = form.title.trim();
     if title.is_empty() {
-        return Err(crate::server::bad_request("Title is required"));
+        return Err(AppError::BadRequest("Title is required".into()));
     }
     if form.access_level.trim().is_empty() {
-        return Err(crate::server::bad_request("Access level is required"));
-    }
-
-    let asset = state
-        .asset_repo
-        .find_by_key(&form.asset_key)
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?
-        .ok_or_else(|| ServerFnError::new("Asset not found"))?;
-    if !asset.content_type.starts_with("application/pdf") {
-        return Err(crate::server::bad_request(
-            "Only PDF attachments are supported",
-        ));
+        return Err(AppError::BadRequest("Access level is required".into()));
     }
 
     let is_edit = form.slug.is_some();
     // The asset the document currently links to, captured before the edit so a
     // replaced PDF can be cleaned up afterwards.
     let mut old_asset_key: Option<String> = None;
-    let slug = match form.slug {
+    let (slug, existing) = match form.slug {
         Some(s) => {
             let existing = state
                 .document_repo
                 .find_by_slug(&s)
-                .await
-                .map_err(|e| ServerFnError::new(e.to_string()))?
+                .await?
                 .filter(|d| !d.is_archived)
-                .ok_or_else(|| ServerFnError::new(format!("No document at '{s}' to edit")))?;
+                .ok_or_else(|| AppError::BadRequest(format!("No document at '{s}' to edit")))?;
             let old_content = state
                 .storage_client
                 .get_object(&existing.s3_key)
-                .await
-                .map_err(|e| ServerFnError::new(e.to_string()))?
+                .await?
                 .and_then(|b| String::from_utf8(b).ok())
                 .unwrap_or_default();
             old_asset_key = crate::rendering::links::extract_asset_keys(&old_content)
                 .into_iter()
                 .next();
-            s
+            (s, Some(existing))
         }
         None => {
             let title_slug = slugify(title);
             if title_slug.is_empty() {
-                return Err(ServerFnError::new(
-                    "Title must contain at least one alphanumeric character",
+                return Err(AppError::BadRequest(
+                    "Title must contain at least one alphanumeric character".into(),
                 ));
             }
             let parent_slug =
-                crate::api::ingest::normalize_parent_slug(form.parent_slug.as_deref())
-                    .map_err(|e| ServerFnError::new(e.to_string()))?;
+                crate::api::ingest::normalize_parent_slug(form.parent_slug.as_deref())?;
             let slug = match parent_slug {
                 Some(parent) => format!("{parent}/{title_slug}"),
                 None => title_slug,
             };
-            let existing = state
-                .document_repo
-                .find_by_slug(&slug)
-                .await
-                .map_err(|e| ServerFnError::new(e.to_string()))?;
-            if existing.is_some_and(|d| !d.is_archived) {
-                return Err(ServerFnError::new(format!(
+            let existing = state.document_repo.find_by_slug(&slug).await?;
+            if existing.as_ref().is_some_and(|d| !d.is_archived) {
+                return Err(AppError::BadRequest(format!(
                     "A document already exists at '{slug}'"
                 )));
             }
-            slug
+            // An archived page at this slug keeps its level rules.
+            (slug, existing)
         }
     };
+
+    let operation = match is_edit {
+        true => ContentOperation::Update,
+        false => ContentOperation::Create,
+    };
+    audit.target(Some(operation), &slug, &form.access_level);
+    if let Some(reader) = &reader {
+        check_levels(
+            reader,
+            existing.as_ref().map(stored),
+            Some(&form.access_level),
+        )?;
+    }
+    let asset = usable_asset(state, reader.as_ref(), &form.asset_key).await?;
+    if !asset.content_type.starts_with("application/pdf") {
+        return Err(AppError::BadRequest(
+            "Only PDF attachments are supported".into(),
+        ));
+    }
+    audit.request().await?;
 
     let content = build_stub_markdown(&form.summary, &form.asset_key);
 
@@ -214,9 +303,7 @@ pub async fn save_document_with_attachment(
         legacy_token: Some(&state.service_token),
     };
 
-    let outcome = crate::api::ingest::process_ingest(&ctx, request)
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?;
+    let outcome = crate::api::ingest::process_ingest(&ctx, request).await?;
 
     // Index the linked PDF into RAG now that the document (and its access level)
     // exists — the upload endpoint no longer does this, so extraction/embedding
@@ -306,45 +393,48 @@ pub struct DocumentEditData {
 /// Load a document's fields to prefill the upload form for editing. The linked
 /// PDF asset key is recovered from the document's markdown body.
 ///
-/// Requires admin and the `document_upload` feature.
+/// Requires a Super Admin, or a global Content Manager who can read the
+/// document, and the `document_upload` feature.
 #[server(GetDocumentForEdit, "/api")]
 pub async fn get_document_for_edit(slug: String) -> Result<DocumentEditData, ServerFnError> {
     let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
+    let user = crate::server::require_any_user(&state).await?;
 
-    if !state.features.document_upload {
-        return Err(ServerFnError::new("Document upload is disabled"));
+    async {
+        let reader = upload_reader(&state, &user).await?;
+        let doc = state
+            .document_repo
+            .find_by_slug(&slug)
+            .await?
+            .filter(|d| !d.is_archived)
+            .ok_or_else(|| AppError::NotFound("Document not found".into()))?;
+        if let Some(reader) = &reader {
+            check_levels(reader, Some(stored(&doc)), None)?;
+        }
+
+        let content = state
+            .storage_client
+            .get_object(&doc.s3_key)
+            .await?
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
+        let asset_key = crate::rendering::links::extract_asset_keys(&content)
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+
+        Ok(DocumentEditData {
+            slug: doc.slug,
+            title: doc.title,
+            summary: doc.summary.unwrap_or_default(),
+            access_level: doc.access_level,
+            asset_key,
+            parent_slug: doc.parent_slug,
+            order: doc.order,
+        })
     }
-
-    let doc = state
-        .document_repo
-        .find_by_slug(&slug)
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?
-        .filter(|d| !d.is_archived)
-        .ok_or_else(|| ServerFnError::new("Document not found"))?;
-
-    let content = state
-        .storage_client
-        .get_object(&doc.s3_key)
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?
-        .and_then(|b| String::from_utf8(b).ok())
-        .unwrap_or_default();
-    let asset_key = crate::rendering::links::extract_asset_keys(&content)
-        .into_iter()
-        .next()
-        .unwrap_or_default();
-
-    Ok(DocumentEditData {
-        slug: doc.slug,
-        title: doc.title,
-        summary: doc.summary.unwrap_or_default(),
-        access_level: doc.access_level,
-        asset_key,
-        parent_slug: doc.parent_slug,
-        order: doc.order,
-    })
+    .await
+    .map_err(upload_error)
 }
 
 /// Archive an upload document: sets `is_archived`, removes it from Meilisearch
@@ -352,34 +442,45 @@ pub async fn get_document_for_edit(slug: String) -> Result<DocumentEditData, Ser
 /// levels are recomputed once nothing references it, mirroring sync's
 /// archive-missing behavior at `src/api/sync.rs`). The underlying PDF asset
 /// and content are not deleted, only unreferenced.
+///
+/// Requires a Super Admin, or a global Content Manager who can read the
+/// document, and the `document_upload` feature. Audited as `documents.archive`.
 #[server(ArchiveDocument, "/api")]
 pub async fn archive_document(slug: String) -> Result<(), ServerFnError> {
+    use crate::auth::authorization::Permission;
+    use crate::editor::access::{content_reader, outcome, ContentAudit};
+
     let state = expect_context::<AppState>();
-    require_admin_user(&state).await?;
+    let user = crate::server::require_any_user(&state).await?;
+    let mut audit = ContentAudit::new(&state, &user.user_id, Permission::DocumentsArchive);
 
-    if !state.features.document_upload {
-        return Err(ServerFnError::new("Document upload is disabled"));
+    let result = async {
+        let reader = content_reader(&state, &user, Permission::DocumentsArchive).await?;
+        if !state.features.document_upload {
+            return Err(AppError::BadRequest("Document upload is disabled".into()));
+        }
+        let doc = state
+            .document_repo
+            .find_by_slug(&slug)
+            .await?
+            .filter(|d| !d.is_archived)
+            .ok_or_else(|| AppError::NotFound("Document not found".into()))?;
+        audit.target(None, &slug, &doc.access_level);
+        if let Some(reader) = &reader {
+            check_levels(reader, Some(stored(&doc)), None)?;
+        }
+        if doc.service_owner != "document-upload" {
+            return Err(AppError::BadRequest(
+                "Only documents created via upload can be archived here".into(),
+            ));
+        }
+        audit.request().await?;
+
+        state.document_repo.set_archived(&slug, None, true).await
     }
-
-    let doc = state
-        .document_repo
-        .find_by_slug(&slug)
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?
-        .filter(|d| !d.is_archived)
-        .ok_or_else(|| ServerFnError::new("Document not found"))?;
-
-    if doc.service_owner != "document-upload" {
-        return Err(ServerFnError::new(
-            "Only documents created via upload can be archived here",
-        ));
-    }
-
-    state
-        .document_repo
-        .set_archived(&slug, None, true)
-        .await
-        .map_err(|e| ServerFnError::new(e.to_string()))?;
+    .await;
+    audit.finish(outcome(&result)).await;
+    result.map_err(upload_error)?;
 
     if let Some(search_svc) = &state.search_service {
         if let Err(e) = search_svc.delete_document(&slug).await {
@@ -452,6 +553,39 @@ fn slugify(title: &str) -> String {
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_managers_use_their_unlinked_pdfs_or_ones_whose_pages_they_read() {
+        let reader = UserContext {
+            user: AuthenticatedUser {
+                user_id: "cm".into(),
+                email: "cm@test".into(),
+                name: None,
+                is_admin: false,
+            },
+            effective_access_levels: vec!["internal".into()],
+            budget_plan: None,
+            can_write: false,
+            can_read_draft: false,
+            can_write_draft: false,
+        };
+        let page = |level| {
+            Some(StoredPage {
+                level,
+                draft: false,
+            })
+        };
+        assert!(asset_usable(&reader, "cm@test", &[]));
+        assert!(!asset_usable(&reader, "admin@test", &[]));
+        assert!(asset_usable(&reader, "admin@test", &[page("internal")]));
+        assert!(!asset_usable(
+            &reader,
+            "cm@test",
+            &[page("internal"), page("architect")]
+        ));
+        // A link from a page that no longer exists proves nothing.
+        assert!(!asset_usable(&reader, "cm@test", &[None]));
+    }
 
     #[test]
     fn slugify_normalizes_titles() {

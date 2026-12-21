@@ -184,13 +184,12 @@ fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoVie
                 Some(ContentOperation::Update) => "Edit page",
                 None => "Save page",
             },
-            match (slug, access_level) {
-                (Some(slug), Some(level)) => format!("Page {slug} · Level {level}"),
-                (Some(slug), None) => format!("Page {slug}"),
-                _ => "No page recorded".into(),
-            },
+            page_target(slug, access_level),
             None,
         ),
+        AuditDetails::Archive { slug, access_level } => {
+            ("Archive page", page_target(slug, access_level), None)
+        }
         AuditDetails::Feedback {
             action,
             feedback_id,
@@ -375,6 +374,14 @@ pub fn AuditHistory() -> impl IntoView {
                 }
             })}
         </Suspense>
+    }
+}
+
+fn page_target(slug: Option<String>, level: Option<String>) -> String {
+    match (slug, level) {
+        (Some(slug), Some(level)) => format!("Page {slug} · Level {level}"),
+        (Some(slug), None) => format!("Page {slug}"),
+        _ => "No page recorded".into(),
     }
 }
 

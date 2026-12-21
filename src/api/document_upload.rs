@@ -1,4 +1,4 @@
-//! Axum handlers for the admin document-upload flow.
+//! Axum handlers for the document-upload flow.
 //!
 //! Currently provides a streaming SSE endpoint for AI summary generation so
 //! that long-running LLM calls do not hit the GCP Load Balancer 30-second
@@ -26,30 +26,23 @@ pub struct SummaryStreamQuery {
 /// PDF asset as Server-Sent Events.
 ///
 /// Each SSE message carries one token string. A final event with type `"done"`
-/// and empty data signals completion. Requires an admin user, and both the
-/// `document_upload` and `rag` features must be enabled.
+/// and empty data signals completion. Requires a Super Admin or a global
+/// Content Manager allowed to use the PDF, and both the `document_upload` and
+/// `rag` features must be enabled.
 pub async fn summary_stream_handler(
     RequiredAuthUser(user): RequiredAuthUser,
     State(state): State<AppState>,
     Query(params): Query<SummaryStreamQuery>,
 ) -> Result<impl axum::response::IntoResponse, AppError> {
-    if !user.is_admin {
-        return Err(AppError::Forbidden("Admin privileges required".into()));
-    }
-    if !state.features.document_upload {
-        return Err(AppError::BadRequest("Document upload is disabled".into()));
-    }
+    use crate::server::document_upload::{upload_reader, usable_asset};
 
+    let reader = upload_reader(&state, &user).await?;
     let chat = state
         .chat_service
         .as_ref()
         .ok_or_else(|| AppError::BadRequest("AI summary requires RAG to be enabled".into()))?;
 
-    let asset = state
-        .asset_repo
-        .find_by_key(&params.asset_key)
-        .await?
-        .ok_or_else(|| AppError::NotFound("Asset not found".into()))?;
+    let asset = usable_asset(&state, reader.as_ref(), &params.asset_key).await?;
 
     if !asset.content_type.starts_with("application/pdf") {
         return Err(AppError::BadRequest(

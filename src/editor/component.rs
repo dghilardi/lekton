@@ -104,13 +104,14 @@ pub async fn save_doc_content(
     parent_slug: Option<String>,
     order: u32,
 ) -> Result<String, ServerFnError> {
-    use super::access::{check_levels, editor_reader, ContentAudit, StoredPage};
-    use crate::db::audit_repository::{ContentOperation, Outcome};
+    use super::access::{check_levels, editor_reader, outcome, ContentAudit, StoredPage};
+    use crate::auth::authorization::Permission;
+    use crate::db::audit_repository::ContentOperation;
     use crate::error::AppError;
 
     let state = expect_context::<crate::app::AppState>();
     let user = crate::server::require_any_user(&state).await?;
-    let mut audit = ContentAudit::new(&state, &user.user_id);
+    let mut audit = ContentAudit::new(&state, &user.user_id, Permission::DocumentsEdit);
 
     let result = async {
         let reader = editor_reader(&state, &user).await?;
@@ -119,7 +120,7 @@ pub async fn save_doc_content(
             Some(_) => ContentOperation::Update,
             None => ContentOperation::Create,
         };
-        audit.target(operation, slug.trim(), &access_level);
+        audit.target(Some(operation), slug.trim(), &access_level);
         if let Some(reader) = &reader {
             let page = stored.as_ref().map(|d| StoredPage {
                 level: &d.access_level,
@@ -147,14 +148,7 @@ pub async fn save_doc_content(
         .await
     }
     .await;
-    audit
-        .finish(match &result {
-            Ok(_) => Outcome::Applied,
-            Err(AppError::Forbidden(_)) => Outcome::Denied,
-            Err(AppError::BadRequest(_)) => Outcome::Rejected,
-            Err(_) => Outcome::Unknown,
-        })
-        .await;
+    audit.finish(outcome(&result)).await;
     result.map_err(|e| match e {
         AppError::BadRequest(message) => crate::server::bad_request(message),
         AppError::Forbidden(message) => ServerFnError::new(message),

@@ -79,6 +79,12 @@ pub struct NavigationHints {
     /// May write hand-authored pages in the editor.
     #[serde(default)]
     pub can_edit_pages: bool,
+    /// May create and edit documents through the PDF upload form.
+    #[serde(default)]
+    pub can_upload_documents: bool,
+    /// May archive documents created through the upload form.
+    #[serde(default)]
+    pub can_archive_documents: bool,
 }
 
 #[cfg(feature = "ssr")]
@@ -119,6 +125,7 @@ pub async fn get_navigation_hints(user_id: String) -> Result<NavigationHints, Se
             ServerFnError::new("Unable to load navigation grants")
         })?;
     let now = chrono::Utc::now();
+    let global = |permission| allows(false, &roles.grants, permission, &Scope::Global, now);
     let can_reindex = [
         Permission::SearchReindex,
         Permission::RagReindex,
@@ -159,14 +166,10 @@ pub async fn get_navigation_hints(user_id: String) -> Result<NavigationHints, Se
         ),
         can_reindex,
         can_read_audit,
-        can_edit_pages: state.features.editor
-            && allows(
-                false,
-                &roles.grants,
-                Permission::DocumentsEdit,
-                &Scope::Global,
-                now,
-            ),
+        can_edit_pages: state.features.editor && global(Permission::DocumentsEdit),
+        can_upload_documents: state.features.document_upload && global(Permission::DocumentsEdit),
+        can_archive_documents: state.features.document_upload
+            && global(Permission::DocumentsArchive),
     })
 }
 

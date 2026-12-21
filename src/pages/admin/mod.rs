@@ -123,6 +123,7 @@ fn section_access(
         "users" | "access-levels" => hints.map(|h| h.can_manage_access),
         "sources" => hints.map(|h| h.can_manage_sources),
         "documentation-feedback" => hints.map(|h| h.can_manage_feedback),
+        "upload" => hints.map(|h| h.can_upload_documents),
         _ => Some(false),
     };
     match allowed {
@@ -429,6 +430,23 @@ mod delegated_navigation {
 
     fn can_open_section(admin: bool, hints: NavigationHints, section: &str) -> bool {
         section_access(admin, Some(hints), section, Some(true)) == SectionAccess::Allowed
+    }
+
+    #[test]
+    fn content_managers_open_only_the_upload_form() {
+        let hints = NavigationHints {
+            can_edit_pages: true,
+            can_upload_documents: true,
+            can_archive_documents: true,
+            ..Default::default()
+        };
+        assert!(can_open_section(false, hints, "upload"));
+        assert!(!can_open_section(false, hints, "tokens"));
+        assert!(!can_open_section(
+            false,
+            NavigationHints::default(),
+            "upload"
+        ));
     }
 
     #[test]

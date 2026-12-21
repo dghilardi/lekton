@@ -16,6 +16,7 @@ pub(crate) const LEVEL_DENIED: &str = "Choose an access level you can read";
 pub(crate) const LEVEL_CHANGE_DENIED: &str = "Only a Super Admin can change a page's access level";
 
 /// The page as stored: its level and draft state.
+#[derive(Clone, Copy)]
 pub(crate) struct StoredPage<'a> {
     pub level: &'a str,
     pub draft: bool,
@@ -52,8 +53,16 @@ pub(crate) async fn editor_reader(
     state: &AppState,
     user: &AuthenticatedUser,
 ) -> Result<Option<UserContext>, AppError> {
-    let authority =
-        require_permission(state, user, Permission::DocumentsEdit, &Scope::Global).await?;
+    content_reader(state, user, Permission::DocumentsEdit).await
+}
+
+/// [`editor_reader`] for any global content permission.
+pub(crate) async fn content_reader(
+    state: &AppState,
+    user: &AuthenticatedUser,
+    permission: Permission,
+) -> Result<Option<UserContext>, AppError> {
+    let authority = require_permission(state, user, permission, &Scope::Global).await?;
     if authority == Authority::Administrator {
         return Ok(None);
     }
@@ -65,15 +74,25 @@ pub(crate) async fn editor_reader(
     Ok(Some(crate::app::user_context_for(state, &reader).await?))
 }
 
-/// One editor save in the Audit Log: an intent before the write, then its
-/// outcome. Records the slug and resulting level, never titles or bodies.
+/// The audit outcome of a content write.
+pub(crate) fn outcome<T>(result: &Result<T, AppError>) -> Outcome {
+    match result {
+        Ok(_) => Outcome::Applied,
+        Err(AppError::Forbidden(_)) => Outcome::Denied,
+        Err(AppError::BadRequest(_)) => Outcome::Rejected,
+        Err(_) => Outcome::Unknown,
+    }
+}
+
+/// One page save or archive in the Audit Log: an intent before the write,
+/// then its outcome. Records the slug and level, never titles or bodies.
 pub(crate) struct ContentAudit<'a> {
     state: &'a AppState,
     event: ContentEvent,
 }
 
 impl<'a> ContentAudit<'a> {
-    pub fn new(state: &'a AppState, actor: &str) -> Self {
+    pub fn new(state: &'a AppState, actor: &str, action: Permission) -> Self {
         Self {
             state,
             event: ContentEvent {
@@ -81,7 +100,7 @@ impl<'a> ContentAudit<'a> {
                 request_id: uuid::Uuid::new_v4().to_string(),
                 actor_id: actor.to_owned(),
                 channel: Channel::Web,
-                action: Permission::DocumentsEdit,
+                action,
                 operation: None,
                 slug: None,
                 access_level: None,
@@ -92,8 +111,8 @@ impl<'a> ContentAudit<'a> {
 
     /// Set once the caller holds the role, so a caller without it never
     /// stores an arbitrary slug.
-    pub fn target(&mut self, operation: ContentOperation, slug: &str, level: &str) {
-        self.event.operation = Some(operation);
+    pub fn target(&mut self, operation: Option<ContentOperation>, slug: &str, level: &str) {
+        self.event.operation = operation;
         self.event.slug = Some(slug.to_owned());
         self.event.access_level = Some(level.to_owned());
     }

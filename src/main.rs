@@ -1155,6 +1155,15 @@ async fn main() {
         features,
     };
 
+    if !app_state.allow_unlimited_pats {
+        match lekton::api::pat::limit_unlimited_pats(&app_state).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("Gave limits to {n} PATs without limits"),
+            // They stay blocked and are retried at the next start.
+            Err(e) => tracing::error!("Cannot give limits to PATs without limits: {e}"),
+        }
+    }
+
     tokio::spawn(ingest_queue.run(app_state.clone()));
 
     // Generate the Leptos route list for SSR

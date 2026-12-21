@@ -168,6 +168,7 @@ fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoVie
                     CredentialOperation::Activate => "Activate token",
                     CredentialOperation::Deactivate => "Deactivate token",
                     CredentialOperation::Delete => "Delete token",
+                    CredentialOperation::Limit => "Limit token",
                 },
                 target,
                 None,

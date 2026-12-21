@@ -317,13 +317,25 @@ their current, unexpired grants except Access Administrator, and their
 levels. Writing is offered only to owners who may write. Token lists show
 each token's limits, or that it has none.
 
-Tokens without limits are migrated by configuration, not by rewriting
-records. `mcp.allow_unlimited_pats` defaults to `true`, so upgrades change
-nothing. A Super Admin replaces the tokens that are still needed with limited
-ones, then sets it to `false`. MCP then rejects every PAT without limits
-(legacy user PATs and full-admin machine PATs) with 401, REST and the web
-forms refuse to create one, the forms stop offering it, and token lists mark
-the remaining ones **Blocked**. Setting it back to `true` restores them.
+Tokens without limits are migrated by configuration.
+`mcp.allow_unlimited_pats` defaults to `true`, so upgrades change nothing.
+When a Super Admin sets it to `false`, Lekton gives every PAT without limits,
+active or not, the limits that keep it working at the next start:
+
+- a user's token: the owner's current grants (except Access Administrator),
+  reading the owner's levels and writing as the owner;
+- an administrator's token, and a full-admin machine token: the five global
+  roles a Super Admin can put in a token and the explicit list of non-system
+  levels at that moment, because a token never acts as an administrator;
+- a scoped machine token: its own levels and write flag, with no roles.
+
+Each conversion records a `limit` credential event on the `system` channel.
+Only tokens still without limits are changed, so later starts change
+nothing; a token whose conversion fails stays rejected and is retried at the
+next start. Grants and levels added to the owner later are not added to a
+converted token. REST and the web forms refuse to create tokens without
+limits and stop offering them. MCP still rejects any PAT without limits with
+401, and token lists mark it **Blocked**.
 
 #### Source metadata writes
 

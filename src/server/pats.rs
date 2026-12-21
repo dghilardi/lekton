@@ -100,12 +100,62 @@ pub struct AdminPatInfo {
     pub blocked: bool,
 }
 
+/// The most a Super Admin can put in a token: every global role MCP uses and
+/// every non-system level. Tokens never act as administrators.
+#[cfg(feature = "ssr")]
+pub(crate) fn admin_limit_options(
+    levels: Vec<crate::db::auth_models::AccessLevelEntity>,
+) -> PatLimitOptions {
+    use crate::auth::authorization::{Role, Scope};
+    let roles = [
+        Role::ContentManager,
+        Role::SourceMaintainer,
+        Role::FeedbackManager,
+        Role::PlatformOperator,
+        Role::Auditor,
+    ];
+    PatLimitOptions {
+        grants: roles
+            .into_iter()
+            .map(|role| Grant {
+                role,
+                scope: Scope::Global,
+                expires_at: None,
+            })
+            .collect(),
+        access_levels: levels
+            .into_iter()
+            .filter(|l| !l.is_system)
+            .map(|l| l.name)
+            .collect(),
+        can_write: true,
+        unlimited: false,
+    }
+}
+
+/// The grants a user can put in a token: current ones that MCP uses.
+#[cfg(feature = "ssr")]
+pub(crate) fn delegable_grants(
+    grants: Vec<Grant>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<Grant> {
+    use crate::auth::authorization::Role;
+    grants
+        .into_iter()
+        // MCP has no access management, so Access Administrator grants do nothing.
+        .filter(|g| {
+            g.role != Role::AccessAdministrator
+                && g.role.supports(&g.scope)
+                && g.expires_at.is_none_or(|end| now < end)
+        })
+        .collect()
+}
+
 /// For a machine token (`machine`, Super Admins only) or the caller's own:
 /// every global role and level for a Super Admin, otherwise the caller's
 /// current grants and levels.
 #[server(PatLimitOptionsFor, "/api")]
 pub async fn pat_limit_options(machine: bool) -> Result<PatLimitOptions, ServerFnError> {
-    use crate::auth::authorization::{Role, Scope};
     use crate::auth::guard::is_live_administrator;
 
     let state = expect_context::<AppState>();
@@ -117,51 +167,25 @@ pub async fn pat_limit_options(machine: bool) -> Result<PatLimitOptions, ServerF
         return Err(ServerFnError::new("Admin privileges required"));
     }
     if admin {
-        let roles = [
-            Role::ContentManager,
-            Role::SourceMaintainer,
-            Role::FeedbackManager,
-            Role::PlatformOperator,
-            Role::Auditor,
-        ];
         let levels = state
             .access_level_repo
             .list_all()
             .await
             .map_err(credential_error)?;
         return Ok(PatLimitOptions {
-            grants: roles
-                .into_iter()
-                .map(|role| Grant {
-                    role,
-                    scope: Scope::Global,
-                    expires_at: None,
-                })
-                .collect(),
-            access_levels: levels
-                .into_iter()
-                .filter(|l| !l.is_system)
-                .map(|l| l.name)
-                .collect(),
-            can_write: true,
             unlimited: state.allow_unlimited_pats,
+            ..admin_limit_options(levels)
         });
     }
-    let now = chrono::Utc::now();
-    let grants = state
-        .role_repo
-        .for_user(&user.user_id)
-        .await
-        .map_err(credential_error)?
-        .grants
-        .into_iter()
-        // MCP has no access management, so Access Administrator grants do nothing.
-        .filter(|g| {
-            g.role != Role::AccessAdministrator
-                && g.role.supports(&g.scope)
-                && g.expires_at.is_none_or(|end| now < end)
-        })
-        .collect();
+    let grants = delegable_grants(
+        state
+            .role_repo
+            .for_user(&user.user_id)
+            .await
+            .map_err(credential_error)?
+            .grants,
+        chrono::Utc::now(),
+    );
     let owner = state
         .user_repo
         .find_user_by_id(&user.user_id)

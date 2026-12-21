@@ -52,6 +52,16 @@ pub trait ServiceTokenRepository: Send + Sync {
     /// Permanently delete a token owned by `user_id`. Returns `Forbidden` if the
     /// token exists but belongs to a different user.
     async fn delete_pat(&self, id: &str, user_id: &str) -> Result<(), AppError>;
+
+    /// Give a PAT that has no limits these limits. Returns `false` when it
+    /// no longer exists or already has limits, so a repeated call is a no-op.
+    async fn limit_unlimited_pat(
+        &self,
+        id: &str,
+        grants: &[crate::auth::authorization::Grant],
+        access_levels: Option<&[String]>,
+        can_write: bool,
+    ) -> Result<bool, AppError>;
 }
 
 /// MongoDB implementation of [`ServiceTokenRepository`].
@@ -278,5 +288,29 @@ impl ServiceTokenRepository for MongoServiceTokenRepository {
 
         self.collection.delete_one(doc! { "id": id }).await?;
         Ok(())
+    }
+
+    async fn limit_unlimited_pat(
+        &self,
+        id: &str,
+        grants: &[crate::auth::authorization::Grant],
+        access_levels: Option<&[String]>,
+        can_write: bool,
+    ) -> Result<bool, AppError> {
+        use mongodb::bson::{doc, serialize_to_bson};
+
+        let result = self
+            .collection
+            .update_one(
+                // `null` also matches a missing field.
+                doc! { "id": id, "token_type": "pat", "grants": null },
+                doc! { "$set": {
+                    "grants": serialize_to_bson(grants)?,
+                    "access_levels": serialize_to_bson(&access_levels)?,
+                    "can_write": can_write,
+                } },
+            )
+            .await?;
+        Ok(result.modified_count == 1)
     }
 }

@@ -81,4 +81,5 @@ jobs:
         run: cargo test --features ssr --lib rendering::link_transform --locked
 
       - name: Run integration tests
-        run: cargo test --features ssr --test '*' -- --test-threads=1
+        # Every test starts its own containers; more than 4 at once is slower.
+        run: cargo test --features ssr --test integration -- --test-threads=4

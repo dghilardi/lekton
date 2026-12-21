@@ -44,6 +44,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Opening or refreshing a page directly as a signed-in non-admin reader, such as an administration page for a delegated role, no longer breaks the page with a hydration error that left it on "Checking permissions…".
+
 - **Breaking:** with documentation versioning on, staging a release (`lekton-sync --version`) and finalizing it now need a service token whose scopes cover every document of the source, as promotion already did; a source with no documents yet is exempt. Scope refusals no longer name documents, and a refused finalization no longer leaves the release published.
 
 - Revoking Super Admin access takes effect on the next request for maintenance, navigation order, AI budgets, asset administration and chat feedback, even with an existing session.

@@ -199,20 +199,63 @@ pub fn RegistrySidebar() -> impl IntoView {
     }
 }
 
+/// First `/admin/*` route a reader may open from the portal navigation, in
+/// sidebar order. Returns `None` for readers without any `/admin/*` section
+/// (including pure Content Managers whose editor lives at `/edit`) and while
+/// delegated navigation hints are still loading.
+pub(super) fn admin_landing_href(
+    is_admin: bool,
+    hints: Option<&crate::server::auth_fns::NavigationHints>,
+    features: Option<crate::app::FeatureFlags>,
+) -> Option<&'static str> {
+    if is_admin {
+        return Some("/admin/tokens");
+    }
+    let hints = hints?;
+    let features = features.unwrap_or_default();
+    if features.documentation_feedback && hints.can_manage_feedback {
+        Some("/admin/documentation-feedback")
+    } else if features.sources && hints.can_manage_sources {
+        Some("/admin/sources")
+    } else if hints.can_manage_access {
+        Some("/admin/access-levels")
+    } else if (features.search || features.rag || features.schema_registry) && hints.can_reindex {
+        Some("/admin/rag")
+    } else if hints.can_read_audit {
+        Some("/admin/audit")
+    } else {
+        None
+    }
+}
+
 /// Sidebar for Admin Panel.
-/// Shows navigation links to different admin sub-pages.
+/// Shows navigation links filtered to the sections the current reader can open.
 #[component]
 pub fn AdminSidebar() -> impl IntoView {
     let pathname = leptos_router::hooks::use_location().pathname;
+    let current_user = use_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
+    let navigation = use_context::<crate::app::DelegatedNavigation>();
     let doc_feedback_enabled = crate::app::use_feature(|f| f.documentation_feedback);
     let indexes_enabled = crate::app::use_feature(|f| f.search || f.rag || f.schema_registry);
     let upload_enabled = crate::app::use_feature(|f| f.document_upload);
     let editor_enabled = crate::app::use_feature(|f| f.editor);
     let sources_enabled = crate::app::use_feature(|f| f.sources);
 
+    let is_admin = move || {
+        current_user
+            .and_then(|sig| sig.get())
+            .is_some_and(|user| user.is_admin)
+    };
+    let has_hint = move |pred: fn(&crate::server::auth_fns::NavigationHints) -> bool| {
+        navigation
+            .and_then(|nav| nav.0.get())
+            .is_some_and(|hints| pred(&hints))
+    };
+
     view! {
         <ul class="flex flex-col gap-1 mt-6">
             <li class="menu-title text-xs font-semibold tracking-wider text-base-content/70 uppercase mb-1">"Administration"</li>
+            <Show when=is_admin>
             <li>
                 <a href="/admin/tokens" aria-current=move || if pathname.get() == "/admin/tokens" { Some("page") } else { None } class="gap-3 group transition-colors">
                     <svg class="w-4 h-4 opacity-70" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"></path></svg>
@@ -225,7 +268,8 @@ pub fn AdminSidebar() -> impl IntoView {
                     "Personal Tokens"
                 </a>
             </li>
-            <Show when=move || doc_feedback_enabled.get()>
+            </Show>
+            <Show when=move || doc_feedback_enabled.get() && (is_admin() || has_hint(|h| h.can_manage_feedback))>
             <li>
                 <a href="/admin/documentation-feedback" aria-current=move || if pathname.get() == "/admin/documentation-feedback" { Some("page") } else { None } class="gap-3 group transition-colors">
                     <svg class="w-4 h-4 opacity-70" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><path d="M8 10h8"></path><path d="M8 14h6"></path></svg>
@@ -233,7 +277,7 @@ pub fn AdminSidebar() -> impl IntoView {
                 </a>
             </li>
             </Show>
-            <Show when=move || editor_enabled.get()>
+            <Show when=move || editor_enabled.get() && (is_admin() || has_hint(|h| h.can_edit_pages))>
             <li>
                 <a href="/edit" aria-current=move || if pathname.get() == "/edit" { Some("page") } else { None } class="gap-3 group transition-colors">
                     <svg class="w-4 h-4 opacity-70" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
@@ -241,7 +285,7 @@ pub fn AdminSidebar() -> impl IntoView {
                 </a>
             </li>
             </Show>
-            <Show when=move || upload_enabled.get()>
+            <Show when=move || upload_enabled.get() && is_admin()>
             <li>
                 <a href="/admin/upload" aria-current=move || if pathname.get() == "/admin/upload" { Some("page") } else { None } class="gap-3 group transition-colors">
                     <svg class="w-4 h-4 opacity-70" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
@@ -249,7 +293,7 @@ pub fn AdminSidebar() -> impl IntoView {
                 </a>
             </li>
             </Show>
-            <Show when=move || sources_enabled.get()>
+            <Show when=move || sources_enabled.get() && (is_admin() || has_hint(|h| h.can_manage_sources))>
             <li>
                 <a href="/admin/sources" aria-current=move || if pathname.get() == "/admin/sources" { Some("page") } else { None } class="gap-3 group transition-colors">
                     <svg class="w-4 h-4 opacity-70" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2z"/></svg>
@@ -257,6 +301,7 @@ pub fn AdminSidebar() -> impl IntoView {
                 </a>
             </li>
             </Show>
+            <Show when=move || is_admin() || has_hint(|h| h.can_manage_access)>
             <li>
                 <a href="/admin/access-levels" aria-current=move || if pathname.get() == "/admin/access-levels" { Some("page") } else { None } class="gap-3 group transition-colors">
                     <svg class="w-4 h-4 opacity-70" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
@@ -269,6 +314,8 @@ pub fn AdminSidebar() -> impl IntoView {
                     "Users"
                 </a>
             </li>
+            </Show>
+            <Show when=is_admin>
             <li>
                 <a href="/admin/ai-usage" aria-current=move || if pathname.get() == "/admin/ai-usage" { Some("page") } else { None } class="gap-3 group transition-colors">
                     <svg class="w-4 h-4 opacity-70" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 16v-5"/><path d="M12 16V8"/><path d="M17 16v-9"/></svg>
@@ -287,7 +334,8 @@ pub fn AdminSidebar() -> impl IntoView {
                     "Custom CSS"
                 </a>
             </li>
-            <Show when=move || indexes_enabled.get()>
+            </Show>
+            <Show when=move || indexes_enabled.get() && (is_admin() || has_hint(|h| h.can_reindex))>
             <li>
                 <a href="/admin/rag" aria-current=move || if pathname.get() == "/admin/rag" { Some("page") } else { None } class="gap-3 group transition-colors">
                     <svg class="w-4 h-4 opacity-70" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
@@ -295,18 +343,22 @@ pub fn AdminSidebar() -> impl IntoView {
                 </a>
             </li>
             </Show>
+            <Show when=move || is_admin() || has_hint(|h| h.can_read_audit)>
             <li>
                 <a href="/admin/audit" aria-current=move || if pathname.get() == "/admin/audit" { Some("page") } else { None } class="gap-3 group transition-colors">
                     <svg class="w-4 h-4 opacity-70" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12h6"/><path d="M9 16h6"/><path d="M9 8h6"/><rect x="4" y="3" width="16" height="18" rx="2"/></svg>
                     "Audit Log"
                 </a>
             </li>
+            </Show>
+            <Show when=is_admin>
             <li>
                 <a href="/admin/maintenance" aria-current=move || if pathname.get() == "/admin/maintenance" { Some("page") } else { None } class="gap-3 group transition-colors">
                     <svg class="w-4 h-4 opacity-70" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
                     "Data Maintenance"
                 </a>
             </li>
+            </Show>
         </ul>
     }
 }
@@ -466,5 +518,136 @@ fn session_time(updated_at: &str) -> Option<String> {
     {
         let _ = updated_at;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::admin_landing_href;
+    use crate::app::FeatureFlags;
+    use crate::server::auth_fns::NavigationHints;
+
+    fn all_features() -> FeatureFlags {
+        FeatureFlags {
+            mcp: true,
+            rag: true,
+            editor: true,
+            schema_registry: true,
+            search: true,
+            prompt_library: true,
+            documentation_feedback: true,
+            attachment_indexing: true,
+            document_upload: true,
+            sources: true,
+            learn: true,
+            doc_versioning: true,
+        }
+    }
+
+    #[test]
+    fn super_admin_always_lands_on_tokens_without_waiting_for_hints() {
+        assert_eq!(admin_landing_href(true, None, None), Some("/admin/tokens"));
+    }
+
+    #[test]
+    fn regular_reader_and_loading_hints_hide_admin_entry() {
+        assert_eq!(admin_landing_href(false, None, Some(all_features())), None);
+        assert_eq!(
+            admin_landing_href(
+                false,
+                Some(&NavigationHints::default()),
+                Some(all_features())
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn pure_content_manager_stays_out_of_admin_navigation() {
+        let hints = NavigationHints {
+            can_edit_pages: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            admin_landing_href(false, Some(&hints), Some(all_features())),
+            None
+        );
+    }
+
+    #[test]
+    fn delegated_landing_matches_sidebar_order_and_respects_feature_flags() {
+        let all_delegated = NavigationHints {
+            can_manage_feedback: true,
+            can_manage_sources: true,
+            can_manage_access: true,
+            can_reindex: true,
+            can_read_audit: true,
+            can_edit_pages: true,
+        };
+        let mut features = all_features();
+        assert_eq!(
+            admin_landing_href(false, Some(&all_delegated), Some(features)),
+            Some("/admin/documentation-feedback")
+        );
+
+        features.documentation_feedback = false;
+        assert_eq!(
+            admin_landing_href(false, Some(&all_delegated), Some(features)),
+            Some("/admin/sources")
+        );
+
+        features.sources = false;
+        assert_eq!(
+            admin_landing_href(false, Some(&all_delegated), Some(features)),
+            Some("/admin/access-levels")
+        );
+
+        let reindex_and_audit = NavigationHints {
+            can_reindex: true,
+            can_read_audit: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            admin_landing_href(false, Some(&reindex_and_audit), Some(features)),
+            Some("/admin/rag")
+        );
+
+        features.search = false;
+        features.rag = false;
+        features.schema_registry = false;
+        assert_eq!(
+            admin_landing_href(false, Some(&reindex_and_audit), Some(features)),
+            Some("/admin/audit")
+        );
+
+        let reindex_only = NavigationHints {
+            can_reindex: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            admin_landing_href(false, Some(&reindex_only), Some(features)),
+            None
+        );
+    }
+
+    #[test]
+    fn feature_gated_delegates_stay_hidden_until_flags_resolve() {
+        let feedback_only = NavigationHints {
+            can_manage_feedback: true,
+            ..Default::default()
+        };
+        assert_eq!(admin_landing_href(false, Some(&feedback_only), None), None);
+
+        let sources_only = NavigationHints {
+            can_manage_sources: true,
+            ..Default::default()
+        };
+        assert_eq!(admin_landing_href(false, Some(&sources_only), None), None);
+
+        let reindex_only = NavigationHints {
+            can_reindex: true,
+            ..Default::default()
+        };
+        assert_eq!(admin_landing_href(false, Some(&reindex_only), None), None);
     }
 }

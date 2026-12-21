@@ -388,15 +388,21 @@ pub fn App() -> impl IntoView {
             .filter(|user| !user.is_admin)
             .map(|user| user.user_id)
     });
-    let hints = LocalResource::new(move || {
-        let id = reader.get();
-        async move {
-            let id = id?;
+    // A plain signal, not a LocalResource: Suspense boundaries read these hints,
+    // and a LocalResource (always pending in SSR) makes them render differently
+    // on the server and during hydration. Effects only run after hydration.
+    let hints = RwSignal::new(None::<(String, NavigationHints)>);
+    Effect::new(move || {
+        let Some(id) = reader.get() else { return };
+        leptos::task::spawn_local(async move {
             let result =
                 crate::auth::refresh_client::with_auth_retry(|| get_navigation_hints(id.clone()))
                     .await;
-            Some((id, result.unwrap_or_default()))
-        }
+            // Drop a reply that arrives after the reader changed.
+            if reader.get_untracked().as_ref() == Some(&id) {
+                hints.set(Some((id, result.unwrap_or_default())));
+            }
+        });
     });
     provide_context(DelegatedNavigation(Signal::derive(move || {
         let Some(id) = reader.get() else {
@@ -404,7 +410,6 @@ pub fn App() -> impl IntoView {
         };
         hints
             .get()
-            .flatten()
             .filter(|(owner, _)| *owner == id)
             .map(|(_, hints)| hints)
     })));

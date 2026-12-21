@@ -27,6 +27,12 @@ const LATENCY_BUCKETS: &[f64] = &[
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
 ];
 
+/// MCP response size buckets, in bytes (roughly 4 bytes per LLM token).
+const BYTES_BUCKETS: &[f64] = &[1_024.0, 4_096.0, 16_384.0, 65_536.0, 262_144.0, 1_048_576.0];
+
+/// Cosine similarity buckets for the best `search_documents` hit.
+const SCORE_BUCKETS: &[f64] = &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
+
 /// Install the global Prometheus recorder. Returns a handle used by [`render`].
 ///
 /// Panics if a recorder is already installed — call exactly once at startup.
@@ -37,6 +43,21 @@ pub fn install() -> PrometheusHandle {
             LATENCY_BUCKETS,
         )
         .expect("valid latency buckets")
+        .set_buckets_for_metric(
+            Matcher::Full("lekton_mcp_tool_duration_seconds".to_string()),
+            LATENCY_BUCKETS,
+        )
+        .expect("valid latency buckets")
+        .set_buckets_for_metric(
+            Matcher::Suffix("_response_bytes".to_string()),
+            BYTES_BUCKETS,
+        )
+        .expect("valid size buckets")
+        .set_buckets_for_metric(
+            Matcher::Full("lekton_mcp_search_top_score".to_string()),
+            SCORE_BUCKETS,
+        )
+        .expect("valid score buckets")
         .install_recorder()
         .expect("failed to install Prometheus recorder")
 }

@@ -124,41 +124,19 @@ mod helpers {
     pub(crate) async fn require_admin_user(
         state: &AppState,
     ) -> Result<crate::auth::models::AuthenticatedUser, ServerFnError> {
-        use crate::auth::extractor::ACCESS_TOKEN_COOKIE;
-        use crate::auth::token_service::TokenService;
-        use axum_extra::extract::CookieJar;
-
-        let jar: CookieJar = leptos_axum::extract().await?;
-
-        if let Some(user) = jar
-            .get(ACCESS_TOKEN_COOKIE)
-            .and_then(|c| state.token_service.validate_access_token(c.value()).ok())
-            .map(|claims| TokenService::claims_to_user(&claims))
-        {
-            if user.is_admin {
-                return Ok(user);
-            }
-            return Err(ServerFnError::new(
-                crate::auth::models::ADMIN_REQUIRED_MESSAGE,
-            ));
-        }
-
-        if state.demo_mode {
-            if let Some(cookie) = jar.get("lekton_demo_user") {
-                if let Some(user) = resolve_demo_session_user(cookie.value()) {
-                    if user.is_admin {
-                        return Ok(user);
-                    }
-                    return Err(ServerFnError::new(
-                        crate::auth::models::ADMIN_REQUIRED_MESSAGE,
-                    ));
+        let user = require_any_user(state).await?;
+        crate::auth::guard::require_live_administrator(state, &user)
+            .await
+            .map_err(|err| match err {
+                crate::error::AppError::Forbidden(_) => {
+                    ServerFnError::new(crate::auth::models::ADMIN_REQUIRED_MESSAGE)
                 }
-            }
-        }
-
-        Err(ServerFnError::new(
-            crate::auth::models::UNAUTHORIZED_SENTINEL,
-        ))
+                other => {
+                    tracing::error!(%other, "Administrator authorization failed");
+                    ServerFnError::new("Unable to check administrator permissions")
+                }
+            })?;
+        Ok(user)
     }
 
     pub(crate) async fn require_any_user(

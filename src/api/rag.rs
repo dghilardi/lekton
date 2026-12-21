@@ -515,9 +515,7 @@ pub async fn admin_list_feedback_handler(
     State(state): State<AppState>,
     Query(q): Query<AdminFeedbackQuery>,
 ) -> Result<Json<FeedbackPageResponse>, AppError> {
-    if !user.is_admin {
-        return Err(AppError::Forbidden("Admin privileges required".into()));
-    }
+    crate::auth::guard::require_live_administrator(&state, &user).await?;
 
     let fb_repo = state
         .feedback_repo

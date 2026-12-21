@@ -211,14 +211,24 @@ async fn imports_survive_http_timeouts_and_are_polled_with_scope_checks() {
     next.slug = "queue/next".into();
     next.source_path = "next.md".into();
     let (left, right) = tokio::join!(
-        queue.enqueue(env.storage.as_ref(), next.clone(), "ci".into()),
-        queue.enqueue(env.storage.as_ref(), next.clone(), "ci".into()),
+        queue.enqueue(
+            env.storage.as_ref(),
+            next.clone(),
+            "ci".into(),
+            vec!["*".into()]
+        ),
+        queue.enqueue(
+            env.storage.as_ref(),
+            next.clone(),
+            "ci".into(),
+            vec!["*".into()]
+        ),
     );
     let first = left.unwrap();
     assert_eq!(first.id, right.unwrap().id);
     next.content = "# Later revision".into();
     let second = queue
-        .enqueue(env.storage.as_ref(), next, "ci".into())
+        .enqueue(env.storage.as_ref(), next, "ci".into(), vec!["*".into()])
         .await
         .unwrap();
     assert_ne!(first.id, second.id);
@@ -306,7 +316,7 @@ async fn imports_survive_http_timeouts_and_are_polled_with_scope_checks() {
     request.slug = "queue/hanging-read".into();
     request.source_path = "hanging-read.md".into();
     let queued = deadline_queue
-        .enqueue(env.storage.as_ref(), request, "ci".into())
+        .enqueue(env.storage.as_ref(), request, "ci".into(), vec!["*".into()])
         .await
         .unwrap();
     let mut worker_state = env.app_state.clone();

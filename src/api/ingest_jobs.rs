@@ -38,7 +38,7 @@ pub async fn submit(
             "documentation versioning is disabled on this instance".into(),
         ));
     }
-    super::ingest::validate_token(
+    let scopes = super::ingest::validate_token(
         &context(&state),
         &request.service_token,
         &request.slug,
@@ -69,7 +69,7 @@ pub async fn submit(
         .as_ref()
         .ok_or_else(|| AppError::Internal("Import queue unavailable".into()))?;
     let job = queue
-        .enqueue(state.storage_client.as_ref(), request, actor)
+        .enqueue(state.storage_client.as_ref(), request, actor, scopes)
         .await?;
     let job = queue.wait(job).await?;
     let supported = headers
@@ -180,7 +180,7 @@ mod tests {
                 "service_token": "", "content": "", "slug": "doc", "title": "Doc",
                 "access_level": "developer", "service_owner": "team", "source_id": "source", "source_path": "doc.md"
             })).unwrap(),
-            actor: "ci".into(), staging_key: "staging/job-1".into(), worker: None,
+            actor: "ci".into(), scopes: vec![], staging_key: "staging/job-1".into(), worker: None,
             attempts: 0, created_at: chrono::Utc::now(), result: None, error: None, expires_at: None,
         }
     }

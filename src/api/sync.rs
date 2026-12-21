@@ -33,12 +33,13 @@ pub struct SyncRequest {
     /// Service authentication token (legacy or scoped).
     pub service_token: String,
     /// Stable identifier for the import source (from `.lekton.yml` `id` field).
-    /// Only documents from this source are considered when computing archives.
+    /// Only documents from this source, within the token's scopes, are
+    /// considered when computing archives.
     pub source_id: String,
     /// The client's complete list of documents.
     pub documents: Vec<SyncDocumentEntry>,
-    /// If `true`, documents from this source that are missing from the
-    /// client list will be automatically archived.
+    /// If `true`, documents from this source within the token's scopes that
+    /// are missing from the client list will be automatically archived.
     #[serde(default)]
     pub archive_missing: bool,
     /// The release being synced (from `lekton-sync --version`).
@@ -163,12 +164,16 @@ pub async fn process_sync(
 
     // 3. Fetch the server documents for this source *within the release being
     // synced*, so the archive computation below cannot touch another release.
+    // The source is only named by the caller: documents outside the token's
+    // scopes are neither archived nor reported.
     let mut server_by_slug: HashMap<String, ServerDocInfo> = HashMap::new();
     let mut server_by_source_path: HashMap<String, String> = HashMap::new();
 
     for doc in repo
         .find_all_by_source_id_and_release(&request.source_id, request.release.as_deref())
         .await?
+        .into_iter()
+        .filter(|doc| scope_matches_any(&doc.slug, &scopes))
     {
         if let Some(ref sp) = doc.source_path {
             server_by_source_path.insert(sp.clone(), doc.slug.clone());
@@ -351,6 +356,8 @@ pub async fn process_sync(
         for doc in repo
             .find_all_by_source_id_and_release(&request.source_id, None)
             .await?
+            .into_iter()
+            .filter(|doc| scope_matches_any(&doc.slug, &scopes))
         {
             superseded_unversioned.push(doc.slug);
         }
@@ -1234,6 +1241,94 @@ mod tests {
         match result.unwrap_err() {
             AppError::Forbidden(msg) => assert!(msg.contains("docs/outside")),
             other => panic!("Expected Forbidden, got: {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_sync_archives_only_documents_within_token_scope() {
+        // The named source also holds another team's page, outside the token's scopes.
+        let repo = MockRepo::with_docs(vec![
+            make_doc("protocols/old", "sha256:abc"),
+            make_doc("docs/other-team", "sha256:def"),
+        ]);
+        let token_repo = ScopedTokenRepo(make_service_token(vec!["protocols/*"], true));
+        let release_repo = MockReleaseRepo::default();
+        let request = SyncRequest {
+            service_token: "scoped-tok".to_string(),
+            source_id: "test-source".to_string(),
+            documents: vec![],
+            archive_missing: true,
+            release: None,
+            dry_run: false,
+        };
+
+        let result = process_sync(
+            &repo,
+            &release_repo,
+            &token_repo,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("other-legacy"),
+            request,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result.to_archive, vec!["protocols/old".to_string()]);
+        assert!(
+            repo.find_by_slug("protocols/old")
+                .await
+                .unwrap()
+                .unwrap()
+                .is_archived
+        );
+        assert!(
+            !repo
+                .find_by_slug("docs/other-team")
+                .await
+                .unwrap()
+                .unwrap()
+                .is_archived
+        );
+    }
+
+    #[tokio::test]
+    async fn test_sync_dry_run_lists_no_slug_outside_token_scope() {
+        let repo = MockRepo::with_docs(vec![make_doc("docs/secret-plan", "sha256:def")]);
+        let token_repo = ScopedTokenRepo(make_service_token(vec!["protocols/*"], true));
+        let release_repo = MockReleaseRepo::default();
+        // Unversioned, the page is an archive candidate; under a first release,
+        // it is reported as superseded.
+        for release in [None, Some("1.0.0".to_string())] {
+            let request = SyncRequest {
+                service_token: "scoped-tok".to_string(),
+                source_id: "test-source".to_string(),
+                documents: vec![],
+                archive_missing: true,
+                release,
+                dry_run: true,
+            };
+            let result = process_sync(
+                &repo,
+                &release_repo,
+                &token_repo,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("other-legacy"),
+                request,
+            )
+            .await
+            .unwrap();
+            assert!(
+                result.to_archive.is_empty() && result.superseded_unversioned.is_empty(),
+                "dry run disclosed out-of-scope slugs: {result:?}"
+            );
         }
     }
 

@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Delegated administrators now see the **Admin** navigation link (landing on their first allowed `/admin/*` section) and a filtered administration sidebar showing only the sections their live roles and enabled features permit, instead of scattering `/admin/*` links inside the account menu. Pure global Content Managers keep **Create Page** in the account menu without an **Admin** link.
+
 - Updated the OpenAPI viewer (Scalar) to 1.88. Its operation links are now real links, and code samples keep the portal's AA-contrast syntax colours.
 
 - Updated `metrics-exporter-prometheus` to 0.19 and `metrics` to 0.25 together, so the application and the Prometheus exporter keep sharing one metrics recorder.

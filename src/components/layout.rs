@@ -39,6 +39,8 @@ pub fn TopNavbarLinks() -> impl IntoView {
     // Below lg these links live in the navigation drawer (see
     // `SectionMenuItems`), the one menu small screens have.
     let current_user = use_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
+    let navigation = use_context::<crate::app::DelegatedNavigation>();
+    let features = use_context::<crate::app::Features>();
     let is_rag = use_context::<crate::app::IsRagEnabled>();
     let schema_enabled = crate::app::use_feature(|f| f.schema_registry);
     let learn_enabled = crate::app::use_feature(|f| f.learn);
@@ -66,10 +68,12 @@ pub fn TopNavbarLinks() -> impl IntoView {
             }
         }
     };
-    // Re-measure after a change too: showing "More" narrows the row.
+    // Re-measure after a change too: showing "More" or the delegated "Admin"
+    // link after hydration narrows the row.
     Effect::new(move |_| {
         fit.track();
         let _ = row_ref.get();
+        let _ = admin_href(current_user, navigation, features);
         request_animation_frame(measure);
     });
     window_event_listener(leptos::ev::resize, move |_| measure());
@@ -232,9 +236,8 @@ pub fn TopNavbarLinks() -> impl IntoView {
                                 }
                             }}
                             {move || {
-                                let is_admin = current_user.and_then(|sig| sig.get()).map(|u| u.is_admin).unwrap_or(false);
-                                if is_admin {
-                                    view! { <a href="/admin/tokens" class="btn btn-ghost btn-sm font-normal lekton-header-link">"Admin"</a> }.into_any()
+                                if let Some(href) = admin_href(current_user, navigation, features) {
+                                    view! { <a href=href class="btn btn-ghost btn-sm font-normal lekton-header-link">"Admin"</a> }.into_any()
                                 } else {
                                     view! { <span></span> }.into_any()
                                 }
@@ -298,9 +301,8 @@ pub fn TopNavbarLinks() -> impl IntoView {
                                 }
                             }}
                             {move || {
-                                let is_admin = current_user.and_then(|sig| sig.get()).map(|u| u.is_admin).unwrap_or(false);
-                                if is_admin {
-                                    view! { <a href="/admin/tokens" class="btn btn-ghost btn-sm font-normal lekton-header-link">"Admin"</a> }.into_any()
+                                if let Some(href) = admin_href(current_user, navigation, features) {
+                                    view! { <a href=href class="btn btn-ghost btn-sm font-normal lekton-header-link">"Admin"</a> }.into_any()
                                 } else {
                                     view! { <span></span> }.into_any()
                                 }
@@ -329,21 +331,27 @@ fn sections_first(items: Vec<NavItem>) -> Vec<NavItem> {
 }
 
 /// Whether a path shows a context sidebar (and so a ☰ drawer on small screens).
-/// Administration navigation is only for administrators: others get the
-/// sign-in or permission state on its own.
-fn has_context_sidebar(path: &str, is_admin: bool) -> bool {
+/// Administration navigation is shown to Super Admins and delegates who can
+/// open at least one `/admin/*` section; others get the sign-in or permission
+/// state on its own.
+fn has_context_sidebar(path: &str, can_open_admin: bool) -> bool {
     path.starts_with("/docs")
         || path.starts_with("/schemas")
         || path.starts_with("/chat")
-        || (path.starts_with("/admin") && is_admin)
+        || (path.starts_with("/admin") && can_open_admin)
 }
 
-fn is_admin_user(
+fn admin_href(
     current_user: Option<Signal<Option<crate::auth::models::AuthenticatedUser>>>,
-) -> bool {
-    current_user
+    navigation: Option<crate::app::DelegatedNavigation>,
+    features: Option<crate::app::Features>,
+) -> Option<&'static str> {
+    let is_admin = current_user
         .and_then(|user| user.get())
-        .is_some_and(|user| user.is_admin)
+        .is_some_and(|user| user.is_admin);
+    let hints = navigation.and_then(|nav| nav.0.get());
+    let flags = features.and_then(|f| f.0.get());
+    super::contextual_sidebars::admin_landing_href(is_admin, hints.as_ref(), flags)
 }
 
 /// Navbar groups, fetched once per page by the layout.
@@ -366,6 +374,8 @@ fn SectionMenuItems(
     #[prop(default = true)] include_docs: bool,
 ) -> impl IntoView {
     let current_user = use_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
+    let navigation = use_context::<crate::app::DelegatedNavigation>();
+    let features = use_context::<crate::app::Features>();
     let is_rag = use_context::<crate::app::IsRagEnabled>();
     let schema_enabled = crate::app::use_feature(|f| f.schema_registry);
     let learn_enabled = crate::app::use_feature(|f| f.learn);
@@ -417,8 +427,8 @@ fn SectionMenuItems(
             } else { ().into_any() }
         }}
         {move || {
-            if is_admin_user(current_user) {
-                view! { <li><a href="/admin/tokens">"Admin"</a></li> }.into_any()
+            if let Some(href) = admin_href(current_user, navigation, features) {
+                view! { <li><a href=href>"Admin"</a></li> }.into_any()
             } else { ().into_any() }
         }}
         {docs}
@@ -447,8 +457,14 @@ pub fn Layout(children: Children) -> impl IntoView {
     // no shared value that concurrent Suspense boundaries could race on.
     let path = Signal::derive(move || location.pathname.get());
     let layout_user = use_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
-    let has_context_sidebar =
-        Signal::derive(move || has_context_sidebar(&path.get(), is_admin_user(layout_user)));
+    let layout_navigation = use_context::<crate::app::DelegatedNavigation>();
+    let layout_features = use_context::<crate::app::Features>();
+    let has_context_sidebar = Signal::derive(move || {
+        has_context_sidebar(
+            &path.get(),
+            admin_href(layout_user, layout_navigation, layout_features).is_some(),
+        )
+    });
     provide_context(SharedNavbarGroups(Resource::new(
         || (),
         |_| get_navbar_groups(),
@@ -724,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn administration_navigation_is_only_for_administrators() {
+    fn administration_navigation_requires_admin_section_access() {
         assert!(has_context_sidebar("/admin/users", true));
         assert!(!has_context_sidebar("/admin/users", false));
         assert!(has_context_sidebar("/docs/handbook", false));

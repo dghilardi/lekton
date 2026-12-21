@@ -12,9 +12,7 @@ pub fn UserMenu() -> impl IntoView {
         .expect("UserMenu must be inside App")
         .0;
     let navigation = expect_context::<crate::app::DelegatedNavigation>().0;
-    let has_indexes = crate::app::use_feature(|f| f.search || f.rag || f.schema_registry);
-    let sources_enabled = crate::app::use_feature(|f| f.sources);
-    let feedback_enabled = crate::app::use_feature(|f| f.documentation_feedback);
+    let editor_enabled = crate::app::use_feature(|f| f.editor);
     let login_href = crate::components::use_login_href();
     let prompt_library_enabled = crate::app::use_feature(|f| f.prompt_library);
 
@@ -84,24 +82,8 @@ pub fn UserMenu() -> impl IntoView {
                                     </a>
                                 </li>
                                 }.into_any() } else { view! { <span></span> }.into_any() }}
-                                <Show when=move || !is_admin && navigation.get().is_some_and(|h| h.can_manage_access)>
-                                    <li><a href="/admin/users">"User Management"</a></li>
-                                    <li><a href="/admin/access-levels">"Access Levels"</a></li>
-                                </Show>
-                                <Show when=move || is_admin || navigation.get().is_some_and(|h| h.can_read_audit)>
-                                    <li><a href="/admin/audit">"Audit Log"</a></li>
-                                </Show>
-                                <Show when=move || !is_admin && navigation.get().is_some_and(|h| h.can_reindex) && has_indexes.get()>
-                                    <li><a href="/admin/rag">"Index Management"</a></li>
-                                </Show>
-                                <Show when=move || !is_admin && sources_enabled.get() && navigation.get().is_some_and(|h| h.can_manage_sources)>
-                                    <li><a href="/admin/sources">"Documentation Sources"</a></li>
-                                </Show>
-                                <Show when=move || !is_admin && navigation.get().is_some_and(|h| h.can_edit_pages)>
+                                <Show when=move || !is_admin && editor_enabled.get() && navigation.get().is_some_and(|h| h.can_edit_pages)>
                                     <li><a href="/edit">"Create Page"</a></li>
-                                </Show>
-                                <Show when=move || !is_admin && feedback_enabled.get() && navigation.get().is_some_and(|h| h.can_manage_feedback)>
-                                    <li><a href="/admin/documentation-feedback">"Documentation Feedback"</a></li>
                                 </Show>
                                 <li>
                                     <a href="/profile">

@@ -89,11 +89,15 @@ grants and enforces the policy, its existing admin requirement stays in effect.
 
 Search, RAG and schema reindex operations accept a global Platform Operator
 grant on both REST and Leptos. They reload the account and grants on each
-request. The account menu offers Index Management to
-operators when at least one index is enabled. Other admin sections stay
-restricted. Render the signed-in menu from the session alone. After hydration,
-load delegated links separately for the current reader. A slow or failed grant
-lookup must leave the account menu usable and keep delegated links hidden.
+request. Portal navigation shows **Admin** (pointing to the first allowed
+`/admin/*` section) and filters the administration sidebar to the sections the
+reader's live grants and enabled features permit (including **Indexes** for
+Platform Operators when at least one index is enabled). Pure global Content
+Managers keep **Create Page** in the account menu without an **Admin** link.
+Other admin sections stay restricted. Render the signed-in menu from the
+session alone. After hydration, load delegated navigation separately for the
+current reader. A slow or failed grant lookup must leave the account menu
+usable and keep delegated navigation hidden.
 Navigation hints never authorize a server operation.
 MongoDB stores a versioned set of grants per user in `role_assignments`,
 keyed by `user:<id>`. Replacements must match the current revision, starting
@@ -116,8 +120,9 @@ time and report concurrent edits as conflicts. Audit `users.manage_access`
 with assigned levels and flags before and after each requested change.
 Refusals omit the submitted changes.
 
-After hydration, show User Management and Access Levels in the account
-menu for scoped Access Administrators. Disable unsupported levels. Keep
+After hydration, show **Access Levels** and **Users** in the filtered
+administration sidebar (reachable via **Admin**) for scoped Access
+Administrators. Disable unsupported levels. Keep
 role controls, spending plans and writing flags exclusive to Super Admin.
 Offer deletion only on non-system levels the account controls. Never call
 the budget endpoints for delegates.
@@ -162,8 +167,8 @@ inside a user assignment. Return up to 25 records ordered by descending
 timestamp and MongoDB document ID. Keep `list_role_audit` restricted to
 role changes for existing clients.
 
-The account menu links to **Audit Log** at `/admin/audit` for eligible
-sessions. The panel shows UTC timestamps, actor, target, channel and
+The filtered administration sidebar links to **Audit Log** at `/admin/audit`
+for eligible sessions. The panel shows UTC timestamps, actor, target, channel and
 outcome. Readers can compare previous and proposed values. Selecting a
 request ID resets pagination and clears all other filters to include
 related actions such as the automatic grant on a newly created level.
@@ -356,7 +361,8 @@ grants and releases intact. A maintainer contact confers no permissions.
 
 #### Source registry navigation
 
-Gate the account menu and the direct route on the sources feature.
+Gate the **Sources** sidebar entry, the **Admin** landing target and the direct
+route on the sources feature.
 Mount the source panel only after a live navigation hint or administrator
 check. Do not fetch the user directory or render privileged controls for
 delegates. Server functions independently enforce permissions.

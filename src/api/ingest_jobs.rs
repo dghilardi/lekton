@@ -38,7 +38,7 @@ pub async fn submit(
             "documentation versioning is disabled on this instance".into(),
         ));
     }
-    let scopes = super::ingest::validate_token(
+    let token = super::ingest::validate_token(
         &context(&state),
         &request.service_token,
         &request.slug,
@@ -57,19 +57,18 @@ pub async fn submit(
     {
         return Err(AppError::BadRequest("Unknown or empty access level".into()));
     }
-    let actor = super::token_validation::resolve_service_token(
-        state.service_token_repo.as_ref(),
-        Some(&state.service_token),
-        &request.service_token,
-    )
-    .await?
-    .name;
     let queue = state
         .ingest_queue
         .as_ref()
         .ok_or_else(|| AppError::Internal("Import queue unavailable".into()))?;
     let job = queue
-        .enqueue(state.storage_client.as_ref(), request, actor, scopes)
+        .enqueue(
+            state.storage_client.as_ref(),
+            request,
+            token.name,
+            token.scopes,
+            Some(token.id.unwrap_or_else(|| "legacy".into())),
+        )
         .await?;
     let job = queue.wait(job).await?;
     let supported = headers
@@ -180,7 +179,7 @@ mod tests {
                 "service_token": "", "content": "", "slug": "doc", "title": "Doc",
                 "access_level": "developer", "service_owner": "team", "source_id": "source", "source_path": "doc.md"
             })).unwrap(),
-            actor: "ci".into(), scopes: vec![], staging_key: "staging/job-1".into(), worker: None,
+            actor: "ci".into(), actor_id: None, scopes: vec![], staging_key: "staging/job-1".into(), worker: None,
             attempts: 0, created_at: chrono::Utc::now(), result: None, error: None, expires_at: None,
         }
     }

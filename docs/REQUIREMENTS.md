@@ -158,7 +158,8 @@ grants on each page, including requests using filters or cursors.
 
 The `list_audit` server function returns role changes, user access
 assignments, access level catalog operations, administrative feedback
-events, source metadata operations and credential changes in a single timeline.
+events, source metadata operations, credential changes and CI document
+publications in a single timeline.
 Decode only explicitly supported actions. Exclude
 other actions until they have an explicit disclosure policy. Support
 exact filters by action type, actor ID, target user ID, target level name
@@ -183,6 +184,18 @@ request or unknown outcome requires reconciliation against the stored
 revision and grants. A missing outcome is never proof of success.
 The application exposes no update or deletion operations for audit events.
 There is no automatic expiration in this first release.
+
+CI document imports and non-dry-run syncs record a request and its outcome
+under the same request ID. Use the stable database service token ID as the
+actor, or `legacy` for the environment token, and record the source and release.
+An import records whether the page was saved or unchanged and whether indexing
+completed. A queued import also records the job ID and attempt. A sync records
+pending uploads, unchanged documents, archive candidates, and confirmed
+archive operations. Pending uploads stay distinct from successful imports.
+An unknown or missing outcome requires reconciliation against the stored
+job, document or release. Omit raw credentials, document bodies, hashes,
+request payloads and error messages. Chunk and embedding activity belongs
+to indexing telemetry.
 
 #### Audit of access levels
 

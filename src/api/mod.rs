@@ -22,6 +22,8 @@ pub mod pat;
 #[cfg(feature = "ssr")]
 pub mod prompts;
 #[cfg(feature = "ssr")]
+pub(crate) mod publication_audit;
+#[cfg(feature = "ssr")]
 pub mod rag;
 pub mod releases;
 #[cfg(feature = "ssr")]

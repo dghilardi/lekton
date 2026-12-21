@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- The Audit Log records CI document imports and syncs, including the service token ID, source, queued job outcomes, and counts of saved, unchanged, pending and archived pages.
+
 - Global Content Managers can create, edit and archive PDF documents through the upload form, for documents at levels they read. They reach it from **Upload Document** in the account menu, and **Edit** and **Archive** appear on those documents. They can link or summarize only PDFs they uploaded themselves or PDFs whose pages they can read. Saves are audited as `documents.edit` and archives as `documents.archive`; the Audit Log shows archives as **Archive page** under the **Pages** filter.
 
 - Prometheus metrics for the MCP server: calls, errors, latency and response size per tool, document reads, and the best score of each `search_documents` call to spot documentation gaps.

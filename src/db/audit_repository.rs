@@ -159,6 +159,45 @@ pub struct ContentEvent {
     pub outcome: Outcome,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicationOperation {
+    Ingest,
+    Sync,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicationCounts {
+    pub saved: usize,
+    pub unchanged: usize,
+    pub archived: usize,
+    pub pending_upload: usize,
+    pub archive_candidates: usize,
+    pub indexed: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Publication {
+    pub operation: PublicationOperation,
+    pub source_id: Option<String>,
+    pub release: Option<String>,
+    pub job_id: Option<String>,
+    pub attempt: Option<u32>,
+    pub counts: Option<PublicationCounts>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PublicationEvent {
+    #[serde(with = "crate::db::bson_datetime")]
+    pub timestamp: DateTime<Utc>,
+    pub request_id: String,
+    pub actor_id: String,
+    pub channel: Channel,
+    pub outcome: Outcome,
+    #[serde(flatten)]
+    pub details: AuditDetails,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuditEvent {
     #[serde(with = "crate::db::bson_datetime")]
@@ -250,6 +289,7 @@ pub enum AuditKind {
     Source,
     Credential,
     Content,
+    Publication,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -326,6 +366,8 @@ pub enum AuditDetails {
         #[serde(skip_serializing_if = "Option::is_none")]
         access_level: Option<String>,
     },
+    #[serde(rename = "documents.publish_ci")]
+    Publication { publication: Publication },
     // FeedbackAction supplies and validates the action tag for this whole family.
     #[serde(untagged)]
     Feedback {
@@ -378,6 +420,12 @@ pub trait AuditRepository: Send + Sync {
     async fn append_content(&self, _event: ContentEvent) -> Result<(), AppError> {
         Err(AppError::Database(
             "Content audit storage unavailable".into(),
+        ))
+    }
+
+    async fn append_publication(&self, _event: PublicationEvent) -> Result<(), AppError> {
+        Err(AppError::Internal(
+            "Publication audit is unavailable".into(),
         ))
     }
 
@@ -458,6 +506,14 @@ impl AuditRepository for MongoAuditRepository {
         Ok(())
     }
 
+    async fn append_publication(&self, event: PublicationEvent) -> Result<(), AppError> {
+        self.events
+            .clone_with_type::<PublicationEvent>()
+            .insert_one(event)
+            .await?;
+        Ok(())
+    }
+
     async fn role_history(
         &self,
         actor_id: Option<String>,
@@ -501,6 +557,7 @@ fn action_filter(kind: Option<AuditKind>) -> Result<bson::Document, AppError> {
         Some(AuditKind::Content) => {
             Ok(doc! {"action":{"$in":["documents.edit","documents.archive"]}})
         }
+        Some(AuditKind::Publication) => Ok(doc! {"action":"documents.publish_ci"}),
         Some(AuditKind::Feedback) | None => {
             let mut actions = Vec::new();
             if kind.is_none() {
@@ -513,6 +570,7 @@ fn action_filter(kind: Option<AuditKind>) -> Result<bson::Document, AppError> {
                         "credentials.manage",
                         "documents.edit",
                         "documents.archive",
+                        "documents.publish_ci",
                     ]
                     .map(bson::Bson::from),
                 );

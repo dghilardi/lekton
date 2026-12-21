@@ -7,6 +7,8 @@ use crate::error::AppError;
 /// the ingest, sync, prompt, schema, and asset handlers — each then applies the
 /// policy it needs (scope match, `can_write`, …).
 pub struct ResolvedServiceToken {
+    /// Stable database ID, absent for the environment token.
+    pub id: Option<String>,
     /// Scopes this token may act on. The legacy env token resolves to `["*"]`.
     pub scopes: Vec<String>,
     /// Whether the token may create/update content. Read access is implicit.
@@ -30,6 +32,7 @@ pub async fn resolve_service_token(
     if let Some(legacy) = legacy_token {
         if !legacy.is_empty() && raw_token == legacy {
             return Ok(ResolvedServiceToken {
+                id: None,
                 scopes: vec!["*".to_string()],
                 can_write: true,
                 name: "legacy".to_string(),
@@ -58,6 +61,7 @@ pub async fn resolve_service_token(
     }
 
     Ok(ResolvedServiceToken {
+        id: Some(token.id),
         scopes: token.allowed_scopes,
         can_write: token.can_write,
         name: token.name,

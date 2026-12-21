@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "ssr")]
 use crate::db::asset_repository::AssetRepository;
+#[cfg(feature = "ssr")]
+use crate::db::audit_repository::{Outcome, PublicationCounts, PublicationOperation};
 use crate::error::AppError;
 #[cfg(feature = "ssr")]
 use crate::rag::service::RagService;
@@ -104,7 +106,38 @@ pub async fn process_sync(
     storage: Option<&dyn crate::storage::client::StorageClient>,
     attachment_search: Option<&dyn crate::search::attachment_search::AttachmentSearchService>,
     legacy_token: Option<&str>,
+    request: SyncRequest,
+) -> Result<SyncResponse, AppError> {
+    let scopes =
+        validate_sync_token(service_token_repo, legacy_token, &request.service_token).await?;
+    process_authorized_sync(
+        repo,
+        release_repo,
+        search,
+        rag,
+        asset_repo,
+        storage,
+        attachment_search,
+        &scopes,
+        request,
+        &mut PublicationCounts::default(),
+    )
+    .await
+}
+
+#[cfg(feature = "ssr")]
+#[allow(clippy::too_many_arguments)]
+async fn process_authorized_sync(
+    repo: &dyn crate::db::repository::DocumentRepository,
+    release_repo: &dyn crate::db::release_repository::ReleaseRepository,
+    search: Option<&dyn SearchService>,
+    rag: Option<&dyn RagService>,
+    asset_repo: Option<&dyn AssetRepository>,
+    storage: Option<&dyn crate::storage::client::StorageClient>,
+    attachment_search: Option<&dyn crate::search::attachment_search::AttachmentSearchService>,
+    scopes: &[String],
     mut request: SyncRequest,
+    counts: &mut PublicationCounts,
 ) -> Result<SyncResponse, AppError> {
     use std::collections::HashMap;
 
@@ -120,13 +153,9 @@ pub async fn process_sync(
     // (content_hash, metadata_hash, source_path, is_latest, needs_reindex)
     type ServerDocInfo = (Option<String>, Option<String>, Option<String>, bool, bool);
 
-    // 1. Validate the service token and determine scopes
-    let scopes =
-        validate_sync_token(service_token_repo, legacy_token, &request.service_token).await?;
-
     // 2. Validate all request slugs fall within the token's scopes
     for entry in &request.documents {
-        if !scope_matches_any(&entry.slug, &scopes) {
+        if !scope_matches_any(&entry.slug, scopes) {
             return Err(AppError::Forbidden(format!(
                 "Token does not have access to slug '{}'",
                 entry.slug
@@ -173,7 +202,7 @@ pub async fn process_sync(
         .find_all_by_source_id_and_release(&request.source_id, request.release.as_deref())
         .await?
         .into_iter()
-        .filter(|doc| scope_matches_any(&doc.slug, &scopes))
+        .filter(|doc| scope_matches_any(&doc.slug, scopes))
     {
         if let Some(ref sp) = doc.source_path {
             server_by_source_path.insert(sp.clone(), doc.slug.clone());
@@ -290,6 +319,10 @@ pub async fn process_sync(
         }
     }
 
+    counts.pending_upload = to_upload.len();
+    counts.unchanged = unchanged.len();
+    counts.archive_candidates = to_archive.len();
+
     // 6. Archive missing docs if requested. Skipped under `dry_run`, which asks
     // for the plan only — `to_archive` is still reported so the caller can show
     // what would happen.
@@ -297,6 +330,7 @@ pub async fn process_sync(
         for slug in &to_archive {
             repo.set_archived(slug, request.release.as_deref(), true)
                 .await?;
+            counts.archived += 1;
             let archived_was_latest = server_by_slug
                 .get(slug)
                 .is_some_and(|(_, _, _, is_latest, _)| *is_latest);
@@ -357,7 +391,7 @@ pub async fn process_sync(
             .find_all_by_source_id_and_release(&request.source_id, None)
             .await?
             .into_iter()
-            .filter(|doc| scope_matches_any(&doc.slug, &scopes))
+            .filter(|doc| scope_matches_any(&doc.slug, scopes))
         {
             superseded_unversioned.push(doc.slug);
         }
@@ -396,6 +430,19 @@ pub(crate) async fn validate_sync_token(
     legacy_token: Option<&str>,
     raw_token: &str,
 ) -> Result<Vec<String>, AppError> {
+    Ok(
+        resolve_writable_token(service_token_repo, legacy_token, raw_token)
+            .await?
+            .scopes,
+    )
+}
+
+#[cfg(feature = "ssr")]
+async fn resolve_writable_token(
+    service_token_repo: &dyn crate::db::service_token_repository::ServiceTokenRepository,
+    legacy_token: Option<&str>,
+    raw_token: &str,
+) -> Result<crate::api::token_validation::ResolvedServiceToken, AppError> {
     let resolved = crate::api::token_validation::resolve_service_token(
         service_token_repo,
         legacy_token,
@@ -409,7 +456,7 @@ pub(crate) async fn validate_sync_token(
         ));
     }
 
-    Ok(resolved.scopes)
+    Ok(resolved)
 }
 
 /// Check if a slug matches any of the given scopes.
@@ -453,20 +500,48 @@ pub async fn sync_handler(
         )
         .await?;
     }
-    let response = process_sync(
+    let token = resolve_writable_token(
+        state.service_token_repo.as_ref(),
+        Some(&state.service_token),
+        &request.service_token,
+    )
+    .await?;
+    let audit = (!request.dry_run).then(|| {
+        crate::api::publication_audit::PublicationAudit::new(
+            state.audit_repo.as_ref(),
+            token.id.as_deref().unwrap_or("legacy"),
+            PublicationOperation::Sync,
+            &request.source_id,
+            request.release.as_deref(),
+        )
+    });
+    if let Some(audit) = &audit {
+        audit.request().await?;
+    }
+    let mut counts = PublicationCounts::default();
+    let response = process_authorized_sync(
         state.document_repo.as_ref(),
         state.release_repo.as_ref(),
-        state.service_token_repo.as_ref(),
         state.search_service.as_deref(),
         state.rag_service.as_deref(),
         Some(state.asset_repo.as_ref()),
         Some(state.storage_client.as_ref()),
         state.attachment_search_service.as_deref(),
-        Some(&state.service_token),
+        &token.scopes,
         request,
+        &mut counts,
     )
-    .await?;
-    Ok(axum::Json(response))
+    .await;
+    if let Some(audit) = audit {
+        let outcome = match &response {
+            Ok(_) => Outcome::Applied,
+            Err(AppError::Forbidden(_)) if counts.archived == 0 => Outcome::Denied,
+            Err(AppError::BadRequest(_)) if counts.archived == 0 => Outcome::Rejected,
+            Err(_) => Outcome::Unknown,
+        };
+        audit.finish(outcome, Some(counts)).await;
+    }
+    Ok(axum::Json(response?))
 }
 
 #[cfg(test)]

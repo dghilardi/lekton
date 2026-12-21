@@ -110,10 +110,9 @@ pub async fn process_ingest(
     ctx: &IngestContext<'_>,
     request: IngestRequest,
 ) -> Result<ProcessIngestOutcome, AppError> {
-    let scopes =
+    let token =
         validate_token(ctx, &request.service_token, &request.slug, &request.content).await?;
-    let actor = resolve_token_name(ctx, &request.service_token).await;
-    process_authorized_ingest(ctx, request, &actor, &scopes).await
+    process_authorized_ingest(ctx, request, &token.name, &token.scopes).await
 }
 
 /// Called only after the queue has authenticated and authorized the upload.
@@ -712,14 +711,14 @@ fn warn_about_summary(slug: &str, summary: Option<&str>) {
 /// `content` is the document body: every asset it links must also be inside
 /// the token's scopes, because a document's references grant its readers
 /// access to those assets. Pass `""` when only re-authenticating a caller.
-/// Returns the token's scopes.
+/// Returns the authorizing service token.
 #[cfg(feature = "ssr")]
 pub(crate) async fn validate_token(
     ctx: &IngestContext<'_>,
     raw_token: &str,
     slug: &str,
     content: &str,
-) -> Result<Vec<String>, AppError> {
+) -> Result<crate::api::token_validation::ResolvedServiceToken, AppError> {
     let resolved = crate::api::token_validation::resolve_service_token(
         ctx.service_token_repo,
         ctx.legacy_token,
@@ -748,22 +747,7 @@ pub(crate) async fn validate_token(
         )));
     }
 
-    Ok(resolved.scopes)
-}
-
-/// Resolve the human-readable name for the token used in this request.
-#[cfg(feature = "ssr")]
-async fn resolve_token_name(ctx: &IngestContext<'_>, raw_token: &str) -> String {
-    if let Some(legacy) = ctx.legacy_token {
-        if !legacy.is_empty() && raw_token == legacy {
-            return "legacy".to_string();
-        }
-    }
-    let hash = crate::auth::token_service::TokenService::hash_token(raw_token);
-    match ctx.service_token_repo.find_by_hash(&hash).await {
-        Ok(Some(token)) => token.name,
-        _ => "unknown".to_string(),
-    }
+    Ok(resolved)
 }
 
 /// The S3 key holding a document's markdown body.
@@ -825,7 +809,32 @@ pub async fn ingest_handler(
         legacy_token: Some(&state.service_token),
     };
 
-    let outcome = process_ingest(&ctx, request).await?;
+    let token = validate_token(
+        &ctx,
+        &request.service_token,
+        &request.slug,
+        &request.content,
+    )
+    .await?;
+    let audit = crate::api::publication_audit::PublicationAudit::new(
+        state.audit_repo.as_ref(),
+        token.id.as_deref().unwrap_or("legacy"),
+        crate::db::audit_repository::PublicationOperation::Ingest,
+        &request.source_id,
+        request.release.as_deref(),
+    );
+    audit.request().await?;
+    let result = process_authorized_ingest(&ctx, request, &token.name, &token.scopes).await;
+    use crate::db::audit_repository::Outcome;
+    match &result {
+        Ok(done) => {
+            audit
+                .finish(Outcome::Applied, Some((&done.response).into()))
+                .await
+        }
+        Err(_) => audit.finish(Outcome::Unknown, None).await,
+    }
+    let outcome = result?;
 
     spawn_attachment_acl_recompute(
         state.rag_service.clone(),

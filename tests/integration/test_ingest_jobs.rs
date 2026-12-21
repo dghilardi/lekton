@@ -181,6 +181,27 @@ async fn imports_survive_http_timeouts_and_are_polled_with_scope_checks() {
         .await;
     response.assert_status_ok();
     assert_eq!(response.json::<serde_json::Value>()["state"], "succeeded");
+    let audit = env.db.collection::<mongodb::bson::Document>("audit_events");
+    let job_filter = mongodb::bson::doc! {
+        "action": "documents.publish_ci", "publication.job_id": id, "actor_id": "legacy",
+    };
+    assert_eq!(audit.count_documents(job_filter.clone()).await.unwrap(), 2);
+    let completion = audit
+        .find_one(mongodb::bson::doc! {
+            "publication.job_id": id, "outcome": "applied", "publication.counts.saved": 1,
+            "publication.attempt": i64::from(finished.attempts),
+        })
+        .await
+        .unwrap()
+        .expect("record the completed recovery attempt");
+    assert!(audit
+        .find_one(mongodb::bson::doc! {
+            "publication.job_id": id, "outcome": "requested",
+            "request_id": completion.get_str("request_id").unwrap(),
+        })
+        .await
+        .unwrap()
+        .is_some());
     assert!(
         !env.repo
             .find_by_slug("queue/doc")
@@ -215,20 +236,28 @@ async fn imports_survive_http_timeouts_and_are_polled_with_scope_checks() {
             env.storage.as_ref(),
             next.clone(),
             "ci".into(),
-            vec!["*".into()]
+            vec!["*".into()],
+            None,
         ),
         queue.enqueue(
             env.storage.as_ref(),
             next.clone(),
             "ci".into(),
-            vec!["*".into()]
+            vec!["*".into()],
+            None,
         ),
     );
     let first = left.unwrap();
     assert_eq!(first.id, right.unwrap().id);
     next.content = "# Later revision".into();
     let second = queue
-        .enqueue(env.storage.as_ref(), next, "ci".into(), vec!["*".into()])
+        .enqueue(
+            env.storage.as_ref(),
+            next,
+            "ci".into(),
+            vec!["*".into()],
+            None,
+        )
         .await
         .unwrap();
     assert_ne!(first.id, second.id);
@@ -316,7 +345,13 @@ async fn imports_survive_http_timeouts_and_are_polled_with_scope_checks() {
     request.slug = "queue/hanging-read".into();
     request.source_path = "hanging-read.md".into();
     let queued = deadline_queue
-        .enqueue(env.storage.as_ref(), request, "ci".into(), vec!["*".into()])
+        .enqueue(
+            env.storage.as_ref(),
+            request,
+            "ci".into(),
+            vec!["*".into()],
+            None,
+        )
         .await
         .unwrap();
     let mut worker_state = env.app_state.clone();

@@ -127,6 +127,8 @@ async fn sync_identifies_docs_to_archive() {
 
 #[tokio::test]
 async fn sync_archive_missing_sets_flag() {
+    use lekton::db::audit_repository::{AuditDetails, AuditFilter, AuditKind, Outcome};
+
     let env = common::TestEnv::start().await;
     let server = env.server();
 
@@ -141,17 +143,37 @@ async fn sync_archive_missing_sets_flag() {
     let doc = env.repo.find_by_slug(&slug_keep).await.unwrap().unwrap();
     let hash = doc.content_hash.unwrap();
 
+    let token = env
+        .create_service_token("docs-ci", vec!["*".into()], true)
+        .await;
+    let mut request = serde_json::json!({
+        "service_token": token,
+        "source_id": "test-source",
+        "documents": [
+            { "slug": slug_keep, "source_path": format!("docs/{}.md", slug_keep), "content_hash": hash }
+        ],
+        "archive_missing": true,
+        "dry_run": true
+    });
     server
         .post("/api/v1/sync")
-        .json(&serde_json::json!({
-            "service_token": "test-token",
-            "source_id": "test-source",
-            "documents": [
-                { "slug": slug_keep, "source_path": format!("docs/{}.md", slug_keep), "content_hash": hash }
-            ],
-            "archive_missing": true
-        }))
-        .await;
+        .json(&request)
+        .await
+        .assert_status_ok();
+    assert!(
+        !env.repo
+            .find_by_slug(&slug_archive)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_archived
+    );
+    request["dry_run"] = false.into();
+    server
+        .post("/api/v1/sync")
+        .json(&request)
+        .await
+        .assert_status_ok();
 
     // Verify archived flag
     let archived = env.repo.find_by_slug(&slug_archive).await.unwrap().unwrap();
@@ -159,6 +181,40 @@ async fn sync_archive_missing_sets_flag() {
 
     let kept = env.repo.find_by_slug(&slug_keep).await.unwrap().unwrap();
     assert!(!kept.is_archived, "Kept doc should not be archived");
+
+    let events = env
+        .app_state
+        .audit_repo
+        .history(
+            AuditFilter {
+                kind: Some(AuditKind::Publication),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(events.len(), 6, "two ingests and one real sync");
+    let applied = &events[0];
+    let requested = &events[1];
+    assert_eq!(requested.outcome, Outcome::Requested);
+    assert_eq!(applied.outcome, Outcome::Applied);
+    assert_eq!(applied.request_id, requested.request_id);
+    assert!(uuid::Uuid::parse_str(&applied.actor_id).is_ok());
+    assert_eq!(applied.actor_id, requested.actor_id);
+    let AuditDetails::Publication { publication } = &applied.details else {
+        panic!("expected publication details");
+    };
+    assert_eq!(publication.source_id.as_deref(), Some("test-source"));
+    let counts = publication.counts.unwrap();
+    assert_eq!(
+        (counts.unchanged, counts.archived, counts.archive_candidates),
+        (1, 1, 1)
+    );
+    let encoded = serde_json::to_string(&events).unwrap();
+    assert!(!encoded.contains(request["service_token"].as_str().unwrap()));
+    assert!(!encoded.contains("docs-ci"));
 }
 
 #[tokio::test]

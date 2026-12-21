@@ -8,9 +8,11 @@ use uuid::Uuid;
 
 use crate::{
     api::ingest::{process_authorized_ingest, spawn_attachment_acl_recompute, IngestContext},
+    api::publication_audit::PublicationAudit,
     app::AppState,
     config::IngestConfig,
     db::{
+        audit_repository::{Outcome, PublicationOperation},
         ingest_job_repository::{IngestJob, IngestJobRepository, IngestJobState},
         models::IngestRequest,
     },
@@ -46,6 +48,7 @@ impl IngestQueue {
         mut request: IngestRequest,
         actor: String,
         scopes: Vec<String>,
+        actor_id: Option<String>,
     ) -> Result<IngestJob, AppError> {
         request.service_token.clear();
         // Include all request fields (content, metadata, source and release), but
@@ -68,6 +71,7 @@ impl IngestQueue {
             state: IngestJobState::Queued,
             request,
             actor,
+            actor_id,
             scopes,
             staging_key: staging_key.clone(),
             worker: None,
@@ -177,6 +181,15 @@ impl IngestQueue {
             return Ok(());
         };
         tracing::info!(job_id = %job.id, slug = %job.request.slug, attempt = job.attempts, "Processing document import");
+        let audit = PublicationAudit::new(
+            state.audit_repo.as_ref(),
+            job.actor_id.as_deref().unwrap_or("unknown"),
+            PublicationOperation::Ingest,
+            &job.request.source_id,
+            job.request.release.as_deref(),
+        )
+        .for_job(&job.id, job.attempts);
+        audit.request().await?;
         let result = timeout(
             Duration::from_secs(self.config.job_timeout_seconds),
             async {
@@ -239,6 +252,10 @@ impl IngestQueue {
         job.expires_at =
             Some(Utc::now() + chrono::Duration::days(i64::from(self.config.retention_days)));
         self.repository.finish(&job).await?;
+        match &job.result {
+            Some(response) => audit.finish(Outcome::Applied, Some(response.into())).await,
+            None => audit.finish(Outcome::Unknown, None).await,
+        }
         // Durable completion comes first. A failed delete is harmless; lifecycle
         // rules can clean up leftover staging objects after the recovery window.
         match timeout(

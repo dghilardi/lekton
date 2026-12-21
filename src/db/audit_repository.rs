@@ -130,6 +130,33 @@ pub struct CredentialEvent {
     pub outcome: Outcome,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentOperation {
+    Create,
+    Update,
+}
+
+/// A hand-authored page saved from the editor. Keep titles and bodies out:
+/// only the slug and the access level the page ends up with.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ContentEvent {
+    #[serde(with = "crate::db::bson_datetime")]
+    pub timestamp: DateTime<Utc>,
+    pub request_id: String,
+    pub actor_id: String,
+    pub channel: Channel,
+    pub action: Permission,
+    /// Unknown when the caller may not edit pages at all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<ContentOperation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access_level: Option<String>,
+    pub outcome: Outcome,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuditEvent {
     #[serde(with = "crate::db::bson_datetime")]
@@ -218,6 +245,7 @@ pub enum AuditKind {
     Feedback,
     Source,
     Credential,
+    Content,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -278,6 +306,15 @@ pub enum AuditDetails {
         #[serde(skip_serializing_if = "Option::is_none")]
         target_user_id: Option<String>,
     },
+    #[serde(rename = "documents.edit")]
+    Content {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        operation: Option<ContentOperation>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        slug: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        access_level: Option<String>,
+    },
     // FeedbackAction supplies and validates the action tag for this whole family.
     #[serde(untagged)]
     Feedback {
@@ -324,6 +361,12 @@ pub trait AuditRepository: Send + Sync {
     async fn append_credential(&self, _event: CredentialEvent) -> Result<(), AppError> {
         Err(AppError::Database(
             "Credential audit storage unavailable".into(),
+        ))
+    }
+
+    async fn append_content(&self, _event: ContentEvent) -> Result<(), AppError> {
+        Err(AppError::Database(
+            "Content audit storage unavailable".into(),
         ))
     }
 
@@ -396,6 +439,14 @@ impl AuditRepository for MongoAuditRepository {
         Ok(())
     }
 
+    async fn append_content(&self, event: ContentEvent) -> Result<(), AppError> {
+        self.events
+            .clone_with_type::<ContentEvent>()
+            .insert_one(event)
+            .await?;
+        Ok(())
+    }
+
     async fn role_history(
         &self,
         actor_id: Option<String>,
@@ -436,6 +487,7 @@ fn action_filter(kind: Option<AuditKind>) -> Result<bson::Document, AppError> {
         Some(AuditKind::Catalog) => Ok(doc! {"action":"access_levels.manage"}),
         Some(AuditKind::Source) => Ok(doc! {"action":"sources.manage"}),
         Some(AuditKind::Credential) => Ok(doc! {"action":"credentials.manage"}),
+        Some(AuditKind::Content) => Ok(doc! {"action":"documents.edit"}),
         Some(AuditKind::Feedback) | None => {
             let mut actions = Vec::new();
             if kind.is_none() {
@@ -446,6 +498,7 @@ fn action_filter(kind: Option<AuditKind>) -> Result<bson::Document, AppError> {
                         "access_levels.manage",
                         "sources.manage",
                         "credentials.manage",
+                        "documents.edit",
                     ]
                     .map(bson::Bson::from),
                 );
@@ -736,6 +789,70 @@ mod tests {
             "channel": "web", "outcome": "applied", "action": "sources.manage", "operation": "promote",
         };
         assert!(bson::deserialize_from_document::<AuditRecord>(bad).is_err());
+    }
+
+    #[test]
+    fn content_events_round_trip_without_titles_or_bodies() {
+        assert_eq!(
+            action_filter(Some(AuditKind::Content)).unwrap(),
+            bson::doc! {"action": "documents.edit"}
+        );
+        let all = action_filter(None).unwrap();
+        let all = all
+            .get_document("action")
+            .unwrap()
+            .get_array("$in")
+            .unwrap();
+        assert!(all.contains(&bson::Bson::from("documents.edit")));
+
+        let event = ContentEvent {
+            timestamp: DateTime::from_timestamp_millis(42).unwrap(),
+            request_id: "r1".into(),
+            actor_id: "alice".into(),
+            channel: Channel::Web,
+            action: Permission::DocumentsEdit,
+            operation: Some(ContentOperation::Create),
+            slug: Some("guides/setup".into()),
+            access_level: Some("internal".into()),
+            outcome: Outcome::Applied,
+        };
+        let mut row = bson::serialize_to_document(&event).unwrap();
+        assert_eq!(
+            row,
+            bson::doc! {
+                "timestamp": bson::DateTime::from_millis(42), "request_id": "r1",
+                "actor_id": "alice", "channel": "web", "action": "documents.edit",
+                "operation": "create", "slug": "guides/setup",
+                "access_level": "internal", "outcome": "applied",
+            }
+        );
+        row.insert("title", "Secret plans");
+        let record: AuditRecord = bson::deserialize_from_document(row).unwrap();
+        let json = serde_json::to_value(&record).unwrap();
+        assert!(json.get("title").is_none());
+        assert!(matches!(
+            serde_json::from_value::<AuditRecord>(json).unwrap().details,
+            AuditDetails::Content {
+                operation: Some(ContentOperation::Create),
+                slug: Some(slug),
+                access_level: Some(level),
+            } if slug == "guides/setup" && level == "internal"
+        ));
+
+        // A refusal before the page is known carries only the action.
+        let denied = bson::doc! {
+            "timestamp": bson::DateTime::now(), "request_id": "r", "actor_id": "a",
+            "channel": "web", "outcome": "denied", "action": "documents.edit",
+        };
+        let record: AuditRecord = bson::deserialize_from_document(denied).unwrap();
+        assert!(matches!(
+            record.details,
+            AuditDetails::Content {
+                operation: None,
+                slug: None,
+                access_level: None
+            }
+        ));
     }
 
     #[test]

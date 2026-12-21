@@ -9,6 +9,7 @@ async fn upload_image_success() {
     let user = env
         .create_test_user("upload-user", "upload@test.com", false)
         .await;
+    env.grant_content_manager("upload-user").await;
 
     // Create a minimal 1x1 PNG
     let png_bytes: Vec<u8> = vec![
@@ -59,6 +60,7 @@ async fn upload_rejects_non_image() {
     let user = env
         .create_test_user("upload-user", "upload@test.com", false)
         .await;
+    env.grant_content_manager("upload-user").await;
 
     let form = MultipartForm::new().add_part(
         "file",
@@ -83,6 +85,7 @@ async fn upload_missing_file_field() {
     let user = env
         .create_test_user("upload-user", "upload@test.com", false)
         .await;
+    env.grant_content_manager("upload-user").await;
 
     let form = MultipartForm::new().add_part(
         "wrong_field",
@@ -124,6 +127,7 @@ async fn upload_rejects_disguised_html_extension() {
     let user = env
         .create_test_user("upload-user", "upload@test.com", false)
         .await;
+    env.grant_content_manager("upload-user").await;
 
     let form = MultipartForm::new().add_part(
         "file",
@@ -148,6 +152,7 @@ async fn serve_image_returns_correct_content_type() {
     let user = env
         .create_test_user("upload-user", "upload@test.com", false)
         .await;
+    env.grant_content_manager("upload-user").await;
 
     // Upload a PNG
     let png_bytes: Vec<u8> = vec![
@@ -203,6 +208,7 @@ async fn serve_svg_forces_attachment_disposition() {
     let user = env
         .create_test_user("upload-user", "upload@test.com", false)
         .await;
+    env.grant_content_manager("upload-user").await;
 
     let form = MultipartForm::new().add_part(
         "file",

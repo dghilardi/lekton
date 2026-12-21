@@ -97,6 +97,9 @@ pub fn UserMenu() -> impl IntoView {
                                 <Show when=move || !is_admin && sources_enabled.get() && navigation.get().is_some_and(|h| h.can_manage_sources)>
                                     <li><a href="/admin/sources">"Documentation Sources"</a></li>
                                 </Show>
+                                <Show when=move || !is_admin && navigation.get().is_some_and(|h| h.can_edit_pages)>
+                                    <li><a href="/edit">"Create Page"</a></li>
+                                </Show>
                                 <Show when=move || !is_admin && feedback_enabled.get() && navigation.get().is_some_and(|h| h.can_manage_feedback)>
                                     <li><a href="/admin/documentation-feedback">"Documentation Feedback"</a></li>
                                 </Show>

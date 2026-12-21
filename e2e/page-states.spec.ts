@@ -46,7 +46,7 @@ test.describe('Page states', () => {
     const editor = await page.goto('/edit/some-page');
     expect(editor?.status()).toBe(403);
     await expect(page.getByRole('heading', { level: 1, name: "You don't have access to this page" })).toBeVisible();
-    await expect(page.locator('main')).toContainText('Editing pages is limited to administrators');
+    await expect(page.locator('main')).toContainText('Editing pages is limited to administrators and Content Managers');
 
     await page.goto('/admin/users');
     await expect(page.getByRole('heading', { level: 1, name: "You don't have access to this page" })).toBeVisible();

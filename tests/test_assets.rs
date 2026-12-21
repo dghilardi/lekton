@@ -327,6 +327,7 @@ async fn editor_upload_creates_asset() {
     let user = env
         .create_test_user("u1", "editor@example.com", false)
         .await;
+    env.grant_content_manager("u1").await;
 
     let png_bytes: Vec<u8> = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -389,6 +390,7 @@ async fn editor_upload_serves_correctly() {
     let user = env
         .create_test_user("u2", "editor2@example.com", false)
         .await;
+    env.grant_content_manager("u2").await;
 
     let content = b"test file content";
     let form = MultipartForm::new().add_part(
@@ -428,6 +430,7 @@ async fn editor_upload_missing_file_field() {
     let user = env
         .create_test_user("u3", "editor3@example.com", false)
         .await;
+    env.grant_content_manager("u3").await;
 
     let form = MultipartForm::new().add_text("wrong_field", "some data");
 

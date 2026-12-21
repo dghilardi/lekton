@@ -310,6 +310,7 @@ pub fn DocPage() -> impl IntoView {
                         let has_tags = !data.tags.is_empty();
                         let tags = data.tags.clone();
                         let current_user = use_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
+                        let navigation = expect_context::<crate::app::DelegatedNavigation>().0;
                         let editor_enabled = crate::app::use_feature(|f| f.editor);
                         let upload_enabled = crate::app::use_feature(|f| f.document_upload);
                         let is_admin = move || {
@@ -324,8 +325,12 @@ pub fn DocPage() -> impl IntoView {
                         // upload form, hand-made docs use the markdown editor, and
                         // externally-managed (sync) docs are read-only (no button).
                         let can_edit_upload = move || upload_enabled.get() && is_admin() && is_upload_doc;
+                        // Content Managers edit hand-authored pages; the server checks levels.
+                        let can_edit_pages = move || {
+                            is_admin() || navigation.get().is_some_and(|h| h.can_edit_pages)
+                        };
                         let can_edit = move || {
-                            editor_enabled.get() && is_admin() && !is_upload_doc && !is_sync_doc
+                            editor_enabled.get() && can_edit_pages() && !is_upload_doc && !is_sync_doc
                         };
                         let edit_href = format!("/edit/{current_slug}");
                         let upload_edit_href = format!("/admin/upload?edit={current_slug}");

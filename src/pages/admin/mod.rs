@@ -213,7 +213,7 @@ fn AdminSettingsContent(section: String, admin: bool) -> impl IntoView {
         "navigation" => "Arrange the documentation navigation: order, nesting, and visibility.",
         "css" => "Inject custom CSS to tune the portal's theme and branding at runtime.",
         "access-levels" => "Manage content access levels and their inheritance hierarchy.",
-        "audit" => "Review role, access, feedback, source and token changes. Select a request ID to see related events. Only Applied confirms success.",
+        "audit" => "Review role, access, feedback, source, token and page changes. Select a request ID to see related events. Only Applied confirms success.",
         "users" => "Assign access levels and permissions to registered users.",
         "ai-usage" => "Who is spending on AI features, and how much.",
         "rag" => "Rebuild derived search and retrieval indexes from the canonical document store.",

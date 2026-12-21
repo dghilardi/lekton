@@ -75,19 +75,20 @@ fn incomplete_release_documents(
         .collect()
 }
 
+/// The refusal names no slug: the documents are read from the server, for a
+/// source the caller merely named.
 #[cfg(feature = "ssr")]
-fn ensure_documents_in_scope(
+pub(crate) fn ensure_documents_in_scope(
     documents: &[crate::db::models::Document],
     scopes: &[String],
 ) -> Result<(), AppError> {
-    if let Some(document) = documents
+    if documents
         .iter()
-        .find(|document| !crate::api::sync::scope_matches_any(&document.slug, scopes))
+        .any(|document| !crate::api::sync::scope_matches_any(&document.slug, scopes))
     {
-        return Err(AppError::Forbidden(format!(
-            "Token does not have access to slug '{}'",
-            document.slug
-        )));
+        return Err(AppError::Forbidden(
+            "Token scopes do not cover every document of this source".into(),
+        ));
     }
     Ok(())
 }
@@ -108,6 +109,12 @@ pub async fn process_finalize_release(
     )
     .await?;
 
+    // A release is source-wide: the first one archives the source's unversioned
+    // set and makes every later sync of it name a release. So the token has to
+    // cover the whole source, and is checked before anything is written.
+    let source_documents = repo.find_all_by_source_id(&request.source_id).await?;
+    ensure_documents_in_scope(&source_documents, &scopes)?;
+
     let staged = release_repo
         .find(&request.source_id, &request.release)
         .await?
@@ -118,15 +125,14 @@ pub async fn process_finalize_release(
             ))
         })?;
 
-    if let Some(expectation) = staged
+    if staged
         .expected_documents
         .iter()
-        .find(|expectation| !crate::api::sync::scope_matches_any(&expectation.slug, &scopes))
+        .any(|expectation| !crate::api::sync::scope_matches_any(&expectation.slug, &scopes))
     {
-        return Err(AppError::Forbidden(format!(
-            "Token does not have access to slug '{}'",
-            expectation.slug
-        )));
+        return Err(AppError::Forbidden(
+            "Token scopes do not cover every document of this release".into(),
+        ));
     }
 
     let documents = repo
@@ -160,14 +166,12 @@ pub async fn process_finalize_release(
     // were meant to replace them failed.
     let mut superseded_unversioned = Vec::new();
     if is_first_release {
-        let unversioned = repo
-            .find_all_by_source_id_and_release(&request.source_id, None)
-            .await?;
-        ensure_documents_in_scope(&unversioned, &scopes)?;
-        for document in unversioned {
-            if document.is_archived {
-                continue;
-            }
+        // Only what the scope check above covered: nothing after `finalize` may
+        // fail on scopes, or the release would stay published halfway.
+        for document in source_documents
+            .into_iter()
+            .filter(|document| document.release.is_none())
+        {
             repo.set_archived(&document.slug, None, true).await?;
             superseded_unversioned.push(document.slug);
         }
@@ -633,9 +637,10 @@ mod tests {
             document("other/private", "2.0.0", "b"),
         ];
 
+        // Refused without naming the page, which was read from the server.
         assert!(matches!(
             ensure_documents_in_scope(&documents, &["team/*".to_string()]),
-            Err(AppError::Forbidden(message)) if message.contains("other/private")
+            Err(AppError::Forbidden(message)) if !message.contains("other/private")
         ));
         assert!(ensure_documents_in_scope(&documents, &["*".to_string()]).is_ok());
     }

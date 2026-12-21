@@ -833,3 +833,240 @@ async fn a_reindex_clear_does_not_match_after_archiving_or_promotion() {
         .unwrap();
     assert!(promoted.is_latest && promoted.needs_reindex);
 }
+
+// ── Token scopes ─────────────────────────────────────────────────────────────
+//
+// The source is only named by the caller, and a release is source-wide: the
+// alias, the unversioned set a first release supersedes, and whether the source
+// demands `--version` from then on.
+
+/// A page of `source_id` in `release` (`None`: the unversioned bucket).
+fn source_doc(source_id: &str, slug: &str, release: Option<&str>, content_hash: &str) -> Document {
+    Document {
+        source_id: Some(source_id.to_string()),
+        release: release.map(str::to_string),
+        is_latest: release.is_none(),
+        ..hashed_doc(slug, "unused", content_hash)
+    }
+}
+
+async fn sync_release_as(
+    env: &common::TestEnv,
+    token: &str,
+    source_id: &str,
+    release: &str,
+    slug: &str,
+    dry_run: bool,
+) -> Result<lekton::api::sync::SyncResponse, lekton::error::AppError> {
+    lekton::api::sync::process_sync(
+        env.repo.as_ref(),
+        env.release_repo.as_ref(),
+        env.service_token_repo.as_ref(),
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("test-token"),
+        lekton::api::sync::SyncRequest {
+            service_token: token.to_string(),
+            source_id: source_id.to_string(),
+            documents: vec![lekton::api::sync::SyncDocumentEntry {
+                source_path: format!("{slug}.md"),
+                slug: slug.to_string(),
+                content_hash: "sha-new".to_string(),
+                metadata_hash: None,
+                legacy_slug: None,
+            }],
+            archive_missing: false,
+            release: Some(release.to_string()),
+            dry_run,
+        },
+    )
+    .await
+}
+
+async fn finalize_as(
+    env: &common::TestEnv,
+    token: &str,
+    source_id: &str,
+    release: &str,
+) -> Result<lekton::api::releases::FinalizeReleaseResponse, lekton::error::AppError> {
+    lekton::api::releases::process_finalize_release(
+        env.repo.as_ref(),
+        env.release_repo.as_ref(),
+        env.service_token_repo.as_ref(),
+        Some("test-token"),
+        lekton::api::releases::FinalizeReleaseRequest {
+            service_token: token.to_string(),
+            source_id: source_id.to_string(),
+            release: release.to_string(),
+        },
+    )
+    .await
+}
+
+async fn promote_as(
+    env: &common::TestEnv,
+    token: &str,
+    source_id: &str,
+    release: &str,
+) -> Result<(lekton::api::releases::PromoteReleaseResponse, Vec<String>), lekton::error::AppError> {
+    lekton::api::releases::process_promote_release(
+        env.repo.as_ref(),
+        env.release_repo.as_ref(),
+        env.service_token_repo.as_ref(),
+        Some("test-token"),
+        lekton::api::releases::PromoteReleaseRequest {
+            service_token: token.to_string(),
+            source_id: source_id.to_string(),
+            release: release.to_string(),
+        },
+    )
+    .await
+}
+
+fn assert_generic_refusal(err: &lekton::error::AppError, server_side_slug: &str) {
+    assert!(
+        matches!(err, lekton::error::AppError::Forbidden(_)),
+        "expected a refusal, got: {err}"
+    );
+    assert!(
+        !err.to_string().contains(server_side_slug),
+        "the refusal disclosed a slug read from the server: {err}"
+    );
+}
+
+/// Finalizing a first release archives the source's unversioned pages and
+/// makes the source demand `--version`. A token not covering the source must
+/// be refused before anything is published, not after the release is final.
+#[tokio::test]
+async fn finalizing_needs_a_token_covering_the_whole_source() {
+    let env = common::TestEnv::start().await;
+
+    env.repo
+        .create_or_update(source_doc("team-b", "team-b/guide", None, "sha-b"))
+        .await
+        .unwrap();
+    // A release of team-b's source holding only team A's pages.
+    env.release_repo
+        .stage("team-b", "1.0.0", &[expectation("team-a/page", "sha-a")])
+        .await
+        .unwrap();
+    env.repo
+        .create_or_update(source_doc("team-b", "team-a/page", Some("1.0.0"), "sha-a"))
+        .await
+        .unwrap();
+    let team_a = env
+        .create_service_token("team-a", vec!["team-a/*".to_string()], true)
+        .await;
+
+    let err = finalize_as(&env, &team_a, "team-b", "1.0.0")
+        .await
+        .expect_err("team A's scopes do not cover team-b's source");
+
+    assert_generic_refusal(&err, "team-b/guide");
+    assert!(
+        !env.release_repo.is_release_managed("team-b").await.unwrap(),
+        "a refused finalization must not leave the release published"
+    );
+    assert_eq!(env.release_repo.latest("team-b").await.unwrap(), None);
+    let guide = env
+        .repo
+        .find_all_by_slug("team-b/guide")
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert!(!guide.is_archived);
+
+    // A broad CI token still covers any source.
+    let response = finalize_as(&env, "test-token", "team-b", "1.0.0")
+        .await
+        .expect("a `*` token covers every source");
+    assert_eq!(
+        response.superseded_unversioned,
+        vec!["team-b/guide".to_string()]
+    );
+}
+
+/// Staging replaces the manifest a tag is finalized against, so it takes the
+/// same coverage as finalizing: otherwise a token could rewrite a release
+/// another team is preparing. A dry run answers the same, so a preview never
+/// promises a sync the server would refuse.
+#[tokio::test]
+async fn staging_a_release_needs_a_token_covering_the_whole_source() {
+    let env = common::TestEnv::start().await;
+
+    env.repo
+        .create_or_update(source_doc("team-b", "team-b/guide", Some("2.0.0"), "sha-b"))
+        .await
+        .unwrap();
+    let manifest = [expectation("team-b/guide", "sha-b")];
+    env.release_repo
+        .stage("team-b", "2.0.0", &manifest)
+        .await
+        .unwrap();
+    let team_a = env
+        .create_service_token("team-a", vec!["team-a/*".to_string()], true)
+        .await;
+
+    for dry_run in [true, false] {
+        let err = sync_release_as(&env, &team_a, "team-b", "2.0.0", "team-a/page", dry_run)
+            .await
+            .expect_err("team A's scopes do not cover team-b's source");
+        assert_generic_refusal(&err, "team-b/guide");
+    }
+    assert_eq!(
+        env.release_repo
+            .find("team-b", "2.0.0")
+            .await
+            .unwrap()
+            .expect("still staged")
+            .expected_documents,
+        manifest,
+        "a refused sync must leave the staged manifest alone"
+    );
+
+    // Covering the source is enough; no broad token is needed.
+    let team_b = env
+        .create_service_token("team-b", vec!["team-b/*".to_string()], true)
+        .await;
+    sync_release_as(&env, &team_b, "team-b", "2.0.0", "team-b/guide", false)
+        .await
+        .expect("team B covers its own source");
+    // A source without pages is free, so a new source needs no setup.
+    sync_release_as(&env, &team_a, "new-source", "1.0.0", "team-a/page", false)
+        .await
+        .expect("a source without pages has nothing to cover");
+}
+
+/// The source is named by the caller, so a refusal must not echo a page read
+/// from the server: that would list another team's slugs to anyone asking.
+#[tokio::test]
+async fn release_scope_refusals_name_no_server_side_slug() {
+    let env = common::TestEnv::start().await;
+    let team_a = env
+        .create_service_token("team-a", vec!["team-a/*".to_string()], true)
+        .await;
+
+    env.release_repo.register("team-b", "1.0.0").await.unwrap();
+    env.repo
+        .create_or_update(source_doc("team-b", "team-b/guide", Some("1.0.0"), "sha-b"))
+        .await
+        .unwrap();
+    let err = promote_as(&env, &team_a, "team-b", "1.0.0")
+        .await
+        .expect_err("team A's scopes do not cover team-b's source");
+    assert_generic_refusal(&err, "team-b/guide");
+
+    // A manifest another team staged before any of its uploads landed.
+    env.release_repo
+        .stage("team-c", "1.0.0", &[expectation("team-c/secret", "sha-c")])
+        .await
+        .unwrap();
+    let err = finalize_as(&env, &team_a, "team-c", "1.0.0")
+        .await
+        .expect_err("the manifest is outside team A's scopes");
+    assert_generic_refusal(&err, "team-c/secret");
+}

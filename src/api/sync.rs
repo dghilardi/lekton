@@ -163,6 +163,15 @@ async fn process_authorized_sync(
         }
     }
 
+    // 2a. A release is source-wide, and staging one replaces the manifest its
+    // tag is finalized against. So naming a release takes a token covering
+    // every document of the source, as finalizing and promoting do. A dry run
+    // answers the same, so a preview never promises a sync that is refused.
+    if request.release.is_some() {
+        let source_documents = repo.find_all_by_source_id(&request.source_id).await?;
+        crate::api::releases::ensure_documents_in_scope(&source_documents, scopes)?;
+    }
+
     // 2b. A source that has published a release must keep naming one. Writing
     // to the unversioned bucket instead would create documents that nothing
     // resolves (the source's readers go through releases from now on), and
@@ -1375,9 +1384,10 @@ mod tests {
         let repo = MockRepo::with_docs(vec![make_doc("docs/secret-plan", "sha256:def")]);
         let token_repo = ScopedTokenRepo(make_service_token(vec!["protocols/*"], true));
         let release_repo = MockReleaseRepo::default();
-        // Unversioned, the page is an archive candidate; under a first release,
-        // it is reported as superseded.
+        // Unversioned, the page is an archive candidate. A release is
+        // source-wide, so naming one is refused, without naming the page.
         for release in [None, Some("1.0.0".to_string())] {
+            let versioned = release.is_some();
             let request = SyncRequest {
                 service_token: "scoped-tok".to_string(),
                 source_id: "test-source".to_string(),
@@ -1398,12 +1408,20 @@ mod tests {
                 Some("other-legacy"),
                 request,
             )
-            .await
-            .unwrap();
-            assert!(
-                result.to_archive.is_empty() && result.superseded_unversioned.is_empty(),
-                "dry run disclosed out-of-scope slugs: {result:?}"
-            );
+            .await;
+            if versioned {
+                let err = result.unwrap_err();
+                assert!(
+                    matches!(&err, AppError::Forbidden(m) if !m.contains("docs/secret-plan")),
+                    "expected a refusal naming no slug, got: {err}"
+                );
+            } else {
+                let result = result.unwrap();
+                assert!(
+                    result.to_archive.is_empty() && result.superseded_unversioned.is_empty(),
+                    "dry run disclosed out-of-scope slugs: {result:?}"
+                );
+            }
         }
     }
 

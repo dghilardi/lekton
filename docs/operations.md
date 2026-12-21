@@ -158,6 +158,9 @@ Exposed series (labels kept low-cardinality — matched route templates, no per-
 - `lekton_schema_views_total` — schema detail views.
 - `lekton_rag_chat_messages_total` — RAG chat usage.
 - `lekton_editor_saves_total`, `lekton_document_uploads_total` — content production.
+- `lekton_mcp_tool_calls_total{tool,outcome}`, `lekton_mcp_tool_duration_seconds{tool}`, `lekton_mcp_tool_response_bytes{tool}` — MCP tool usage, errors, latency and response size (about 4 bytes per LLM token). Names a client sends that match no tool are grouped as `tool="unknown"`.
+- `lekton_mcp_resource_reads_total`, `lekton_mcp_resource_response_bytes` — MCP reads of `lekton://docs/` documents.
+- `lekton_mcp_search_top_score`, `lekton_mcp_search_zero_results_total` — best cosine score of each MCP `search_documents` call; a low score marks a likely documentation gap.
 
 Example Prometheus scrape config (token via a `Bearer` credentials file or `authorization`):
 

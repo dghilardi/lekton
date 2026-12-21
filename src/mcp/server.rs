@@ -424,6 +424,42 @@ impl LektonMcpServer {
     }
 }
 
+/// Metric label for a tool call. The name comes from the client, so anything
+/// not registered collapses into `unknown` to keep Prometheus cardinality bounded.
+fn mcp_tool_label(router: &ToolRouter<LektonMcpServer>, name: &str) -> String {
+    if router.has_route(name) {
+        name.to_string()
+    } else {
+        "unknown".to_string()
+    }
+}
+
+/// Record call count, latency and response size of one MCP tool call.
+/// Tool-level failures (`is_error`) count as errors like protocol errors.
+fn record_mcp_tool_call(
+    tool: String,
+    result: &Result<CallToolResult, McpError>,
+    elapsed: std::time::Duration,
+) {
+    let outcome = match result {
+        Ok(r) if r.is_error != Some(true) => "ok",
+        _ => "error",
+    };
+    metrics::counter!("lekton_mcp_tool_calls_total", "tool" => tool.clone(), "outcome" => outcome)
+        .increment(1);
+    metrics::histogram!("lekton_mcp_tool_duration_seconds", "tool" => tool.clone())
+        .record(elapsed.as_secs_f64());
+    if let Ok(r) = result {
+        let bytes: usize = r
+            .content
+            .iter()
+            .filter_map(|c| c.as_text())
+            .map(|t| t.text.len())
+            .sum();
+        metrics::histogram!("lekton_mcp_tool_response_bytes", "tool" => tool).record(bytes as f64);
+    }
+}
+
 /// Extract the [`UserContext`] from the MCP request context.
 ///
 /// The PAT auth middleware inserts it into the HTTP request extensions,
@@ -1223,6 +1259,13 @@ impl LektonMcpServer {
             .search(query_vector, limit, levels.as_deref(), include_draft)
             .await
             .map_err(app_err)?;
+
+        // Cosine search returns top-k even for off-topic queries, so a low
+        // best score (not an empty list) is the signal for a documentation gap.
+        match results.iter().map(|r| r.score).reduce(f32::max) {
+            Some(top) => metrics::histogram!("lekton_mcp_search_top_score").record(top as f64),
+            None => metrics::counter!("lekton_mcp_search_zero_results_total").increment(1),
+        }
 
         let hits: Vec<serde_json::Value> = results
             .iter()
@@ -2279,32 +2322,39 @@ impl ServerHandler for LektonMcpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        if !self.tool_enabled(&request.name) {
-            return Err(McpError::invalid_params(
-                format!(
-                    "Tool '{}' is unavailable: its feature is disabled",
-                    request.name
-                ),
-                None,
-            ));
-        }
-        // rmcp returns an error *result* for malformed arguments without
-        // invoking the typed handler. Handler failures use Err and already
-        // have an audit outcome.
-        let write = match feedback_write_action(&request.name) {
-            Some(action) => Some((action, user_context(&context)?.user.user_id)),
-            None => None,
-        };
-        let ctx = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        let result = self.tool_router.call(ctx).await?;
-        if let Some((action, actor)) = write {
-            if result.is_error == Some(true) {
-                FeedbackAudit::new(self.audit_repo.as_ref(), &actor, "mcp", action)
-                    .finish(Outcome::Rejected, None)
-                    .await;
+        let tool = mcp_tool_label(&self.tool_router, &request.name);
+        let start = std::time::Instant::now();
+        let result: Result<CallToolResult, McpError> = async {
+            if !self.tool_enabled(&request.name) {
+                return Err(McpError::invalid_params(
+                    format!(
+                        "Tool '{}' is unavailable: its feature is disabled",
+                        request.name
+                    ),
+                    None,
+                ));
             }
+            // rmcp returns an error *result* for malformed arguments without
+            // invoking the typed handler. Handler failures use Err and already
+            // have an audit outcome.
+            let write = match feedback_write_action(&request.name) {
+                Some(action) => Some((action, user_context(&context)?.user.user_id)),
+                None => None,
+            };
+            let ctx = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+            let result = self.tool_router.call(ctx).await?;
+            if let Some((action, actor)) = write {
+                if result.is_error == Some(true) {
+                    FeedbackAudit::new(self.audit_repo.as_ref(), &actor, "mcp", action)
+                        .finish(Outcome::Rejected, None)
+                        .await;
+                }
+            }
+            Ok(result)
         }
-        Ok(result)
+        .await;
+        record_mcp_tool_call(tool, &result, start.elapsed());
+        result
     }
 
     async fn get_prompt(
@@ -2487,6 +2537,9 @@ impl ServerHandler for LektonMcpServer {
             raw_markdown
         };
 
+        metrics::counter!("lekton_mcp_resource_reads_total").increment(1);
+        metrics::histogram!("lekton_mcp_resource_response_bytes").record(markdown.len() as f64);
+
         Ok(ReadResourceResult::new(vec![ResourceContents::text(
             markdown,
             request.uri,
@@ -2549,6 +2602,44 @@ mod tests {
         ] {
             assert_eq!(FeedbackWriteError::from(error).0, expected);
         }
+    }
+
+    #[test]
+    fn tool_call_metrics_label_known_tools_and_group_unknown_names() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let router = LektonMcpServer::tool_router();
+        let elapsed = std::time::Duration::from_millis(5);
+
+        metrics::with_local_recorder(&recorder, || {
+            record_mcp_tool_call(
+                mcp_tool_label(&router, "search_documents"),
+                &Ok(CallToolResult::success(vec![Content::text("abcd")])),
+                elapsed,
+            );
+            record_mcp_tool_call(
+                mcp_tool_label(&router, "get_index"),
+                &Ok(CallToolResult::error(vec![Content::text("boom")])),
+                elapsed,
+            );
+            record_mcp_tool_call(
+                mcp_tool_label(&router, "made_up_tool_42"),
+                &Err(McpError::invalid_params("no such tool", None)),
+                elapsed,
+            );
+        });
+
+        let out = handle.render();
+        assert!(
+            out.contains(r#"lekton_mcp_tool_calls_total{tool="search_documents",outcome="ok"} 1"#)
+        );
+        assert!(out.contains(r#"lekton_mcp_tool_calls_total{tool="get_index",outcome="error"} 1"#));
+        assert!(out.contains(r#"lekton_mcp_tool_calls_total{tool="unknown",outcome="error"} 1"#));
+        assert!(
+            !out.contains("made_up_tool_42"),
+            "client-supplied names must not become labels"
+        );
+        assert!(out.contains(r#"lekton_mcp_tool_response_bytes_sum{tool="search_documents"} 4"#));
     }
 
     #[test]

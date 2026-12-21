@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Prometheus metrics for the MCP server: calls, errors, latency and response size per tool, document reads, and the best score of each `search_documents` call to spot documentation gaps.
+
 ### Changed
 
 - Integration tests now build as one test binary (`tests/integration/`) and run four at a time, so a library change relinks one binary instead of 43. Run them with `just test-integration` or `cargo test --features ssr --test integration -- --test-threads=4` (filter with a module name such as `test_auth::`). Search tests wait for Meilisearch's task queue to empty instead of sleeping 2 s.

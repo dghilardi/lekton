@@ -8,9 +8,11 @@ use axum::{
     routing::{get, post},
     Router,
 };
+use axum_test::multipart::MultipartForm;
 use lekton::app::AppState;
 use lekton::auth::authorization::{Grant, Role, Scope};
 use lekton::server::auth_fns::{GetNavigationHints, NavigationHints};
+use lekton::server::nav::GetNavigationOrder;
 use lekton::server::reindex::GetSchemaEndpointReindexStatus;
 use leptos::{prelude::provide_context, server_fn::ServerFn};
 
@@ -129,6 +131,101 @@ async fn demoted_admin_cannot_rely_on_a_stale_jwt() {
         .add_cookie(env.auth_cookie(&stale))
         .await
         .assert_status(StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn super_admin_demotion_revokes_web_and_rest_access_with_the_same_session() {
+    let env = common::TestEnv::start().await;
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    let cookie = env.auth_cookie(&admin);
+    let assets_path = "/api/v1/assets";
+    let upload_path = "/api/v1/document-upload/asset";
+    let summary_path = "/api/v1/document-upload/summary";
+    let feedback_path = "/api/v1/admin/rag/feedback";
+    let mut state = env.app_state.clone();
+    state.features.document_upload = true;
+    let server = axum_test::TestServer::new(
+        Router::new()
+            .route(GetNavigationOrder::PATH, post(server_fn))
+            .route(assets_path, get(lekton::api::assets::list_assets_handler))
+            .route(
+                upload_path,
+                post(lekton::api::assets::admin_upload_asset_handler),
+            )
+            .route(
+                summary_path,
+                get(lekton::api::document_upload::summary_stream_handler),
+            )
+            .route(
+                feedback_path,
+                get(lekton::api::rag::admin_list_feedback_handler),
+            )
+            .with_state(state),
+    );
+    let navigation = || {
+        server
+            .post(GetNavigationOrder::PATH)
+            .form(&GetNavigationOrder {})
+            .add_cookie(cookie.clone())
+    };
+    let assets = || server.get(assets_path).add_cookie(cookie.clone());
+    let upload = || {
+        server
+            .post(upload_path)
+            .multipart(MultipartForm::new().add_text("metadata", "no attachment"))
+            .add_cookie(cookie.clone())
+    };
+    let summary = || {
+        server
+            .get(summary_path)
+            .add_query_param("asset_key", "test.pdf")
+            .add_cookie(cookie.clone())
+    };
+    let feedback = || server.get(feedback_path).add_cookie(cookie.clone());
+
+    navigation().await.assert_status_ok();
+    assets().await.assert_status_ok();
+    upload().await.assert_status(StatusCode::BAD_REQUEST);
+    summary().await.assert_status(StatusCode::BAD_REQUEST);
+    feedback().await.assert_status(StatusCode::BAD_REQUEST);
+
+    use mongodb::bson::{doc, Document};
+    let update = env
+        .db
+        .collection::<Document>("users")
+        .update_one(
+            doc! {"id": &admin.user_id},
+            doc! {"$set": {"is_admin": false}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(update.modified_count, 1);
+
+    let rejected = navigation().await;
+    assert!(!rejected.status_code().is_success());
+    assert!(rejected.text().contains("Admin privileges required"));
+    assets().await.assert_status(StatusCode::FORBIDDEN);
+    upload().await.assert_status(StatusCode::FORBIDDEN);
+    summary().await.assert_status(StatusCode::FORBIDDEN);
+    feedback().await.assert_status(StatusCode::FORBIDDEN);
+
+    assert!(env
+        .app_state
+        .role_repo
+        .replace_for_user(
+            &admin.user_id,
+            0,
+            vec![Grant {
+                role: Role::ContentManager,
+                scope: Scope::Global,
+                expires_at: None,
+            }],
+        )
+        .await
+        .unwrap());
+    upload().await.assert_status(StatusCode::BAD_REQUEST);
+    summary().await.assert_status(StatusCode::BAD_REQUEST);
+    assets().await.assert_status(StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

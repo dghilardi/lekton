@@ -40,6 +40,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Revoking Super Admin access takes effect on the next request for maintenance, navigation order, AI budgets, asset administration and chat feedback, even with an existing session.
+
 - A writable service token could archive, list or rename another source's documents outside its scopes by naming that source in a sync or ingest request. Sync now archives and reports only documents within the token's scopes, and ingest refuses to rename a document outside them.
 
 - **Breaking:** editor image and file uploads (`POST /api/v1/upload-image`, `POST /api/v1/editor/upload-asset`) accepted any signed-in user. They now need `documents.edit` (Super Admin or global Content Manager).

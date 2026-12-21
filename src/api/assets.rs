@@ -605,9 +605,7 @@ pub async fn list_assets_handler(
     crate::auth::extractor::RequiredAuthUser(user): crate::auth::extractor::RequiredAuthUser,
     axum::extract::Query(query): axum::extract::Query<ListAssetsQuery>,
 ) -> Result<axum::Json<Vec<AssetListItem>>, AppError> {
-    if !user.is_admin {
-        return Err(AppError::Forbidden("Admin privileges required".into()));
-    }
+    crate::auth::guard::require_live_administrator(&state, &user).await?;
 
     let items = process_list_assets(state.asset_repo.as_ref(), query.prefix.as_deref()).await?;
 

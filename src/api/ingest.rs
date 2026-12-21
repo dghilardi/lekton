@@ -110,17 +110,21 @@ pub async fn process_ingest(
     ctx: &IngestContext<'_>,
     request: IngestRequest,
 ) -> Result<ProcessIngestOutcome, AppError> {
-    validate_token(ctx, &request.service_token, &request.slug, &request.content).await?;
+    let scopes =
+        validate_token(ctx, &request.service_token, &request.slug, &request.content).await?;
     let actor = resolve_token_name(ctx, &request.service_token).await;
-    process_authorized_ingest(ctx, request, &actor).await
+    process_authorized_ingest(ctx, request, &actor, &scopes).await
 }
 
 /// Called only after the queue has authenticated and authorized the upload.
+/// `scopes` are the authorizing token's, which also bound the document a
+/// rename may take over.
 #[cfg(feature = "ssr")]
 pub(crate) async fn process_authorized_ingest(
     ctx: &IngestContext<'_>,
     mut request: IngestRequest,
     actor: &str,
+    scopes: &[String],
 ) -> Result<ProcessIngestOutcome, AppError> {
     // 2. Validate the slug
     let normalized_slug = normalize_document_slug(&request.slug);
@@ -214,6 +218,13 @@ pub(crate) async fn process_authorized_ingest(
             .await?;
         if let Some(found) = by_source {
             if found.slug != request.slug && !found.is_archived {
+                // The source is only named by the caller, who was authorized for
+                // the new slug alone: renaming must not pull in another team's page.
+                if !crate::api::sync::scope_matches_any(&found.slug, scopes) {
+                    return Err(AppError::Forbidden(
+                        "Token does not have access to the document already published from this source path".into(),
+                    ));
+                }
                 ctx.repo
                     .rename_slug_in_release(&found.slug, &request.slug, request.release.as_deref())
                     .await?;
@@ -701,13 +712,14 @@ fn warn_about_summary(slug: &str, summary: Option<&str>) {
 /// `content` is the document body: every asset it links must also be inside
 /// the token's scopes, because a document's references grant its readers
 /// access to those assets. Pass `""` when only re-authenticating a caller.
+/// Returns the token's scopes.
 #[cfg(feature = "ssr")]
 pub(crate) async fn validate_token(
     ctx: &IngestContext<'_>,
     raw_token: &str,
     slug: &str,
     content: &str,
-) -> Result<(), AppError> {
+) -> Result<Vec<String>, AppError> {
     let resolved = crate::api::token_validation::resolve_service_token(
         ctx.service_token_repo,
         ctx.legacy_token,
@@ -736,7 +748,7 @@ pub(crate) async fn validate_token(
         )));
     }
 
-    Ok(())
+    Ok(resolved.scopes)
 }
 
 /// Resolve the human-readable name for the token used in this request.
@@ -2842,6 +2854,41 @@ mod tests {
         assert!(outcome
             .assets_to_recompute
             .contains(&"assets/old.pdf".to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_rename_refuses_a_document_outside_token_scope() {
+        let storage = MockStorage::new();
+        let repo = MockRepo::new();
+        // Team B's page, published under source "team-b".
+        let legacy_tokens = MockServiceTokenRepo::new();
+        let legacy_ctx = make_ctx(&repo, &storage, &legacy_tokens, Some("valid-token"));
+        let mut original = make_request("valid-token", "team-b/guide");
+        original.source_id = "team-b".to_string();
+        original.source_path = "docs/guide.md".to_string();
+        process_ingest(&legacy_ctx, original).await.unwrap();
+
+        // Team A's token covers only team-a/*, but names team B's source and file.
+        let scoped =
+            MockServiceTokenRepo::with_token(make_scoped_token("team-a-token", vec!["team-a/*"]));
+        let ctx = make_ctx(&repo, &storage, &scoped, None);
+        let mut hijack = make_request("team-a-token", "team-a/guide");
+        hijack.source_id = "team-b".to_string();
+        hijack.source_path = "docs/guide.md".to_string();
+        hijack.content = "# Replaced by team A".to_string();
+
+        match process_ingest(&ctx, hijack).await {
+            Err(AppError::Forbidden(msg)) => {
+                assert!(
+                    !msg.contains("team-b/guide"),
+                    "must not disclose the slug: {msg}"
+                )
+            }
+            other => panic!("Expected Forbidden, got: {:?}", other.map(|_| ())),
+        }
+        let original = repo.find_by_slug("team-b/guide").await.unwrap();
+        assert!(original.is_some_and(|d| !d.is_archived));
+        assert!(repo.find_by_slug("team-a/guide").await.unwrap().is_none());
     }
 
     #[tokio::test]

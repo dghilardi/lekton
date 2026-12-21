@@ -26,6 +26,10 @@ pub struct IngestJob {
     /// Metadata only: content and service_token are empty. The body is in S3.
     pub request: IngestRequest,
     pub actor: String,
+    /// The submitting token's scopes. Jobs queued before this field existed
+    /// have none, so they cannot rename a document.
+    #[serde(default)]
+    pub scopes: Vec<String>,
     pub staging_key: String,
     pub worker: Option<String>,
     pub attempts: u32,

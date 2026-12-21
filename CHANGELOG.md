@@ -36,6 +36,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A writable service token could archive, list or rename another source's documents outside its scopes by naming that source in a sync or ingest request. Sync now archives and reports only documents within the token's scopes, and ingest refuses to rename a document outside them.
+
 - **Breaking:** editor image and file uploads (`POST /api/v1/upload-image`, `POST /api/v1/editor/upload-asset`) accepted any signed-in user. They now need `documents.edit` (Super Admin or global Content Manager).
 
 - Route web UI service token creation and deactivation (`src/server/service_tokens.rs`) through the audited `CredentialWriter`, return the persisted token ID, verify live administrator status in MongoDB for credential writes and custom CSS saves, and avoid recording non-UUID caller IDs on early credential refusals so raw secrets cannot reach `audit_events`.

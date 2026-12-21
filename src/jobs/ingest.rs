@@ -45,6 +45,7 @@ impl IngestQueue {
         storage: &dyn StorageClient,
         mut request: IngestRequest,
         actor: String,
+        scopes: Vec<String>,
     ) -> Result<IngestJob, AppError> {
         request.service_token.clear();
         // Include all request fields (content, metadata, source and release), but
@@ -67,6 +68,7 @@ impl IngestQueue {
             state: IngestJobState::Queued,
             request,
             actor,
+            scopes,
             staging_key: staging_key.clone(),
             worker: None,
             attempts: 0,
@@ -191,7 +193,7 @@ impl IngestQueue {
                 let mut request = job.request.clone();
                 request.content =
                     String::from_utf8(bytes).map_err(|e| AppError::BadRequest(e.to_string()))?;
-                process_authorized_ingest(&context(state), request, &job.actor).await
+                process_authorized_ingest(&context(state), request, &job.actor, &job.scopes).await
             },
         )
         .await

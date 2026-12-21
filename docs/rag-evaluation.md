@@ -72,7 +72,7 @@ eval/
 ### Run the Benchmark
 
 ```sh
-cargo run --bin rag-bench --features ssr --no-default-features -- --bench-dir eval
+cargo run --bin rag-bench --features rag-tools --no-default-features -- --bench-dir eval
 ```
 
 Primary stdout output, one row per config:
@@ -265,7 +265,7 @@ Create two configs that differ only by `embedding_model` and `embedding_dimensio
 Keep `eval/queries.jsonl` as the historical set and create `eval/queries-new.jsonl` for new cases. Then run:
 
 ```sh
-cargo run --bin rag-bench --features ssr --no-default-features -- \
+cargo run --bin rag-bench --features rag-tools --no-default-features -- \
     --bench-dir eval --queries eval/queries-new.jsonl --only baseline
 ```
 

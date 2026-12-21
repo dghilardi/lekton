@@ -1,0 +1,400 @@
+use crate::common;
+
+use axum::http::StatusCode;
+use mongodb::bson::{doc, Document};
+use serde_json::{json, Value};
+
+#[tokio::test]
+async fn role_changes_require_another_admin_and_leave_an_audit_trail() {
+    let env = common::TestEnv::start().await;
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    let user = env.create_test_user("staff", "staff@test.com", false).await;
+    let server = env.server_permissive();
+    let path = "/api/v1/admin/users/staff/roles";
+    let update = json!({"revision": 0, "grants": [{
+        "role": "platform_operator", "scope": {"type": "global"}
+    }]});
+    server
+        .get(path)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    server
+        .put(path)
+        .add_cookie(env.auth_cookie(&user))
+        .json(&update)
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    let put = |path: &str, body: &Value| {
+        server
+            .put(path)
+            .add_cookie(env.auth_cookie(&admin))
+            .json(body)
+    };
+    put("/api/v1/admin/users/admin/roles", &update)
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    put(path, &update)
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    put(path, &update).await.assert_status(StatusCode::CONFLICT);
+    let current: Value = server
+        .get(path)
+        .add_cookie(env.auth_cookie(&admin))
+        .await
+        .json();
+    assert_eq!(current["revision"], 1);
+    assert_eq!(current["grants"][0]["role"], "platform_operator");
+    put(path, &json!({"revision": 1, "grants": []}))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+
+    let events = env.db.collection::<Document>("audit_events");
+    assert_eq!(
+        events
+            .count_documents(doc! {"outcome": "denied"})
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        events
+            .count_documents(doc! {"outcome": "conflict"})
+            .await
+            .unwrap(),
+        1
+    );
+    let request = events
+        .find_one(doc! {
+            "actor_id": "admin", "target_user_id": "staff",
+            "action": "users.assign_roles", "outcome": "requested",
+            "change.before.revision": 1, "change.after.grants": []
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let correlation = request.get_str("request_id").unwrap();
+    assert_eq!(
+        events
+            .count_documents(doc! {
+                "outcome": "applied", "request_id": correlation,
+            })
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(request.get_datetime("timestamp").is_ok());
+    assert!(!request.to_string().contains("@test.com"));
+}
+
+struct BrokenAudit;
+
+#[async_trait::async_trait]
+impl lekton::db::audit_repository::AuditRepository for BrokenAudit {
+    async fn history(
+        &self,
+        _: lekton::db::audit_repository::AuditFilter,
+        _: Option<String>,
+    ) -> Result<
+        lekton::db::audit_repository::AuditPage<lekton::db::audit_repository::AuditRecord>,
+        lekton::error::AppError,
+    > {
+        unreachable!("role writes must not read audit history")
+    }
+
+    async fn role_history(
+        &self,
+        _: Option<String>,
+        _: Option<String>,
+        _: Option<String>,
+        _: Option<String>,
+    ) -> Result<lekton::db::audit_repository::AuditPage, lekton::error::AppError> {
+        unreachable!("role writes must not read audit history")
+    }
+
+    async fn append_access(
+        &self,
+        _: lekton::db::audit_repository::AccessEvent,
+    ) -> Result<(), lekton::error::AppError> {
+        Err(lekton::error::AppError::Database(
+            "audit unavailable".into(),
+        ))
+    }
+
+    async fn append(
+        &self,
+        _: lekton::db::audit_repository::AuditEvent,
+    ) -> Result<(), lekton::error::AppError> {
+        Err(lekton::error::AppError::Database(
+            "audit unavailable".into(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn role_writes_fail_closed_if_the_audit_request_cannot_be_recorded() {
+    let env = common::TestEnv::start().await;
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    env.create_test_user("staff", "staff@test.com", false).await;
+    let mut state = env.app_state.clone();
+    state.audit_repo = std::sync::Arc::new(BrokenAudit);
+    let server = axum_test::TestServer::new(
+        axum::Router::new()
+            .route(
+                "/roles/{user_id}",
+                axum::routing::put(lekton::api::roles::put_roles),
+            )
+            .route(
+                "/levels",
+                axum::routing::post(lekton::api::admin::create_access_level_handler),
+            )
+            .route(
+                "/access/{id}",
+                axum::routing::put(lekton::api::admin::set_user_access_levels_handler),
+            )
+            .with_state(state),
+    );
+    server
+        .post("/levels")
+        .add_cookie(env.auth_cookie(&admin))
+        .json(&json!({"name":"blocked","label":"Test","description":""}))
+        .await
+        .assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!env.access_level_repo.exists("blocked").await.unwrap());
+    server
+        .put("/access/staff")
+        .add_cookie(env.auth_cookie(&admin))
+        .json(&json!({"assigned_access_levels":[], "can_write":true}))
+        .await
+        .assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        !env.app_state
+            .user_repo
+            .find_user_by_id("staff")
+            .await
+            .unwrap()
+            .unwrap()
+            .can_write
+    );
+    server
+        .put("/roles/staff")
+        .add_cookie(env.auth_cookie(&admin))
+        .json(&json!({"revision": 0, "grants": [{
+            "role": "platform_operator", "scope": {"type": "global"}
+        }]}))
+        .await
+        .assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        env.app_state
+            .role_repo
+            .for_user("staff")
+            .await
+            .unwrap()
+            .revision,
+        0
+    );
+}
+
+#[tokio::test]
+async fn access_delegation_requires_an_exact_existing_non_system_level() {
+    let env = common::TestEnv::start().await;
+    env.access_level_repo.seed_defaults().await.unwrap();
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    env.create_test_user("staff", "staff@test.com", false).await;
+    let server = env.server_permissive();
+    let path = "/api/v1/admin/users/staff/roles";
+    let put = |scope: Value| {
+        server
+            .put(path)
+            .add_cookie(env.auth_cookie(&admin))
+            .json(&json!({"revision":0, "grants":[{"role":"access_administrator","scope":scope}]}))
+    };
+    for scope in [
+        json!({"type":"global"}),
+        json!({"type":"source","id":"developer"}),
+        json!({"type":"access_level","id":"public"}),
+        json!({"type":"access_level","id":"missing"}),
+    ] {
+        put(scope).await.assert_status(StatusCode::BAD_REQUEST);
+    }
+    let level = json!({"type":"access_level","id":"developer"});
+    put(level.clone())
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    let response: Value = server
+        .get(path)
+        .add_cookie(env.auth_cookie(&admin))
+        .await
+        .json();
+    assert_eq!(response["grants"][0]["scope"], level);
+}
+
+#[tokio::test]
+async fn delegated_creation_is_empty_audited_and_cannot_outlive_the_grant() {
+    use lekton::auth::authorization::{Grant, Role, Scope};
+    let env = common::TestEnv::start().await;
+    env.access_level_repo.seed_defaults().await.unwrap();
+    let actor = env.create_test_user("ops", "ops@test.com", false).await;
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    env.create_test_user("staff", "staff@test.com", false).await;
+    let server = env.server_permissive();
+    let roles = &env.app_state.role_repo;
+    let grant = Grant {
+        role: Role::AccessAdministrator,
+        scope: Scope::AccessLevel("internal".into()),
+        expires_at: Some(chrono::Utc::now() + chrono::Duration::hours(2)),
+    };
+    assert!(roles
+        .replace_for_user("ops", 0, vec![grant.clone()])
+        .await
+        .unwrap());
+    let create = |name: &str, parents: Value| {
+        server
+            .post("/api/v1/admin/access-levels")
+            .add_cookie(env.auth_cookie(&actor))
+            .json(&json!({"name":name,"label":"New","description":"","inherits_from":parents}))
+    };
+    create("docs", json!(["internal"]))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    create("public", json!([]))
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    let response = create("docs", json!([])).await;
+    response.assert_status(StatusCode::CREATED);
+    let body: Value = response.json();
+    let name = body["name"].as_str().unwrap();
+    assert_eq!(name, "docs");
+    assert_eq!(body["inherits_from"], json!([]));
+    let current = roles.for_user("ops").await.unwrap();
+    assert_eq!(current.revision, 2);
+    assert_eq!(current.grants.len(), 2);
+    assert_eq!(current.grants[1].scope, Scope::AccessLevel(name.into()));
+    assert_eq!(current.grants[1].expires_at, current.grants[0].expires_at);
+    let events = env.db.collection::<Document>("audit_events");
+    let created = events
+        .find_one(doc! {"target_level":name, "outcome":"applied"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(events.count_documents(doc!{"request_id":created.get_str("request_id").unwrap(),"action":"users.assign_roles","target_user_id":"ops","outcome":"applied"}).await.unwrap(),1);
+    let assign = || {
+        server
+            .put("/api/v1/admin/users/staff/access-levels")
+            .add_cookie(env.auth_cookie(&actor))
+            .json(&json!({"assigned_access_levels":[name]}))
+    };
+    assign().await.assert_status_ok();
+    server
+        .put("/api/v1/admin/users/ops/roles")
+        .add_cookie(env.auth_cookie(&admin))
+        .json(&json!({"revision":2,"grants":[]}))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    create("more", json!([]))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    server
+        .put("/api/v1/admin/users/staff/access-levels")
+        .add_cookie(env.auth_cookie(&actor))
+        .json(&json!({"assigned_access_levels":[]}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn levels_are_deleted_only_when_unused_and_never_reclaimed_by_delegates() {
+    use lekton::auth::authorization::{Grant, Role, Scope};
+    let env = common::TestEnv::start().await;
+    env.access_level_repo.seed_defaults().await.unwrap();
+    let actor = env.create_test_user("ops", "ops@test.com", false).await;
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    env.create_test_user("staff", "staff@test.com", false).await;
+    let server = env.server_permissive();
+    let roles = &env.app_state.role_repo;
+    let grant = Grant {
+        role: Role::AccessAdministrator,
+        scope: Scope::AccessLevel("internal".into()),
+        expires_at: None,
+    };
+    assert!(roles.replace_for_user("ops", 0, vec![grant]).await.unwrap());
+    let create = |user, name: &str| {
+        server
+            .post("/api/v1/admin/access-levels")
+            .add_cookie(env.auth_cookie(user))
+            .json(&json!({"name":name,"label":name,"description":"","inherits_from":[]}))
+    };
+    let delete = |user, name: &str| {
+        server
+            .delete(&format!("/api/v1/admin/access-levels/{name}"))
+            .add_cookie(env.auth_cookie(user))
+    };
+    let assign = |levels: Value| {
+        server
+            .put("/api/v1/admin/users/staff/access-levels")
+            .add_cookie(env.auth_cookie(&actor))
+            .json(&json!({ "assigned_access_levels": levels }))
+    };
+
+    // A delegate deletes a mistaken level while it is unused, and its grant goes too.
+    create(&actor, "portal")
+        .await
+        .assert_status(StatusCode::CREATED);
+    assign(json!(["portal"])).await.assert_status_ok();
+    delete(&actor, "portal")
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    assign(json!([])).await.assert_status_ok();
+    delete(&actor, "portal")
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    let current = roles.for_user("ops").await.unwrap();
+    assert_eq!(current.grants.len(), 1);
+    assert!(roles
+        .holders(&Scope::AccessLevel("portal".into()))
+        .await
+        .unwrap()
+        .is_empty());
+    let events = env.db.collection::<Document>("audit_events");
+    let deleted = events
+        .find_one(doc! {"target_level":"portal", "operation":"delete", "outcome":"applied"})
+        .await
+        .unwrap()
+        .unwrap();
+    let request_id = deleted.get_str("request_id").unwrap();
+    assert_eq!(
+        events
+            .count_documents(doc! {"request_id":request_id, "action":"users.assign_roles", "target_user_id":"ops", "outcome":"applied"})
+            .await
+            .unwrap(),
+        1
+    );
+    // Uncontrolled and system levels stay out of reach; used ones stay put.
+    for name in ["developer", "public"] {
+        delete(&actor, name)
+            .await
+            .assert_status(StatusCode::FORBIDDEN);
+    }
+    delete(&actor, "internal")
+        .await
+        .assert_status(StatusCode::CONFLICT);
+
+    // A name still used by old records is reserved for Super Admins.
+    env.db
+        .collection::<Document>("documents")
+        .insert_one(doc! {"slug":"legacy-doc", "access_level":"legacy"})
+        .await
+        .unwrap();
+    let response = create(&actor, "legacy").await;
+    response.assert_status(StatusCode::CONFLICT);
+    assert!(response.text().contains("documents"));
+    create(&actor, "portal")
+        .await
+        .assert_status(StatusCode::CREATED);
+    create(&admin, "legacy")
+        .await
+        .assert_status(StatusCode::CREATED);
+    delete(&admin, "legacy")
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    assert!(env.access_level_repo.exists("legacy").await.unwrap());
+}

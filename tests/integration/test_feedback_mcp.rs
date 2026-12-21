@@ -23,6 +23,7 @@ use rmcp::transport::streamable_http_server::{
 use serde_json::{json, Value};
 
 const LIST: &str = "list_documentation_feedback";
+const SEARCH: &str = "search_documentation_feedback";
 const CLAIM: &str = "claim_documentation_feedback";
 const ADD: &str = "create_documentation_delivery";
 const LINK: &str = "attach_delivery_pull_request";
@@ -327,16 +328,6 @@ async fn scoped_list_limits_counts_filters_and_metadata_and_rechecks_grants() {
     assert_eq!(global["total"], 3);
     assert!(global.to_string().contains("lkd_foreign"));
     assert!(!global.to_string().contains("restricted"));
-    let search = call(
-        &server,
-        &agent,
-        "search_documentation_feedback",
-        json!({"query":"Report"}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(search.as_array().unwrap().len(), 1);
-    assert_eq!(search[0]["id"], "own");
     set_grants(&env, vec![]).await;
     denied(&server, &agent, LIST, json!({})).await;
     denied(&server, &agent, REOPEN, json!({})).await;
@@ -957,4 +948,112 @@ async fn denied_unauthorized(server: &TestServer, token: &str) {
         .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
         .await
         .assert_status(axum::http::StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn search_adds_reports_readable_through_feedback_read_to_own_reports() {
+    let env = TestEnv::start().await;
+    let server = mcp_server(&env);
+    let agent = pat(&env, "agent", false).await;
+    let admin = pat(&env, "admin", true).await;
+    let mine = || vec![grant(Scope::Source("mine".into()))];
+    let bounded = issue_pat(&env, "bounded", Some("agent".into()), None, Some(mine())).await;
+    let machine = issue_pat(
+        &env,
+        "machine",
+        None,
+        Some(vec!["public".into()]),
+        Some(mine()),
+    )
+    .await;
+    for doc in [
+        document("guide", "mine"),
+        document("other", "foreign"),
+        Document {
+            access_level: "secret".into(),
+            ..document("restricted", "mine")
+        },
+    ] {
+        env.repo.create_or_update(doc).await.unwrap();
+    }
+    let at = |minutes| Utc::now() - Duration::minutes(minutes);
+    let mut scoped = feedback("scoped", "guide");
+    scoped.created_at = at(1);
+    for slug in ["other", "restricted"] {
+        scoped
+            .related_resources
+            .push(format!("lekton://docs/{slug}"));
+    }
+    scoped.related_feedback_ids = vec!["hidden".into()];
+    let mut own = feedback("own", "other");
+    own.created_by = "agent@test.com".into();
+    own.created_at = at(2);
+    let mut own_scoped = feedback("own-scoped", "guide");
+    own_scoped.created_by = "agent@test.com".into();
+    own_scoped.created_at = at(3);
+    let mut hidden = feedback("hidden", "other");
+    hidden.created_at = at(4);
+    for report in [scoped, own, own_scoped, hidden] {
+        env.documentation_feedback_repo
+            .create(report)
+            .await
+            .unwrap();
+    }
+    let search = |token: String, args: Value| {
+        let server = &server;
+        async move { call(server, &token, SEARCH, args).await.unwrap() }
+    };
+    let ids = |found: &Value| -> Vec<String> {
+        found
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let query = json!({"query":"Report"});
+
+    // Without feedback.read, only the caller's own reports.
+    for token in [&agent, &bounded] {
+        let found = search(token.clone(), query.clone()).await;
+        assert_eq!(ids(&found), ["own", "own-scoped"]);
+    }
+
+    // A source grant adds that source's reports, newest first, without
+    // duplicates or references the caller cannot see.
+    set_grants(&env, mine()).await;
+    for token in [&agent, &bounded] {
+        let found = search(token.clone(), query.clone()).await;
+        assert_eq!(ids(&found), ["scoped", "own", "own-scoped"]);
+        assert_eq!(
+            found[0]["related_resources"],
+            json!(["lekton://docs/guide"])
+        );
+        assert_eq!(found[0]["related_feedback_ids"], json!([]));
+    }
+    let found = search(agent.clone(), json!({"query":"Report","limit":1})).await;
+    assert_eq!(ids(&found), ["scoped"]);
+    // Matching a hidden reference would reveal it.
+    let found = search(agent.clone(), json!({"query":"docs/restricted"})).await;
+    assert_eq!(found, json!([]));
+
+    // A machine token has no owner: its grants alone decide.
+    let found = search(machine, query.clone()).await;
+    assert_eq!(ids(&found), ["scoped", "own-scoped"]);
+
+    // A token's own bounds still apply when its owner has a global grant.
+    set_grants(&env, vec![grant(Scope::Global)]).await;
+    let all = ["scoped", "own", "own-scoped", "hidden"];
+    let found = search(agent.clone(), query.clone()).await;
+    assert_eq!(ids(&found), all);
+    assert!(!found.to_string().contains("restricted"));
+    let found = search(bounded, query.clone()).await;
+    assert_eq!(ids(&found), ["scoped", "own", "own-scoped"]);
+
+    set_grants(&env, vec![]).await;
+    let found = search(agent, query.clone()).await;
+    assert_eq!(ids(&found), ["own", "own-scoped"]);
+    let found = search(admin, query).await;
+    assert_eq!(ids(&found), all);
+    assert!(found.to_string().contains("restricted"));
 }

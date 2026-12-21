@@ -38,7 +38,9 @@ use crate::db::documentation_feedback_models::{
     DeliveryStatus, DocumentationFeedback, DocumentationFeedbackKind, DocumentationFeedbackStatus,
     FeedbackDelivery, DELIVERY_TRAILER,
 };
-use crate::db::documentation_feedback_repository::DocumentationFeedbackRepository;
+use crate::db::documentation_feedback_repository::{
+    DocumentationFeedbackListParams, DocumentationFeedbackPage, DocumentationFeedbackRepository,
+};
 use crate::db::models::{Document, Schema, SchemaVersion};
 use crate::db::prompt_models::{ContextCost, Prompt, PromptStatus, PromptVariable};
 use crate::db::prompt_repository::PromptRepository;
@@ -1290,7 +1292,7 @@ impl LektonMcpServer {
 
     #[tool(
         name = "search_documentation_feedback",
-        description = "Searches the documentation feedback registry for similar open missing-info reports or improvement proposals before creating a new one."
+        description = "Searches the documentation feedback registry for similar open missing-info reports or improvement proposals before creating a new one. Returns your own reports plus those you may read with `feedback.read`, globally or on their target source."
     )]
     async fn search_documentation_feedback(
         &self,
@@ -1311,18 +1313,61 @@ impl LektonMcpServer {
         let status = parse_feedback_status(params.status.as_deref(), true)?;
         let limit = params.limit.clamp(1, 20);
 
-        // Non-admins may only search their own feedback reports.
+        // Admins search every report; everyone else starts from their own.
         let created_by = if user_ctx.user.is_admin {
             None
         } else {
             Some(user_ctx.user.email.as_str())
         };
 
-        let results = self
-            .documentation_feedback_repo
+        let repo = &self.documentation_feedback_repo;
+        let mut results = repo
             .search(query, kind, status, limit, created_by)
             .await
             .map_err(app_err)?;
+
+        if !user_ctx.user.is_admin {
+            let access = self
+                .permissions
+                .bounded_by(token_bound(&ctx))
+                .feedback_access(&user_ctx.user, Permission::FeedbackRead)
+                .await;
+            match access {
+                Ok(access) => {
+                    let mut granted = self
+                        .granted_feedback(
+                            &access,
+                            DocumentationFeedbackListParams {
+                                query: Some(query.to_string()),
+                                kind,
+                                status,
+                                per_page: limit as u64,
+                                ..Default::default()
+                            },
+                        )
+                        .await?
+                        .items;
+                    granted.retain(|item| results.iter().all(|own| own.id != item.id));
+                    let visible = self
+                        .visible_feedback_docs(&user_ctx, &access, &granted)
+                        .await?;
+                    for item in &mut granted {
+                        item.related_resources.retain(|uri| {
+                            slug_from_docs_uri(uri).is_ok_and(|slug| visible.contains_key(slug))
+                        });
+                        if matches!(access, FeedbackAccess::Sources(_)) {
+                            item.duplicate_of = None;
+                            item.related_feedback_ids.clear();
+                        }
+                    }
+                    results.extend(granted);
+                    results.sort_by_key(|item| std::cmp::Reverse(item.created_at));
+                    results.truncate(limit);
+                }
+                Err(AppError::Forbidden(_)) => {}
+                Err(err) => return Err(app_err(err)),
+            }
+        }
 
         let json = serde_json::to_string_pretty(
             &results
@@ -1748,22 +1793,16 @@ impl LektonMcpServer {
             }
         }
 
-        let params =
-            crate::db::documentation_feedback_repository::DocumentationFeedbackListParams {
-                query: None,
-                kind,
-                status,
-                delivery_source_id,
-                search_references: false,
-                page: params.page,
-                per_page: params.limit.clamp(1, 50),
-            };
-        let repo = &self.documentation_feedback_repo;
-        let page = match &access {
-            FeedbackAccess::Global => repo.list(params).await,
-            FeedbackAccess::Sources(sources) => repo.list_scoped(params, sources).await,
-        }
-        .map_err(app_err)?;
+        let params = DocumentationFeedbackListParams {
+            query: None,
+            kind,
+            status,
+            delivery_source_id,
+            search_references: false,
+            page: params.page,
+            per_page: params.limit.clamp(1, 50),
+        };
+        let page = self.granted_feedback(&access, params).await?;
 
         // Build a source_id → metadata map once for repo resolution.
         let source_map: HashMap<String, DocumentSource> = self
@@ -1775,53 +1814,10 @@ impl LektonMcpServer {
             .map(|s| (s.id.clone(), s))
             .collect();
 
-        // Resolve every referenced doc slug in a single batch.
-        let mut all_slugs: Vec<String> = Vec::new();
-        for item in &page.items {
-            for uri in item
-                .related_resources
-                .iter()
-                .chain(item.target_resource_uri.iter())
-                .chain(item.suggested_target_resource.iter())
-            {
-                if let Ok(slug) = slug_from_docs_uri(uri) {
-                    all_slugs.push(slug.to_string());
-                }
-            }
-        }
-        all_slugs.sort();
-        all_slugs.dedup();
-        let mut docs = self
-            .document_repo
-            .find_by_slugs(&all_slugs)
-            .await
-            .map_err(app_err)?;
-        // Feedback grants do not grant access to document metadata. The batch
-        // includes every release, even archived and non-latest copies.
         let admin = user_ctx.user.is_admin && matches!(access, FeedbackAccess::Global);
-        docs.sort_unstable_by(|a, b| a.slug.cmp(&b.slug));
-        let mut doc_map = HashMap::new();
-        for versions in docs.chunk_by(|a, b| a.slug == b.slug) {
-            let Some(doc) = versions.iter().find(|doc| doc.is_latest) else {
-                continue;
-            };
-            if !admin && (doc.is_archived || !can_read_document(&user_ctx, doc)) {
-                continue;
-            }
-            if let FeedbackAccess::Sources(sources) = &access {
-                if !doc
-                    .source_id
-                    .as_ref()
-                    .is_some_and(|id| sources.contains(id))
-                    || versions
-                        .iter()
-                        .any(|other| other.source_id != doc.source_id)
-                {
-                    continue;
-                }
-            }
-            doc_map.insert(doc.slug.as_str(), doc);
-        }
+        let doc_map = self
+            .visible_feedback_docs(&user_ctx, &access, &page.items)
+            .await?;
         let visible_uri = |uri: &&String| {
             admin || slug_from_docs_uri(uri).is_ok_and(|slug| doc_map.contains_key(slug))
         };
@@ -2079,6 +2075,76 @@ impl LektonMcpServer {
 }
 
 impl LektonMcpServer {
+    async fn granted_feedback(
+        &self,
+        access: &FeedbackAccess,
+        params: DocumentationFeedbackListParams,
+    ) -> Result<DocumentationFeedbackPage, McpError> {
+        let repo = &self.documentation_feedback_repo;
+        match access {
+            FeedbackAccess::Global => repo.list(params).await,
+            FeedbackAccess::Sources(sources) => repo.list_scoped(params, sources).await,
+        }
+        .map_err(app_err)
+    }
+
+    /// Latest documents referenced by `items` that the caller may see, by slug.
+    /// Feedback grants do not grant access to document metadata.
+    async fn visible_feedback_docs(
+        &self,
+        user_ctx: &UserContext,
+        access: &FeedbackAccess,
+        items: &[DocumentationFeedback],
+    ) -> Result<std::collections::HashMap<String, Document>, McpError> {
+        // Resolve every referenced doc slug in a single batch.
+        let mut all_slugs: Vec<String> = Vec::new();
+        for item in items {
+            for uri in item
+                .related_resources
+                .iter()
+                .chain(item.target_resource_uri.iter())
+                .chain(item.suggested_target_resource.iter())
+            {
+                if let Ok(slug) = slug_from_docs_uri(uri) {
+                    all_slugs.push(slug.to_string());
+                }
+            }
+        }
+        all_slugs.sort();
+        all_slugs.dedup();
+        // The batch includes every release, even archived and non-latest copies.
+        let mut docs = self
+            .document_repo
+            .find_by_slugs(&all_slugs)
+            .await
+            .map_err(app_err)?;
+        let admin = user_ctx.user.is_admin && matches!(access, FeedbackAccess::Global);
+        docs.sort_unstable_by(|a, b| a.slug.cmp(&b.slug));
+        let mut doc_map = std::collections::HashMap::new();
+        for versions in docs.chunk_by(|a, b| a.slug == b.slug) {
+            let Some(doc) = versions.iter().find(|doc| doc.is_latest) else {
+                continue;
+            };
+            if !admin && (doc.is_archived || !can_read_document(user_ctx, doc)) {
+                continue;
+            }
+            if let FeedbackAccess::Sources(sources) = access {
+                if !doc
+                    .source_id
+                    .as_ref()
+                    .is_some_and(|id| sources.contains(id))
+                    || versions
+                        .iter()
+                        .any(|other| other.source_id != doc.source_id)
+                {
+                    continue;
+                }
+            }
+            doc_map.insert(doc.slug.clone(), doc.clone());
+        }
+        Ok(doc_map)
+    }
+
     /// Recheck the current target even for delivery IDs. A claim can outlive
     /// either the original source assignment or the claimant's grants.
     async fn update_feedback(

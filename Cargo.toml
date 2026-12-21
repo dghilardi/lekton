@@ -20,12 +20,12 @@ path = "src/main.rs"
 [[bin]]
 name = "rag-eval"
 path = "src/bin/rag_eval.rs"
-required-features = ["ssr"]
+required-features = ["rag-tools"]
 
 [[bin]]
 name = "rag-bench"
 path = "src/bin/rag_bench.rs"
-required-features = ["ssr"]
+required-features = ["rag-tools"]
 
  [dependencies]
 # Leptos ecosystem
@@ -200,6 +200,9 @@ cookie = "0.18"
 default = ["mermaid", "schema-viewers"]
 mermaid = []
 schema-viewers = []
+# Builds the rag-eval and rag-bench tools; kept out of `ssr` so `cargo test`
+# does not link two more large binaries that no test runs.
+rag-tools = ["ssr"]
 hydrate = [
     "leptos/hydrate",
     "dep:console_error_panic_hook",

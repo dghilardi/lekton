@@ -132,7 +132,7 @@ The setup script and `.env.example` already include commented examples for these
 Once the corpus is indexed, the `rag-eval` binary measures how well the retrieval pipeline answers a known set of queries. It calls the same retrieval path used by the chat (`ChatService::retrieve_only`) and reports Recall@k, MRR and nDCG@k for both pre-rerank and post-rerank candidates, so the impact of the cross-encoder reranker is directly visible.
 
 ```bash
-cargo run --bin rag-eval --features ssr --no-default-features -- \
+cargo run --bin rag-eval --features rag-tools --no-default-features -- \
     --queries eval/queries.jsonl --top-k 10
 # Optional JSON dump for diffing across runs:
 #   --json-output reports/run-$(date +%s).json
@@ -303,8 +303,8 @@ npm ci
 # Unit tests
 cargo test --features ssr --lib
 
-# Integration tests (single-threaded to avoid container conflicts)
-cargo test --features ssr --test '*' -- --test-threads=1
+# Integration tests (each test starts its own containers; 4 at a time is fastest)
+cargo test --features ssr --test integration -- --test-threads=4
 
 # E2E tests — server must be running on :3000 first
 source .env

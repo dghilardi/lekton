@@ -6,6 +6,10 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Integration tests now build as one test binary (`tests/integration/`) and run four at a time, so a library change relinks one binary instead of 43. Run them with `just test-integration` or `cargo test --features ssr --test integration -- --test-threads=4` (filter with a module name such as `test_auth::`). Search tests wait for Meilisearch's task queue to empty instead of sleeping 2 s.
+
+- **Breaking (developer tooling):** `rag-eval` and `rag-bench` now need `--features rag-tools` instead of `--features ssr`, so `cargo test` no longer links them.
+
 - Delegated administrators now see the **Admin** navigation link (landing on their first allowed `/admin/*` section) and a filtered administration sidebar showing only the sections their live roles and enabled features permit, instead of scattering `/admin/*` links inside the account menu. Pure global Content Managers keep **Create Page** in the account menu without an **Admin** link.
 
 - Updated the OpenAPI viewer (Scalar) to 1.88. Its operation links are now real links, and code samples keep the portal's AA-contrast syntax colours.

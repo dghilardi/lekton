@@ -33,9 +33,10 @@ fmt-check:
 test: npm-deps
     cargo test --features ssr --lib
 
+# Every test starts its own containers: more than 4 at once is slower and times out.
 # Run integration tests (requires Docker for MongoDB, MinIO, Meilisearch)
 test-integration: npm-deps
-    cargo test --features ssr --test '*' -- --test-threads=1
+    cargo test --features ssr --test integration -- --test-threads=4
 
 # Run e2e tests — starts the server if it is not already running on :3000
 test-e2e *ARGS: npm-deps

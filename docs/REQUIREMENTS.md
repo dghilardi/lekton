@@ -245,7 +245,12 @@ Keep audit access global even when feedback management is delegated.
 List reports with `feedback.read` on their current target. Restrict
 delivery filters and returned deliveries to granted sources. Show document
 metadata to delegates only for readable, current, unarchived documents
-within scope. Keep the reporter's personal search separate from management.
+within scope.
+
+Search always covers the caller's own reports. `feedback.read` adds the
+reports it covers, within the bounds of the PAT. For delegates, exclude
+reference fields from the match and hide related documents they cannot see;
+a source delegate does not receive related report IDs.
 Revocation and expiry affect the next tool call with the same PAT.
 
 #### MCP feedback writes
@@ -348,6 +353,10 @@ active or not, the limits that keep it working at the next start:
   roles a Super Admin can put in a token and the explicit list of non-system
   levels at that moment, because a token never acts as an administrator;
 - a scoped machine token: its own levels and write flag, with no roles.
+
+A bounded machine token never reads drafts, so a converted full-admin machine
+token loses them. An integration that needs drafts must use the PAT of a user
+who may read them.
 
 Each conversion records a `limit` credential event on the `system` channel.
 Only tokens still without limits are changed, so later starts change

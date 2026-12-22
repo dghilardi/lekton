@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- **Breaking with the source registry on (`features.sources`):** each source accepts CI writes only from its own service tokens. A source without one, existing sources included, is bound to the first token that publishes it and can write all its pages; other tokens are then refused. Source Maintainers and Super Admins manage the tokens under **Admin → Sources**, and every change is audited. `LKN__AUTH__SERVICE_TOKEN` is never bound and can only publish sources without a token. Feedback deliveries now complete only through their own source.
+- **Breaking with the source registry on (`features.sources`):** each source accepts CI writes only from its own service tokens. A source without one, existing sources included, is bound to the first token that publishes it and can write all its pages; other tokens are then refused. Source Maintainers and Super Admins manage the tokens under **Admin → Sources**, and every change is audited. Service tokens may now have overlapping scopes, so several pipelines can publish one source and a token can be rotated without downtime. `LKN__AUTH__SERVICE_TOKEN` is never bound and can only publish sources without a token. Feedback deliveries now complete only through their own source.
 
 - The Audit Log records CI document imports and syncs, including the service token ID, source, queued job outcomes, and counts of saved, unchanged, pending and archived pages.
 
@@ -15,6 +15,8 @@ All notable changes to this project will be documented in this file.
 - Prometheus metrics for the MCP server: calls, errors, latency and response size per tool, document reads, and the best score of each `search_documents` call to spot documentation gaps.
 
 ### Changed
+
+- **Breaking:** new service tokens must name at least the first level of each scope, such as `docs/*`; `*` is refused. Existing `*` tokens keep working.
 
 - Lekton’s new logo combines the letter L with turning pages and follows the active theme.
 

@@ -102,20 +102,9 @@ pub async fn create_service_token(
         .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty())
         .collect();
-    if allowed_scopes.is_empty() {
-        return Err(ServerFnError::new("At least one scope is required"));
-    }
-
-    let has_overlap = state
-        .service_token_repo
-        .check_scope_overlap(&allowed_scopes, None)
+    crate::api::admin::ensure_new_token_scopes(&state, &allowed_scopes)
         .await
         .map_err(credential_error)?;
-    if has_overlap {
-        return Err(ServerFnError::new(
-            "Scopes overlap with an existing service token",
-        ));
-    }
 
     let raw_token = TokenService::generate_opaque_token();
     let token_hash = TokenService::hash_token(&raw_token);

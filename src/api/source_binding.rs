@@ -23,8 +23,8 @@ pub(crate) fn bindings(state: &AppState) -> Option<&dyn SourceTokenRepository> {
         .then_some(state.source_token_repo.as_ref())
 }
 
-/// Deactivated tokens hold nothing. A replacement has the same scopes, which
-/// may only be reused once the old token is off, so this is how tokens rotate.
+/// Deactivated tokens hold nothing: a source left without an active token is
+/// bound to the next one that publishes it.
 async fn any_active(tokens: &dyn ServiceTokenRepository, ids: &[String]) -> Result<bool, AppError> {
     for id in ids {
         if tokens.find_by_id(id).await?.is_some_and(|t| t.is_active) {

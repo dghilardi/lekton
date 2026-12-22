@@ -39,6 +39,10 @@ fn server(state: AppState) -> axum_test::TestServer {
                 "/api/v1/deliveries/complete",
                 post(lekton::api::deliveries::complete_deliveries_handler),
             )
+            .route(
+                "/api/v1/admin/service-tokens",
+                post(lekton::api::admin::create_service_token_handler),
+            )
             .route(GetSourceTokens::PATH, post(server_fn))
             .route(AddSourceToken::PATH, post(server_fn))
             .route(RemoveSourceToken::PATH, post(server_fn))
@@ -378,4 +382,39 @@ async fn source_maintainers_add_and_remove_tokens() {
     assert!(!serde_json::to_string(&history)
         .unwrap()
         .contains("unknown\""));
+}
+
+#[tokio::test]
+async fn new_tokens_may_overlap_but_never_cover_everything() {
+    let (env, state) = start().await;
+    let app = server(state.clone());
+    let mut without_registry = state;
+    without_registry.features.sources = false;
+    let without_registry = server(without_registry);
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    let admin = env.auth_cookie(&admin);
+    let create = |app: &axum_test::TestServer, name: &str, scope: &str| {
+        app.post("/api/v1/admin/service-tokens")
+            .add_cookie(admin.clone())
+            .json(&json!({"name": name, "allowed_scopes": ["guides/*", scope], "can_write": true}))
+    };
+
+    for (i, scope) in ["*", "/*", "**", "*/docs", "", " /docs"].iter().enumerate() {
+        for app in [&app, &without_registry] {
+            let refused = create(app, &format!("wide-{i}"), scope).await;
+            refused.assert_status_bad_request();
+            assert!(refused.text().contains("first level"), "{scope}");
+        }
+    }
+
+    create(&app, "first", "docs/*")
+        .await
+        .assert_status_success();
+    create(&app, "second", "docs/*")
+        .await
+        .assert_status_success();
+    create(&app, "exact", "docs").await.assert_status_success();
+    let refused = create(&without_registry, "third", "docs/*").await;
+    refused.assert_status_bad_request();
+    assert!(refused.text().contains("overlap"));
 }

@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.46.0] 2026-12-22
+
 ### Added
 
 - **Breaking with the source registry on (`features.sources`):** each source accepts CI writes only from its own service tokens. A source without one, existing sources included, is bound to the first token that publishes it and can write all its pages; other tokens are then refused. Source Maintainers and Super Admins manage the tokens under **Admin → Sources**, and every change is audited. Service tokens may now have overlapping scopes, so several pipelines can publish one source and a token can be rotated without downtime. `LKN__AUTH__SERVICE_TOKEN` is never bound and can only publish sources without a token. Feedback deliveries now complete only through their own source.

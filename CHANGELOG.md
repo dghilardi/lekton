@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- `LKN__AUTH__SERVICE_TOKEN` is now optional: without it Lekton starts normally and accepts only scoped service tokens. The PDF upload form no longer uses it, and its page revisions are recorded as `document-upload` instead of `legacy`.
+
 ## [0.46.0] 2026-12-22
 
 ### Added

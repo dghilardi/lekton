@@ -803,7 +803,7 @@ pub async fn ingest_handler(
         revision_keep_last: state.revision_keep_last,
         release_repo: state.release_repo.as_ref(),
         rag: state.rag_service.as_deref(),
-        legacy_token: Some(&state.service_token),
+        legacy_token: state.service_token.as_deref(),
     };
 
     let token = validate_token(

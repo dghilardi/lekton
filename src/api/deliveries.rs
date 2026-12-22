@@ -259,7 +259,7 @@ pub async fn last_sync_handler(
         state.documentation_feedback_repo.as_ref(),
         state.service_token_repo.as_ref(),
         bindings(&state),
-        Some(&state.service_token),
+        state.service_token.as_deref(),
         request,
     )
     .await
@@ -275,7 +275,7 @@ pub async fn complete_deliveries_handler(
         state.documentation_feedback_repo.as_ref(),
         state.service_token_repo.as_ref(),
         bindings(&state),
-        Some(&state.service_token),
+        state.service_token.as_deref(),
         state.audit_repo.as_ref(),
         request,
     )

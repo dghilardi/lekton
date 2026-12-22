@@ -382,6 +382,8 @@ async fn only_page_editors_upload_editor_files() {
 fn upload_server(env: &common::TestEnv) -> axum_test::TestServer {
     let mut state = env.app_state.clone();
     state.features.document_upload = true;
+    // The form must not depend on the shared service token.
+    state.service_token = None;
     axum_test::TestServer::new(
         Router::new()
             .route(SaveDocumentWithAttachment::PATH, post(server_fn))

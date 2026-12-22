@@ -418,3 +418,29 @@ async fn new_tokens_may_overlap_but_never_cover_everything() {
     refused.assert_status_bad_request();
     assert!(refused.text().contains("overlap"));
 }
+
+#[tokio::test]
+async fn without_a_shared_token_only_scoped_tokens_publish() {
+    let (env, mut state) = start().await;
+    state.service_token = None;
+    let server = server(state);
+    let (_, scoped) = token(&env, "docs", &["docs/*"]).await;
+
+    for raw in ["", "test-token", "dev-token"] {
+        let publish = server
+            .post("/api/v1/ingest")
+            .json(&page(raw, "repo", "docs/a"))
+            .await;
+        publish.assert_status_unauthorized();
+        let sync = server
+            .post("/api/v1/sync")
+            .json(&json!({"service_token": raw, "source_id": "repo", "documents": [], "archive_missing": true}))
+            .await;
+        sync.assert_status_unauthorized();
+    }
+    server
+        .post("/api/v1/ingest")
+        .json(&page(&scoped, "repo", "docs/a"))
+        .await
+        .assert_status_ok();
+}

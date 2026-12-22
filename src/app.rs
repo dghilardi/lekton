@@ -126,7 +126,8 @@ pub struct AppState {
     pub revision_keep_last: usize,
     pub storage_client: Arc<dyn crate::storage::client::StorageClient>,
     pub search_service: Option<Arc<dyn crate::search::client::SearchService>>,
-    pub service_token: String,
+    /// Shared environment token, or `None` when only scoped tokens are accepted.
+    pub service_token: Option<String>,
     pub service_token_repo: Arc<dyn crate::db::service_token_repository::ServiceTokenRepository>,
     pub document_revision_repo:
         Arc<dyn crate::db::document_revision_repository::DocumentRevisionRepository>,

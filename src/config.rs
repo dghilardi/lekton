@@ -356,7 +356,8 @@ pub struct AuthConfig {
     pub demo_mode: bool,
     /// Allow demo mode even when a JWT secret is present.
     pub allow_demo_in_production: bool,
-    /// API service token for ingestion endpoints. Required in production.
+    /// Shared token that can write everywhere through the ingestion endpoints.
+    /// Leave unset to accept only scoped service tokens.
     pub service_token: Option<String>,
     /// HMAC secret for JWT signing. Required when `demo_mode = false`.
     pub jwt_secret: Option<String>,

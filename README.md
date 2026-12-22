@@ -344,7 +344,7 @@ Common variables:
 | `LKN__STORAGE__BUCKET`          | S3 bucket name                       | *(required)*                     |
 | `LKN__STORAGE__ENDPOINT`        | Custom S3 endpoint (MinIO, etc.)     | *(AWS default)*                  |
 | `AWS_REGION`                    | AWS region                           | *(from AWS config)*              |
-| `LKN__AUTH__SERVICE_TOKEN`      | Token for CI/CD ingestion API        | *(optional)*                     |
+| `LKN__AUTH__SERVICE_TOKEN`      | Shared CI/CD token, writes anywhere  | *(unset: scoped tokens only)*    |
 | `LKN__AUTH__DEMO_MODE`          | Enable built-in demo auth            | `false`                          |
 | `LKN__AUTH__CLIENT_ID`          | OAuth2/OIDC client ID                | *(required for auth)*            |
 | `LKN__AUTH__CLIENT_SECRET`      | OAuth2/OIDC client secret            | *(required for auth)*            |

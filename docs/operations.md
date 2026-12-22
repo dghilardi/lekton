@@ -399,7 +399,8 @@ as `legacy`. To replace it, with the source registry on:
    which ones used it.
 2. Give their pipelines a scoped service token. A source is bound at the next
    sync and then refuses the environment token.
-3. When no `legacy` publications remain, unset the variable and restart.
+3. When no `legacy` publications remain, unset the variable and restart. Lekton
+   then accepts only scoped service tokens.
 
 **Emergency revocation** (token compromised):
 

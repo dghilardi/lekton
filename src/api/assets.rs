@@ -483,7 +483,7 @@ pub async fn check_hashes_handler(
         state.asset_repo.as_ref(),
         &request.entries,
         state.service_token_repo.as_ref(),
-        Some(&state.service_token),
+        state.service_token.as_deref(),
         &request.service_token,
     )
     .await?;
@@ -543,7 +543,7 @@ pub async fn upload_asset_handler(
         &content_type,
         data,
         state.service_token_repo.as_ref(),
-        Some(&state.service_token),
+        state.service_token.as_deref(),
         &service_token,
         state.max_attachment_size_bytes,
     )
@@ -630,7 +630,7 @@ pub async fn delete_asset_handler(
         state.storage_client.as_ref(),
         &key,
         state.service_token_repo.as_ref(),
-        Some(&state.service_token),
+        state.service_token.as_deref(),
         &request.service_token,
     )
     .await?;

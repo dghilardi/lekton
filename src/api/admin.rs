@@ -217,6 +217,41 @@ pub struct ServiceTokenSummary {
     pub is_active: bool,
 }
 
+/// Check the scopes of a service token about to be created.
+///
+/// Each one names at least its first level, so no new token covers everything.
+/// Overlaps are refused only without the source registry: with it, a source
+/// accepts just its own tokens, and may need several on the same paths.
+pub(crate) async fn ensure_new_token_scopes(
+    state: &AppState,
+    scopes: &[String],
+) -> Result<(), AppError> {
+    if scopes.is_empty() {
+        return Err(AppError::BadRequest(
+            "At least one scope is required".into(),
+        ));
+    }
+    for scope in scopes {
+        let first_level = scope.split('/').next().unwrap_or_default().trim();
+        if first_level.is_empty() || first_level.contains('*') {
+            return Err(AppError::BadRequest(format!(
+                "Scope '{scope}' must start with a specific first level, such as docs/*"
+            )));
+        }
+    }
+    if !state.features.sources
+        && state
+            .service_token_repo
+            .check_scope_overlap(scopes, None)
+            .await?
+    {
+        return Err(AppError::BadRequest(
+            "Scopes overlap with an existing service token".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// `POST /api/v1/admin/service-tokens`
 ///
 /// Creates a new scoped service token. Returns the raw token value once.
@@ -239,22 +274,7 @@ pub async fn create_service_token_handler(
     if name.is_empty() {
         return Err(AppError::BadRequest("Token name cannot be empty".into()));
     }
-    if req.allowed_scopes.is_empty() {
-        return Err(AppError::BadRequest(
-            "At least one scope is required".into(),
-        ));
-    }
-
-    // Check for scope overlap with existing tokens
-    let has_overlap = state
-        .service_token_repo
-        .check_scope_overlap(&req.allowed_scopes, None)
-        .await?;
-    if has_overlap {
-        return Err(AppError::BadRequest(
-            "Scopes overlap with an existing service token".into(),
-        ));
-    }
+    ensure_new_token_scopes(&state, &req.allowed_scopes).await?;
 
     // Generate raw token and hash it
     let raw_token = crate::auth::token_service::TokenService::generate_opaque_token();

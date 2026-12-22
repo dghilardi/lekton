@@ -400,8 +400,13 @@ unbound sources only. Binding compares the stored tokens atomically, so
 concurrent first publications bind one token. An import already running when
 another token is bound may still complete.
 
-Deactivated tokens hold nothing, so a replacement created after the old token
-is turned off takes over at its next publication.
+Deactivated tokens hold nothing: once a source has no active token, the next
+one that covers it takes over at its next publication.
+
+A new service token names at least the first level of every scope; `*` is
+refused, and existing `*` tokens keep working. Active tokens may overlap only
+with the registry on. A page belongs to one source across all its releases, so
+an import for another source is refused whatever release it names.
 
 `sources.manage` on the source allows listing, adding and removing its tokens.
 Offer only active, writable service tokens whose scopes match at least one of

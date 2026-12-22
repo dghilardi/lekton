@@ -630,7 +630,7 @@ metadata deletion. Removing metadata does not remove documents or grants.
 Each source also lists its **Publishing tokens**. The first service token that
 publishes a source and can write all its pages is added automatically; other
 tokens are then refused. Source Maintainers can add or remove tokens, for
-example when two pipelines share a source. The shared
+example when two pipelines share a source or a token is being replaced. The shared
 `LKN__AUTH__SERVICE_TOKEN` is never added and can only publish sources without
 a token.
 

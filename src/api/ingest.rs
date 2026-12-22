@@ -196,10 +196,21 @@ pub(crate) async fn process_authorized_ingest(
     //    Scoped to the release being written: `create_or_update` upserts on
     //    (slug, release), so the existence check has to match the same key or a
     //    new release would be mistaken for an update of an older one.
-    let by_slug = ctx
-        .repo
-        .find_all_by_slug(&request.slug)
-        .await?
+    let same_slug = ctx.repo.find_all_by_slug(&request.slug).await?;
+    // A slug belongs to one source across all its releases. Checked before the
+    // rename below writes anything.
+    if let Some(owner) = same_slug
+        .iter()
+        .filter(|d| !d.is_archived)
+        .filter_map(|d| d.source_id.as_deref())
+        .find(|owner| *owner != request.source_id)
+    {
+        return Err(AppError::Forbidden(format!(
+            "Document '{}' belongs to source '{owner}' and cannot be overwritten by source '{}'",
+            request.slug, request.source_id
+        )));
+    }
+    let by_slug = same_slug
         .into_iter()
         .find(|d| d.release.as_deref() == request.release.as_deref());
     let (old_doc, old_s3_key_before_rename, renamed_from) = if by_slug
@@ -252,20 +263,6 @@ pub(crate) async fn process_authorized_ingest(
         ),
         None => (vec![], vec![], None),
     };
-
-    // Reject cross-source overwrites of non-archived documents.
-    if let Some(ref existing) = old_doc {
-        if !existing.is_archived {
-            if let Some(ref existing_source_id) = existing.source_id {
-                if existing_source_id != &request.source_id {
-                    return Err(AppError::Forbidden(format!(
-                        "Document '{}' belongs to source '{}' and cannot be overwritten by source '{}'",
-                        request.slug, existing_source_id, request.source_id
-                    )));
-                }
-            }
-        }
-    }
 
     let source_path_changed = old_doc
         .as_ref()
@@ -2626,6 +2623,27 @@ mod tests {
         match result.unwrap_err() {
             AppError::Forbidden(msg) => assert!(msg.contains("source-a")),
             other => panic!("Expected Forbidden, got: {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_ingest_cross_source_is_rejected_in_another_release() {
+        let storage = MockStorage::new();
+        let repo = MockRepo::new();
+        let token_repo = MockServiceTokenRepo::new();
+        let ctx = make_ctx(&repo, &storage, &token_repo, Some("valid-token"));
+
+        let mut req_a = make_request("valid-token", "docs/shared");
+        req_a.source_id = "source-a".to_string();
+        req_a.release = Some("1.0".to_string());
+        process_ingest(&ctx, req_a).await.unwrap();
+
+        for release in [None, Some("2.0".to_string())] {
+            let mut req_b = make_request("valid-token", "docs/shared");
+            req_b.source_id = "source-b".to_string();
+            req_b.release = release;
+            let result = process_ingest(&ctx, req_b).await;
+            assert!(matches!(result, Err(AppError::Forbidden(m)) if m.contains("source-a")));
         }
     }
 

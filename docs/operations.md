@@ -352,17 +352,28 @@ Service tokens are stored hashed in MongoDB (`service_tokens` collection). The r
 **Rotation procedure:**
 
 1. Create a new token via the admin panel or API, noting the raw value.
-2. Update all consumers (CI pipelines, sync agents) to use the new token.
-3. Deactivate the old token via the admin panel (`/admin/settings` → *Service Tokens* → *Deactivate*).
-4. Verify consumers work, then optionally delete the old token from the DB.
+2. With the source registry on, add it to each source the old one publishes in **Admin → Sources**.
+3. Update all consumers (CI pipelines, sync agents) to use the new token.
+4. Deactivate the old token via the admin panel (`/admin/settings` → *Service Tokens* → *Deactivate*).
+5. Verify consumers work, then optionally delete the old token from the DB.
 
-Two active tokens cannot have overlapping scopes. To reuse the same scopes,
-deactivate the old token first; pipelines fail until they use the new one.
+If you skip step 2, the new token is refused until the old one is deactivated.
+It then takes over each source at its next publication, if its scopes cover
+all the source's pages.
 
-With the source registry on, each source accepts only its own tokens. Once the
-old token is deactivated, the new one takes over each source at its next
-publication, if its scopes cover all the source's pages. Otherwise add it in
-**Admin → Sources**.
+With the source registry off, two active tokens cannot have overlapping
+scopes: deactivate the old token first; pipelines fail until they use the new
+one.
+
+### Token scopes
+
+A new token must name at least the first level of each path, such as `docs/*`;
+`*` is refused. Existing `*` tokens keep working.
+
+With the source registry on, several tokens may cover the same paths. Sources
+keep their pages apart, but attachments, prompts and schemas belong to no
+source: any writable token whose scopes match can overwrite them. Keep scopes
+as narrow as the pipeline allows.
 
 ### Retiring the shared `LKN__AUTH__SERVICE_TOKEN`
 

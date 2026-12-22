@@ -14,74 +14,6 @@ All notable changes to this project will be documented in this file.
 
 - Prometheus metrics for the MCP server: calls, errors, latency and response size per tool, document reads, and the best score of each `search_documents` call to spot documentation gaps.
 
-### Changed
-
-- Browsers download about 77% less for the application bundle: release builds serve `/pkg/` and `/js/` files as Brotli or gzip. `/pkg/` files now have a content hash in their names and are cached for a year, so browsers download them again only when they change.
-
-- **Breaking:** new service tokens must name at least the first level of each scope, such as `docs/*`; `*` is refused. Existing `*` tokens keep working.
-
-- Lekton’s new logo combines the letter L with turning pages and follows the active theme.
-
-- **Breaking:** the PDF upload endpoint (`POST /api/v1/document-upload/asset`) and the summary stream (`GET /api/v1/document-upload/summary`) now check current grants instead of the admin flag in the session. Someone whose admin flag was revoked after sign-in is refused unless they hold the Content Manager role.
-
-- Integration tests now build as one test binary (`tests/integration/`) and run four at a time, so a library change relinks one binary instead of 43. Run them with `just test-integration` or `cargo test --features ssr --test integration -- --test-threads=4` (filter with a module name such as `test_auth::`). Search tests wait for Meilisearch's task queue to empty instead of sleeping 2 s.
-
-- **Breaking (developer tooling):** `rag-eval` and `rag-bench` now need `--features rag-tools` instead of `--features ssr`, so `cargo test` no longer links them.
-
-- Delegated administrators now see the **Admin** navigation link (landing on their first allowed `/admin/*` section) and a filtered administration sidebar showing only the sections their live roles and enabled features permit, instead of scattering `/admin/*` links inside the account menu. Pure global Content Managers keep **Create Page** in the account menu without an **Admin** link.
-
-- MCP `search_documentation_feedback` now also returns the reports the caller can read with `feedback.read`, globally or on their sources, so Feedback Managers, Source Maintainers and limited PATs can spot duplicates filed by others. Everyone else still finds only their own reports.
-
-- Updated the OpenAPI viewer (Scalar) to 1.88. Its operation links are now real links, and code samples keep the portal's AA-contrast syntax colours.
-
-- Updated `metrics-exporter-prometheus` to 0.19 and `metrics` to 0.25 together, so the application and the Prometheus exporter keep sharing one metrics recorder.
-
-- The English and Italian project pages now show the demo portal in both themes, illustrate how document access affects an MCP client and separate local setup from optional services.
-
-- The role editor highlights new and removed roles, offers **Undo** for removals and counts unsaved changes beside **Save roles**. Expiries are picked as a date and last through the end of that UTC day. Access Administrators open a level's **Inheritance** instead of an **Edit** form whose name fields they could not change.
-
-- **Breaking:** an access level can be deleted only when no document, prompt, schema, user, other level or service token still refers to it. Deleting it also removes every Access Administrator grant on it.
-
-- Require an exact, existing non-system level for each Access Administrator grant. Replace inactive global grants in the role editor.
-
-- **Breaking:** documentation feedback is resolved through deliveries (ADR-0001). `claim_documentation_feedback` now takes only the item and makes the caller its only claimant. New MCP tools let the claimant plan one delivery per repository, each with its `Lekton-Delivery: lkd_…` commit trailer, attach pull requests, cancel deliveries and submit the item for review (`in_review`). Claiming needs `feedback.claim` globally or on the target document's source, and `list_documentation_feedback` needs `feedback.read` on the same scope; user-less unbounded machine PATs no longer bypass these checks on `list_documentation_feedback` and feedback workflow writes (create a bounded PAT with `feedback_manager`/`source_maintainer` grants, or use a user PAT with those roles). Existing claims become one pending delivery in `in_review` each, and legacy claims without a source are reopened.
-
-### Removed
-
-- **Breaking:** `POST /api/v1/feedback/resolve` and the `Resolves-Lekton-Feedback` trailer. Any writable service token could close any claimed item by naming its source; nothing called the endpoint.
-
-### Fixed
-
-- Opening or refreshing a page directly as a signed-in non-admin reader, such as an administration page for a delegated role, no longer breaks the page with a hydration error that left it on "Checking permissions…".
-
-- **Breaking:** with documentation versioning on, staging a release (`lekton-sync --version`) and finalizing it now need a service token whose scopes cover every document of the source, as promotion already did; a source with no documents yet is exempt. Scope refusals no longer name documents, and a refused finalization no longer leaves the release published.
-
-- Revoking Super Admin access takes effect on the next request for maintenance, navigation order, AI budgets, asset administration and chat feedback, even with an existing session.
-
-- A writable service token could archive, list or rename another source's documents outside its scopes by naming that source in a sync or ingest request. Sync now archives and reports only documents within the token's scopes, and ingest refuses to rename a document outside them.
-
-- **Breaking:** editor image and file uploads (`POST /api/v1/upload-image`, `POST /api/v1/editor/upload-asset`) accepted any signed-in user. They now need `documents.edit` (Super Admin or global Content Manager).
-
-- Route web UI service token creation and deactivation (`src/server/service_tokens.rs`) through the audited `CredentialWriter`, return the persisted token ID, verify live administrator status in MongoDB for credential writes and custom CSS saves, and avoid recording non-UUID caller IDs on early credential refusals so raw secrets cannot reach `audit_events`.
-
-- Reject PATs (including writable machine PATs) in service-token authentication (`/api/v1/deliveries/*` and other service-token routes).
-
-- Make `lekton-sync` treat `405 Method Not Allowed` (in addition to `404 Not Found`) from `/api/v1/deliveries/*` as an unsupported server and skip deliveries cleanly against older servers or instances with documentation feedback disabled; batch delivery reports at 500 IDs per call and avoid advancing `last-sync` when a delivery exhausts conflict retries.
-
-- Prevent cross-delegate lockout when an Access Administrator adds an inherited parent to a level delegated to another active administrator; ignore inactive legacy global grants during delegated level creation and deletion; guard `recompute_access_levels` writes on `assigned_access_levels` so concurrent revocations cannot be overwritten.
-
-- Add Migration 028 indexes for the unfiltered/actor/target `audit_events` timeline, unique `source_sync_references.source_id`, and `role_assignments.grants.scope`, and add a top-level `timestamp <=` bound to audit cursor queries.
-
-- Gate Leptos schema-endpoint reindex server functions on `features.schema_registry`, add **Audit Log** to the admin sidebar, let Super Admins uncheck pre-existing deleted access levels in User Management, and fix UI edge cases in the role editor Undo action, access-level create dialog reset, feedback empty-page navigation, and `cli/Dockerfile` default runtime target.
-
-- Show server errors in the access level and user panels without the framework and error-kind prefixes, explain why a level, an Edit button or one's own account is locked, and keep locked level checkboxes legible.
-
-- Keep the signed-in menu available while delegated navigation permissions load.
-
-- Require an administrator session to save portal CSS through the server function.
-
-### Added
-
 - Global Content Managers can create and edit hand-authored pages in the editor, within the levels they can read: **Create Page** in the account menu and **Edit** on those pages. Changing a page's level, and browsing or deleting every asset, stay with Super Admins. Each save appears in the Audit Log under **Pages**.
 
 - `mcp.allow_unlimited_pats` (`LKN__MCP__ALLOW_UNLIMITED_PATS`, default `true`) retires PATs without limits. Set to `false`, Lekton gives each existing one, once at startup and with an audit event, the limits that keep it working: its owner's roles, or every global role and non-system level for an administrator's or a full-admin machine token. REST and the web forms then refuse to create tokens without limits.
@@ -143,7 +75,74 @@ All notable changes to this project will be documented in this file.
 - Allow global Platform Operators to run and inspect search, RAG and schema reindex jobs. Revocations take effect on the next request.
 
 - Show Index Management in the account menu for delegated operators.
+
 - Define built-in administrative permissions and role scopes for incremental adoption. Existing accounts and endpoint access stay unchanged.
+
+### Changed
+
+- **Breaking:** new service tokens must name at least the first level of each scope, such as `docs/*`; `*` is refused. Existing `*` tokens keep working.
+
+- **Breaking:** the PDF upload endpoint (`POST /api/v1/document-upload/asset`) and the summary stream (`GET /api/v1/document-upload/summary`) now check current grants instead of the admin flag in the session. Someone whose admin flag was revoked after sign-in is refused unless they hold the Content Manager role.
+
+- **Breaking (developer tooling):** `rag-eval` and `rag-bench` now need `--features rag-tools` instead of `--features ssr`, so `cargo test` no longer links them.
+
+- **Breaking:** an access level can be deleted only when no document, prompt, schema, user, other level or service token still refers to it. Deleting it also removes every Access Administrator grant on it.
+
+- **Breaking:** documentation feedback is resolved through deliveries (ADR-0001). `claim_documentation_feedback` now takes only the item and makes the caller its only claimant. New MCP tools let the claimant plan one delivery per repository, each with its `Lekton-Delivery: lkd_…` commit trailer, attach pull requests, cancel deliveries and submit the item for review (`in_review`). Claiming needs `feedback.claim` globally or on the target document's source, and `list_documentation_feedback` needs `feedback.read` on the same scope; user-less unbounded machine PATs no longer bypass these checks on `list_documentation_feedback` and feedback workflow writes (create a bounded PAT with `feedback_manager`/`source_maintainer` grants, or use a user PAT with those roles). Existing claims become one pending delivery in `in_review` each, and legacy claims without a source are reopened.
+
+- Browsers download about 77% less for the application bundle: release builds serve `/pkg/` and `/js/` files as Brotli or gzip. `/pkg/` files now have a content hash in their names and are cached for a year, so browsers download them again only when they change.
+
+- Lekton’s new logo combines the letter L with turning pages and follows the active theme.
+
+- Integration tests now build as one test binary (`tests/integration/`) and run four at a time, so a library change relinks one binary instead of 43. Run them with `just test-integration` or `cargo test --features ssr --test integration -- --test-threads=4` (filter with a module name such as `test_auth::`). Search tests wait for Meilisearch's task queue to empty instead of sleeping 2 s.
+
+- Delegated administrators now see the **Admin** navigation link (landing on their first allowed `/admin/*` section) and a filtered administration sidebar showing only the sections their live roles and enabled features permit, instead of scattering `/admin/*` links inside the account menu. Pure global Content Managers keep **Create Page** in the account menu without an **Admin** link.
+
+- MCP `search_documentation_feedback` now also returns the reports the caller can read with `feedback.read`, globally or on their sources, so Feedback Managers, Source Maintainers and limited PATs can spot duplicates filed by others. Everyone else still finds only their own reports.
+
+- Updated the OpenAPI viewer (Scalar) to 1.88. Its operation links are now real links, and code samples keep the portal's AA-contrast syntax colours.
+
+- Updated `metrics-exporter-prometheus` to 0.19 and `metrics` to 0.25 together, so the application and the Prometheus exporter keep sharing one metrics recorder.
+
+- The English and Italian project pages now show the demo portal in both themes, illustrate how document access affects an MCP client and separate local setup from optional services.
+
+- The role editor highlights new and removed roles, offers **Undo** for removals and counts unsaved changes beside **Save roles**. Expiries are picked as a date and last through the end of that UTC day. Access Administrators open a level's **Inheritance** instead of an **Edit** form whose name fields they could not change.
+
+- Require an exact, existing non-system level for each Access Administrator grant. Replace inactive global grants in the role editor.
+
+### Removed
+
+- **Breaking:** `POST /api/v1/feedback/resolve` and the `Resolves-Lekton-Feedback` trailer. Any writable service token could close any claimed item by naming its source; nothing called the endpoint.
+
+### Fixed
+
+- **Breaking:** with documentation versioning on, staging a release (`lekton-sync --version`) and finalizing it now need a service token whose scopes cover every document of the source, as promotion already did; a source with no documents yet is exempt. Scope refusals no longer name documents, and a refused finalization no longer leaves the release published.
+
+- **Breaking:** editor image and file uploads (`POST /api/v1/upload-image`, `POST /api/v1/editor/upload-asset`) accepted any signed-in user. They now need `documents.edit` (Super Admin or global Content Manager).
+
+- Opening or refreshing a page directly as a signed-in non-admin reader, such as an administration page for a delegated role, no longer breaks the page with a hydration error that left it on "Checking permissions…".
+
+- Revoking Super Admin access takes effect on the next request for maintenance, navigation order, AI budgets, asset administration and chat feedback, even with an existing session.
+
+- A writable service token could archive, list or rename another source's documents outside its scopes by naming that source in a sync or ingest request. Sync now archives and reports only documents within the token's scopes, and ingest refuses to rename a document outside them.
+
+- Route web UI service token creation and deactivation (`src/server/service_tokens.rs`) through the audited `CredentialWriter`, return the persisted token ID, verify live administrator status in MongoDB for credential writes and custom CSS saves, and avoid recording non-UUID caller IDs on early credential refusals so raw secrets cannot reach `audit_events`.
+
+- Reject PATs (including writable machine PATs) in service-token authentication (`/api/v1/deliveries/*` and other service-token routes).
+
+- Make `lekton-sync` treat `405 Method Not Allowed` (in addition to `404 Not Found`) from `/api/v1/deliveries/*` as an unsupported server and skip deliveries cleanly against older servers or instances with documentation feedback disabled; batch delivery reports at 500 IDs per call and avoid advancing `last-sync` when a delivery exhausts conflict retries.
+
+- Prevent cross-delegate lockout when an Access Administrator adds an inherited parent to a level delegated to another active administrator; ignore inactive legacy global grants during delegated level creation and deletion; guard `recompute_access_levels` writes on `assigned_access_levels` so concurrent revocations cannot be overwritten.
+
+- Add Migration 028 indexes for the unfiltered/actor/target `audit_events` timeline, unique `source_sync_references.source_id`, and `role_assignments.grants.scope`, and add a top-level `timestamp <=` bound to audit cursor queries.
+
+- Gate Leptos schema-endpoint reindex server functions on `features.schema_registry`, add **Audit Log** to the admin sidebar, let Super Admins uncheck pre-existing deleted access levels in User Management, and fix UI edge cases in the role editor Undo action, access-level create dialog reset, feedback empty-page navigation, and `cli/Dockerfile` default runtime target.
+
+- Show server errors in the access level and user panels without the framework and error-kind prefixes, explain why a level, an Edit button or one's own account is locked, and keep locked level checkboxes legible.
+
+- Keep the signed-in menu available while delegated navigation permissions load.
+
+- Require an administrator session to save portal CSS through the server function.
 
 ## [0.45.1] 2026-12-05
 

@@ -21,6 +21,19 @@ Integration and E2E tests, platform builds, packaging and release-image smoke te
 must succeed before images are pushed. The smoke tests start the server against MongoDB,
 check SSR and static assets, and run both CLI images (including the CI shell).
 
+Release builds run `LEPTOS_HASH_FILES=true cargo leptos build --release`, then
+`scripts/stage-site-assets.sh`, which completes `target/site` and writes the `.br`
+and `.gz` copies of `pkg/` and `js/` that the server sends to browsers accepting
+them. `target/site/hash.txt` lists the hashes in the `pkg/` file names: keep it in the
+site root, where the server reads it at startup. After replacing a file in `js/`,
+delete its `.br` and `.gz` copies or the server keeps sending the old content.
+`custom.css` and the other files in the site root are not compressed, so they can be
+replaced freely. To check a running release:
+
+```bash
+node scripts/check-served-assets.mjs http://localhost:3000
+```
+
 The default Docker builds and the existing `runtime` / `ci` targets still compile
 from source. To check the artifact-based targets locally, download the `site`,
 `bin-x86_64-unknown-linux-gnu` and `bin-x86_64-unknown-linux-musl` artifacts from

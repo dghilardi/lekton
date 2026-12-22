@@ -43,7 +43,7 @@ docker run --rm --entrypoint sh "$PREFIX:ci" -c '
 
 docker network create "$PREFIX" >/dev/null
 docker run -d --name "$PREFIX-mongo" --network "$PREFIX" mongo:7 >/dev/null
-docker run -d --name "$PREFIX-server" --network "$PREFIX" \
+docker run -d --name "$PREFIX-server" --network "$PREFIX" -p 127.0.0.1::3000 \
   -e "LKN__DATABASE__URI=mongodb://$PREFIX-mongo:27017" \
   -e LKN__DATABASE__NAME=lekton_smoke -e LKN__AUTH__DEMO_MODE=true \
   -e LKN__STORAGE__BUCKET=lekton-smoke \
@@ -56,9 +56,7 @@ for attempt in $(seq 1 60); do
   fi
   sleep 1
 done
-for path in / /pkg/lekton.wasm /pkg/lekton.js /pkg/lekton.css \
-  /js/mermaid.esm.min.mjs /js/tiptap.js /js/scalar-standalone.js /js/asyncapi-standalone.js; do
-  docker exec "$PREFIX-server" curl -sf -o /dev/null "http://localhost:3000$path"
-done
+docker exec "$PREFIX-server" curl -sf -o /dev/null http://localhost:3000/
+node scripts/check-served-assets.mjs "http://$(docker port "$PREFIX-server" 3000/tcp)"
 docker exec "$PREFIX-server" test -r /usr/lib/libpdfium.so
 echo "Release images serve SSR pages and static assets; both CLI images run successfully, and the CI image has git."

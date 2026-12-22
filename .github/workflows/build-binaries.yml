@@ -26,6 +26,8 @@ on:
       - packaging/**
       - scripts/package-*.sh
       - scripts/smoke-release-images.sh
+      - scripts/stage-site-assets.sh
+      - scripts/check-served-assets.mjs
   workflow_dispatch:
   workflow_call:
 
@@ -67,11 +69,8 @@ jobs:
 
       - name: Build site
         run: |
-          cargo leptos build --release --frontend-only
+          LEPTOS_HASH_FILES=true cargo leptos build --release --frontend-only
           bash scripts/stage-site-assets.sh
-          test -f target/site/pkg/lekton.wasm
-          test -f target/site/pkg/lekton.js
-          test -f target/site/pkg/lekton.css
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -270,9 +269,7 @@ jobs:
             sleep 1
           done
           curl -sf -o /dev/null http://127.0.0.1:3000/ || { cat lekton.log; exit 1; }
-          curl -sf -o /dev/null http://127.0.0.1:3000/pkg/lekton.wasm
-          curl -sf -o /dev/null http://127.0.0.1:3000/pkg/lekton.css
-          curl -sf -o /dev/null http://127.0.0.1:3000/js/mermaid.esm.min.mjs
+          node scripts/check-served-assets.mjs http://127.0.0.1:3000
           echo "Packaged server is serving pages and assets"
 
       - name: Smoke test lekton-sync on Ubuntu 18.04

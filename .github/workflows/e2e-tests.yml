@@ -112,30 +112,34 @@ jobs:
           aws --endpoint-url http://localhost:9000 s3 mb s3://lekton-e2e
 
       - name: Build application
-        run: cargo leptos build --release
-
-      - name: Check WASM bundle size
-        run: |
-          WASM_FILE=$(find target/site/pkg -name '*.wasm' | head -1)
-          if [ -z "$WASM_FILE" ]; then
-            echo "ERROR: no .wasm file found in target/site/pkg"
-            exit 1
-          fi
-          SIZE_BYTES=$(stat -c%s "$WASM_FILE")
-          SIZE_KB=$((SIZE_BYTES / 1024))
-          THRESHOLD_KB=3840  # 3.75 MiB: release is ~3.5 MiB with erased components and no HTML sanitizer in the browser
-          echo "WASM bundle: $WASM_FILE — ${SIZE_KB} KB"
-          if [ "$SIZE_BYTES" -gt $((THRESHOLD_KB * 1024)) ]; then
-            echo "FAIL: WASM bundle (${SIZE_KB} KB) exceeds ${THRESHOLD_KB} KB threshold"
-            exit 1
-          fi
-          echo "OK: WASM bundle is within threshold (${SIZE_KB} KB / ${THRESHOLD_KB} KB)"
+        run: LEPTOS_HASH_FILES=true cargo leptos build --release
 
       - name: Stage static assets into site root
         # Guarantee every served static asset is in target/site/js even when the
         # cargo build is fully cached (the public/ -> target/site/ sync is skipped).
         # Same script is used by the Dockerfile so e2e and production never drift.
         run: bash scripts/stage-site-assets.sh
+
+      # Holds the size measured by the last run on main, to show the difference.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: wasm-size.txt
+          key: wasm-size-${{ github.ref_name }}-${{ github.sha }}
+          restore-keys: wasm-size-main-
+
+      - name: Check WASM bundle size
+        # What browsers download: the Brotli copy, not the raw file.
+        run: |
+          SIZE_KB=$(( $(stat -c%s target/site/pkg/lekton.*.wasm.br) / 1024 ))
+          THRESHOLD_KB=900  # release is ~850 KB
+          MAIN_KB=$(cat wasm-size.txt 2>/dev/null || true)
+          echo "$SIZE_KB" > wasm-size.txt
+          echo "WASM bundle (Brotli): ${SIZE_KB} KB of ${THRESHOLD_KB} KB, main: ${MAIN_KB:-unknown}${MAIN_KB:+ KB, difference: $((SIZE_KB - MAIN_KB)) KB}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$SIZE_KB" -gt "$THRESHOLD_KB" ]; then
+            echo "::error::The WASM bundle exceeds the budget"
+            exit 1
+          fi
 
       - name: Run E2E tests
         run: npx playwright test

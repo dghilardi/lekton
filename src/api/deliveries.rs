@@ -8,10 +8,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::api::feedback_audit::FeedbackAudit;
+use crate::api::source_binding::{bindings, ensure_publisher};
+use crate::api::token_validation::{resolve_service_token, ResolvedServiceToken};
 use crate::db::audit_repository::{AuditRepository, FeedbackAction, Outcome};
 use crate::db::documentation_feedback_models::{DeliveryCompletion, SyncReference};
 use crate::db::documentation_feedback_repository::DocumentationFeedbackRepository;
 use crate::db::service_token_repository::ServiceTokenRepository;
+use crate::db::source_token_repository::SourceTokenRepository;
 use crate::error::AppError;
 
 /// Most delivery ids accepted in one completion call.
@@ -60,20 +63,18 @@ pub struct SkippedDelivery {
 }
 
 /// Resolve the token and require write access, as for document upload.
-async fn writable_token_name(
+async fn writable_token(
     tokens: &dyn ServiceTokenRepository,
     legacy_token: Option<&str>,
     raw_token: &str,
-) -> Result<String, AppError> {
-    let token =
-        crate::api::token_validation::resolve_service_token(tokens, legacy_token, raw_token)
-            .await?;
+) -> Result<ResolvedServiceToken, AppError> {
+    let token = resolve_service_token(tokens, legacy_token, raw_token).await?;
     if !token.can_write {
         return Err(AppError::Forbidden(
             "Token does not have write permission".into(),
         ));
     }
-    Ok(token.name)
+    Ok(token)
 }
 
 fn required_source_id(source_id: &str) -> Result<&str, AppError> {
@@ -87,11 +88,13 @@ fn required_source_id(source_id: &str) -> Result<&str, AppError> {
 pub async fn process_last_sync(
     repo: &dyn DocumentationFeedbackRepository,
     tokens: &dyn ServiceTokenRepository,
+    bindings: Option<&dyn SourceTokenRepository>,
     legacy_token: Option<&str>,
     request: LastSyncRequest,
 ) -> Result<LastSyncResponse, AppError> {
-    writable_token_name(tokens, legacy_token, &request.service_token).await?;
+    let token = writable_token(tokens, legacy_token, &request.service_token).await?;
     let source_id = required_source_id(&request.source_id)?;
+    ensure_publisher(bindings, tokens, source_id, token.id.as_deref()).await?;
     Ok(LastSyncResponse {
         reference: repo.last_sync_reference(source_id).await?,
     })
@@ -100,16 +103,12 @@ pub async fn process_last_sync(
 pub async fn process_complete_deliveries(
     repo: &dyn DocumentationFeedbackRepository,
     tokens: &dyn ServiceTokenRepository,
+    bindings: Option<&dyn SourceTokenRepository>,
     legacy_token: Option<&str>,
     audit_repo: &dyn AuditRepository,
     request: CompleteDeliveriesRequest,
 ) -> Result<CompleteDeliveriesResponse, AppError> {
-    let token = crate::api::token_validation::resolve_service_token(
-        tokens,
-        legacy_token,
-        &request.service_token,
-    )
-    .await?;
+    let token = resolve_service_token(tokens, legacy_token, &request.service_token).await?;
     let token_name = token.name;
     let audit = FeedbackAudit::new(
         audit_repo,
@@ -124,6 +123,12 @@ pub async fn process_complete_deliveries(
         ));
     }
     let source_id = required_source_id(&request.source_id)?;
+    if let Err(error) = ensure_publisher(bindings, tokens, source_id, token.id.as_deref()).await {
+        if matches!(error, AppError::Forbidden(_)) {
+            audit.finish(Outcome::Denied, None).await;
+        }
+        return Err(error);
+    }
     if request.delivery_ids.len() > MAX_DELIVERY_IDS {
         return Err(AppError::BadRequest(format!(
             "At most {MAX_DELIVERY_IDS} delivery ids per call"
@@ -160,7 +165,7 @@ pub async fn process_complete_deliveries(
     };
     let mut had_conflict = false;
     for id in ids {
-        match complete_one(repo, id, &completion, audit.clone()).await? {
+        match complete_one(repo, id, &completion, bindings.is_some(), audit.clone()).await? {
             CompleteOutcome::Completed => response.completed.push(id.to_string()),
             CompleteOutcome::Skipped(reason) => response.skipped.push(SkippedDelivery {
                 id: id.to_string(),
@@ -198,6 +203,7 @@ async fn complete_one(
     repo: &dyn DocumentationFeedbackRepository,
     delivery_id: &str,
     completion: &DeliveryCompletion,
+    own_source_only: bool,
     mut audit: FeedbackAudit<'_>,
 ) -> Result<CompleteOutcome, AppError> {
     for attempt in 0..SAVE_ATTEMPTS {
@@ -207,6 +213,13 @@ async fn complete_one(
         audit.target(&item.id);
         if let Some(delivery) = item.deliveries.iter().find(|d| d.id == delivery_id) {
             audit.delivery(&delivery.id);
+            // Otherwise a token could complete any delivery by naming its own source.
+            if own_source_only && completion.source_id.as_ref() != Some(&delivery.source_id) {
+                audit.finish(Outcome::Rejected, None).await;
+                return Ok(CompleteOutcome::Skipped(
+                    "delivery belongs to another source".into(),
+                ));
+            }
         }
         match item.complete_delivery(delivery_id, completion.clone()) {
             Ok(()) => {}
@@ -245,6 +258,7 @@ pub async fn last_sync_handler(
     process_last_sync(
         state.documentation_feedback_repo.as_ref(),
         state.service_token_repo.as_ref(),
+        bindings(&state),
         Some(&state.service_token),
         request,
     )
@@ -260,6 +274,7 @@ pub async fn complete_deliveries_handler(
     process_complete_deliveries(
         state.documentation_feedback_repo.as_ref(),
         state.service_token_repo.as_ref(),
+        bindings(&state),
         Some(&state.service_token),
         state.audit_repo.as_ref(),
         request,
@@ -503,6 +518,7 @@ mod tests {
         let response = process_complete_deliveries(
             &repo,
             &EmptyTokens,
+            None,
             Some("legacy-tok"),
             &audit,
             CompleteDeliveriesRequest {

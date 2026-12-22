@@ -16,6 +16,7 @@ mod pats;
 mod reindex;
 pub(super) mod roles;
 mod service_tokens;
+mod source_tokens;
 mod sources;
 mod users;
 

@@ -501,14 +501,6 @@ pub async fn sync_handler(
         ));
     }
 
-    if request.archive_missing && !request.dry_run {
-        crate::api::ingest_jobs::ensure_source_idle(
-            &state,
-            &request.source_id,
-            &request.service_token,
-        )
-        .await?;
-    }
     let token = resolve_writable_token(
         state.service_token_repo.as_ref(),
         Some(&state.service_token),
@@ -524,9 +516,33 @@ pub async fn sync_handler(
             request.release.as_deref(),
         )
     });
+    if let Err(error) = crate::api::source_binding::ensure_publisher(
+        crate::api::source_binding::bindings(&state),
+        state.service_token_repo.as_ref(),
+        &request.source_id,
+        token.id.as_deref(),
+    )
+    .await
+    {
+        if let (Some(audit), AppError::Forbidden(_)) = (&audit, &error) {
+            audit.finish(Outcome::Denied, None).await;
+        }
+        return Err(error);
+    }
+    if request.archive_missing && !request.dry_run {
+        crate::api::ingest_jobs::ensure_source_idle(
+            &state,
+            &request.source_id,
+            &request.service_token,
+        )
+        .await?;
+    }
     if let Some(audit) = &audit {
         audit.request().await?;
     }
+    // Neither a preview nor an empty list shows who publishes the source.
+    let claims = !request.dry_run && !request.documents.is_empty();
+    let source_id = request.source_id.clone();
     let mut counts = PublicationCounts::default();
     let response = process_authorized_sync(
         state.document_repo.as_ref(),
@@ -550,7 +566,17 @@ pub async fn sync_handler(
         };
         audit.finish(outcome, Some(counts)).await;
     }
-    Ok(axum::Json(response?))
+    let response = response?;
+    if claims {
+        crate::api::source_binding::claim_source(
+            &state,
+            &source_id,
+            token.id.as_deref(),
+            &token.scopes,
+        )
+        .await;
+    }
+    Ok(axum::Json(response))
 }
 
 #[cfg(test)]

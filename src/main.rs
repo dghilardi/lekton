@@ -1143,6 +1143,9 @@ async fn main() {
         feedback_repo,
         documentation_feedback_repo,
         document_source_repo,
+        source_token_repo: Arc::new(
+            lekton::db::source_token_repository::MongoSourceTokenRepository::new(&mongo_db),
+        ),
         usage_event_repo,
         embedding_cache_repo,
         embedding_cache_namespaces,

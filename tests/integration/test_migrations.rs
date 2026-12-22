@@ -762,6 +762,7 @@ async fn migration_026_adds_audit_indexes_alongside_feedback_deliveries() {
         "026_add_role_audit_indexes",
         "027_add_audit_level_index",
         "028_add_audit_timeline_and_sync_ref_indexes",
+        "029_add_source_tokens_index",
     ] {
         assert_eq!(
             migrations
@@ -791,6 +792,8 @@ async fn migration_026_adds_audit_indexes_alongside_feedback_deliveries() {
         sync_ref_indexes.iter().any(|n| n == "source_id_1"),
         "missing source_id_1: {sync_ref_indexes:?}"
     );
+    let source_token_indexes = index_names(&env.db, "source_tokens").await;
+    assert!(source_token_indexes.iter().any(|n| n == "source_id_1"));
     let role_indexes = index_names(&env.db, "role_assignments").await;
     assert!(
         role_indexes

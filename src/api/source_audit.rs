@@ -1,5 +1,6 @@
-//! A source metadata change has a durable intent before its write. Record
-//! only the source ID: never field values, repository URLs or contacts.
+//! A source change has a durable intent before its write. Record only the
+//! source ID and the ID of a bound token: never field values, repository URLs,
+//! contacts or token names.
 use crate::auth::authorization::Permission;
 use crate::db::audit_repository::{
     AuditRepository, Channel, Outcome, SourceEvent, SourceOperation,
@@ -25,6 +26,7 @@ impl<'a> SourceAudit<'a> {
                 action: Permission::SourcesManage,
                 operation,
                 source_id: None,
+                token_id: None,
                 outcome: Outcome::Requested,
             },
         }
@@ -32,6 +34,15 @@ impl<'a> SourceAudit<'a> {
 
     pub fn target(&mut self, id: &str) {
         self.event.source_id = Some(id.to_owned());
+    }
+
+    pub fn token(&mut self, id: &str) {
+        self.event.token_id = Some(id.to_owned());
+    }
+
+    pub fn channel(mut self, channel: Channel) -> Self {
+        self.event.channel = channel;
+        self
     }
 
     pub async fn request(&self) -> Result<(), AppError> {

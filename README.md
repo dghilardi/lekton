@@ -627,13 +627,21 @@ contacts. A contact is informational and grants no permissions. Super Admins
 control linked users, repository URL, mainline branch, automated review and
 metadata deletion. Removing metadata does not remove documents or grants.
 
+Each source also lists its **Publishing tokens**. The first service token that
+publishes a source and can write all its pages is added automatically; other
+tokens are then refused. Source Maintainers can add or remove tokens, for
+example when two pipelines share a source. The shared
+`LKN__AUTH__SERVICE_TOKEN` is never added and can only publish sources without
+a token.
+
 #### Reviewing the audit log
 
 Open **Audit Log** in the account menu as a Super Admin or global Auditor.
 The timeline shows role changes, user access assignments, access level
 operations, feedback, source metadata and credential changes in UTC. Search
 by exact actor ID, target user ID or request ID. Select **Sources** to see
-metadata saves and deletions without exposing repository URLs or contacts.
+metadata saves and deletions, and tokens allowed or no longer allowed to
+publish a source, without exposing repository URLs or contacts.
 Select **Credentials** to see PAT and service token changes and refusals; the
 target user ID finds the PATs of one owner. Events never show token values,
 names or scopes.

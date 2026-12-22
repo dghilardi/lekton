@@ -77,8 +77,9 @@ with their pull request links, are still pending.
   token name, source and reference. Unknown, cancelled or already completed
   identifiers are reported back as skipped, so retries are safe.
 - The caller must be a writable service token, legacy or scoped, as for
-  document upload. The delivery's `source_id` is recorded but not enforced
-  yet: tokens are shared across sources. It allows a stricter rule later.
+  document upload. With the source registry on, the token must be allowed to
+  publish the source, and a delivery for another source is skipped. With it
+  off, the delivery's `source_id` is recorded but not enforced.
 - Any branch the pipeline syncs counts. Which branch triggers `lekton-sync` is
   the pipeline's decision, as it already is for document uploads.
 

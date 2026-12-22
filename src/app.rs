@@ -26,6 +26,7 @@ pub use crate::server::prompts::*;
 pub use crate::server::reindex::*;
 pub use crate::server::search::*;
 pub use crate::server::service_tokens::*;
+pub use crate::server::source_tokens::*;
 pub use crate::server::sources::*;
 pub use crate::server::usage::*;
 pub use crate::server::users::*;
@@ -176,6 +177,7 @@ pub struct AppState {
     pub documentation_feedback_repo:
         Arc<dyn crate::db::documentation_feedback_repository::DocumentationFeedbackRepository>,
     pub document_source_repo: Arc<dyn crate::db::source_repository::DocumentSourceRepository>,
+    pub source_token_repo: Arc<dyn crate::db::source_token_repository::SourceTokenRepository>,
     /// LLM usage event log. Present only when `usage.event_log` is enabled;
     /// the admin usage report is the only reader.
     pub usage_event_repo: Option<Arc<dyn crate::db::usage_repository::UsageEventRepository>>,

@@ -66,9 +66,12 @@ pub struct FeedbackEvent {
 pub enum SourceOperation {
     Save,
     Delete,
+    /// Let a service token publish the source.
+    AddToken,
+    RemoveToken,
 }
 
-/// Source metadata administration. Keep field values, URLs and contacts out.
+/// Source administration. Keep field values, URLs and contacts out.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SourceEvent {
     #[serde(with = "crate::db::bson_datetime")]
@@ -80,6 +83,8 @@ pub struct SourceEvent {
     pub operation: SourceOperation,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_id: Option<String>,
     pub outcome: Outcome,
 }
 
@@ -339,6 +344,8 @@ pub enum AuditDetails {
         operation: SourceOperation,
         #[serde(skip_serializing_if = "Option::is_none")]
         source_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        token_id: Option<String>,
     },
     #[serde(rename = "credentials.manage")]
     Credential {
@@ -831,6 +838,7 @@ mod tests {
                 action: Permission::SourcesManage,
                 operation,
                 source_id: source_id.clone(),
+                token_id: None,
                 outcome: Outcome::Requested,
             };
             let mut row = bson::serialize_to_document(&event).unwrap();
@@ -853,7 +861,7 @@ mod tests {
             assert!(json.get("repository_url").is_none());
             let decoded: AuditRecord = serde_json::from_value(json).unwrap();
             assert!(matches!(decoded.details, AuditDetails::Source {
-                operation: saved, source_id: id
+                operation: saved, source_id: id, token_id: None
             } if saved == operation && id == source_id));
         }
         let bad = bson::doc! {

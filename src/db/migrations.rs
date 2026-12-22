@@ -150,6 +150,25 @@ mod inner {
                 "ghilardi.davide@gmail.com",
                 add_audit_timeline_and_sync_ref_indexes,
             )
+            .register(
+                "029_add_source_tokens_index",
+                "ghilardi.davide@gmail.com",
+                add_source_tokens_index,
+            )
+    }
+
+    /// Two tokens publishing a new source at once must not both be bound.
+    async fn add_source_tokens_index(db: Database) -> Result<(), mongodb::error::Error> {
+        use mongodb::{options::IndexOptions, IndexModel};
+        db.collection::<bson::Document>("source_tokens")
+            .create_index(
+                IndexModel::builder()
+                    .keys(bson::doc! {"source_id": 1})
+                    .options(IndexOptions::builder().unique(true).build())
+                    .build(),
+            )
+            .await?;
+        Ok(())
     }
 
     async fn add_audit_timeline_and_sync_ref_indexes(

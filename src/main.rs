@@ -17,9 +17,10 @@ async fn mjs_content_type(
     response
 }
 
-/// Middleware that sets `Cache-Control` headers for static JS/CSS assets under `/js/`.
-/// Assets requested with a `?v=` version query get a 1-year immutable cache.
-/// Assets without a version query get a 1-hour cache (safe without fingerprinting).
+/// Middleware that sets `Cache-Control` headers for static assets under `/js/` and `/pkg/`.
+/// Assets with a content hash in the name or a `?v=` version query get a 1-year immutable cache.
+/// Other `/js/` assets get a 1-hour cache; other `/pkg/` files are revalidated, because
+/// they must match the hashed bundle that imports them.
 #[cfg(feature = "ssr")]
 async fn static_cache_headers(
     request: axum::extract::Request,
@@ -33,6 +34,12 @@ async fn static_cache_headers(
 
     let is_js_asset = path.starts_with("/js/")
         && (path.ends_with(".js") || path.ends_with(".mjs") || path.ends_with(".css"));
+    let is_pkg_asset = path.starts_with("/pkg/");
+    let is_immutable = if is_pkg_asset {
+        lekton::static_assets::is_hashed_pkg_path(&path)
+    } else {
+        has_version
+    };
 
     let mut response = next.run(request).await;
 
@@ -50,9 +57,15 @@ async fn static_cache_headers(
         );
     }
 
-    if is_js_asset {
-        let cache_header = if has_version {
+    // Never cache errors: during a rolling deploy an instance may not have the
+    // requested version yet.
+    let is_served =
+        response.status().is_success() || response.status() == axum::http::StatusCode::NOT_MODIFIED;
+    if is_served && (is_js_asset || is_pkg_asset) {
+        let cache_header = if is_immutable {
             axum::http::HeaderValue::from_static("public, max-age=31536000, immutable")
+        } else if is_pkg_asset {
+            axum::http::HeaderValue::from_static("no-cache")
         } else {
             axum::http::HeaderValue::from_static("public, max-age=3600")
         };
@@ -559,9 +572,19 @@ async fn main() {
     // Load Leptos options from Cargo.toml metadata
     let conf =
         get_configuration(None).expect("Failed to load Leptos configuration from Cargo.toml");
-    let leptos_options = conf.leptos_options;
+    let mut leptos_options = conf.leptos_options;
     let addr = leptos_options.site_addr;
     let site_root = leptos_options.site_root.to_string();
+
+    // Release builds ship the hashes of the /pkg/ file names inside the site
+    // root. Leptos looks next to the binary by default, which packages separate.
+    let hash_file = std::path::absolute(&site_root)
+        .expect("Failed to resolve the site root")
+        .join("hash.txt");
+    if hash_file.exists() {
+        leptos_options.hash_files = true;
+        leptos_options.hash_file = hash_file.to_string_lossy().into();
+    }
 
     // Compute asset fingerprints for cache-busting versioned URLs.
     lekton::static_assets::init(&site_root);
@@ -1354,7 +1377,13 @@ async fn main() {
         })
         .route_layer(tower_governor::GovernorLayer::new(governor_conf.clone()))
         // Static files (including custom.css), then the not-found page.
-        .fallback_service(ServeDir::new(&site_root).not_found_service(not_found))
+        // Serves the .br/.gz files written by scripts/stage-site-assets.sh.
+        .fallback_service(
+            ServeDir::new(&site_root)
+                .precompressed_br()
+                .precompressed_gzip()
+                .not_found_service(not_found),
+        )
         .layer(middleware::from_fn(static_cache_headers))
         .layer(middleware::from_fn(mjs_content_type))
         .layer(cors)

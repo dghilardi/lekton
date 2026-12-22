@@ -16,6 +16,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Browsers download about 77% less for the application bundle: release builds serve `/pkg/` and `/js/` files as Brotli or gzip. `/pkg/` files now have a content hash in their names and are cached for a year, so browsers download them again only when they change.
+
 - **Breaking:** new service tokens must name at least the first level of each scope, such as `docs/*`; `*` is refused. Existing `*` tokens keep working.
 
 - Lekton’s new logo combines the letter L with turning pages and follows the active theme.

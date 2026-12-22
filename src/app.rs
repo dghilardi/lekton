@@ -240,11 +240,13 @@ pub fn shell(options: LeptosOptions, _features: FeatureFlags) -> impl IntoView {
                     r#"document.documentElement.classList.add('lekton-play')"#
                 </script>
                 <AutoReload options=options.clone() />
-                <HydrationScripts options=options />
+                <HydrationScripts options=options.clone() />
+                // Rendered in place: keep it before MetaTags, which holds the
+                // custom.css link, so instance styles still override it.
+                <HashedStylesheet id="leptos" options=options />
                 <MetaTags />
                 <meta name="description" content="Lekton: A dynamic, high-performance Internal Developer Portal with RBAC and unified schema registry." />
                 {favicon}
-                <Stylesheet id="leptos" href="/pkg/lekton.css" />
                 <Link rel="stylesheet" href="/custom.css" />
                 {[
                     "/js/schema-viewers.js", "/js/editor-loader.js",

@@ -48,6 +48,17 @@ fn mtime_version(path: &str) -> Option<String> {
     })
 }
 
+/// Whether a path names a bundle file with its content hash in the name, e.g.
+/// `/pkg/lekton.<22-character hash>.wasm`. cargo-leptos leaves the files under
+/// `/pkg/snippets/` unhashed.
+pub fn is_hashed_pkg_path(path: &str) -> bool {
+    let Some(name) = path.strip_prefix("/pkg/") else {
+        return false;
+    };
+    let mut parts = name.split('.');
+    !name.contains('/') && parts.nth(1).is_some_and(|hash| hash.len() == 22) && parts.count() == 1
+}
+
 /// Whether a request path that matched neither a route nor a file names a
 /// static asset. Missing assets get a bare 404; any other unknown path gets
 /// the application's not-found page.
@@ -62,7 +73,24 @@ pub fn is_asset_path(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_asset_path;
+    use super::{is_asset_path, is_hashed_pkg_path};
+
+    #[test]
+    fn only_hashed_bundle_files_are_immutable() {
+        assert!(is_hashed_pkg_path(
+            "/pkg/lekton.1B2M2Y8AsgTpgAmY7PhCfg.wasm"
+        ));
+        assert!(is_hashed_pkg_path("/pkg/lekton.-B2M2Y8AsgTpgAmY7PhC_g.css"));
+        for path in [
+            "/pkg/lekton.wasm",
+            "/pkg/lekton.1B2M2Y8AsgTpgAmY7PhCfg",
+            "/pkg/snippets/lekton-0123456789abcdef/public/js/editor-assets.js",
+            "/pkg/snippets/lekton.1B2M2Y8AsgTpgAmY7PhCfg.js",
+            "/js/lekton.1B2M2Y8AsgTpgAmY7PhCfg.js",
+        ] {
+            assert!(!is_hashed_pkg_path(path), "{path}");
+        }
+    }
 
     #[test]
     fn asset_paths_are_recognised() {

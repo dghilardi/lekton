@@ -280,6 +280,12 @@ site-root = "target/site"
 # The site-root relative folder where all compiled output (JS, WASM and CSS) is written
 site-pkg-dir = "pkg"
 
+# Release builds set LEPTOS_HASH_FILES=true to put content hashes in the pkg/
+# file names (not set here: `cargo leptos watch` does not hash on rebuild).
+# The path is relative to the server binary: writing the hashes into the site
+# root ships them with the files they describe.
+hash-file-name = "../site/hash.txt"
+
 # Tailwind CSS v4 input file
 tailwind-input-file = "style/tailwind.css"
 

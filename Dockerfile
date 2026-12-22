@@ -38,9 +38,10 @@ RUN cargo chef cook --release --recipe-path recipe.json --features ssr && \
 # Copy source and build
 COPY . .
 RUN npm ci
-RUN cargo leptos build --release
+RUN LEPTOS_HASH_FILES=true cargo leptos build --release
 # Guarantee every served static asset is in target/site/js even when cargo
-# considers the build up-to-date and skips the public/ -> target/site/ sync.
+# considers the build up-to-date and skips the public/ -> target/site/ sync,
+# then write the .br/.gz copies the server sends.
 # Same script is used by the e2e workflow so the two environments never drift.
 RUN bash scripts/stage-site-assets.sh
 

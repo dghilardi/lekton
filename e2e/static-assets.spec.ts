@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { test, expect } from '@playwright/test';
 
 /**
@@ -28,6 +29,11 @@ test.describe('Static assets are served', () => {
       expect(resp.headers()['content-type'] ?? '').toMatch(asset.contentType);
     });
   }
+
+  test('assets are compressed, cacheable and hashed', ({ baseURL }) => {
+    test.skip(!process.env.CI, 'needs a release build staged by scripts/stage-site-assets.sh');
+    execFileSync('node', ['scripts/check-served-assets.mjs', baseURL!], { stdio: 'inherit' });
+  });
 
   test('mermaid esm module resolves its chunk imports', async ({ request }) => {
     // The mermaid entry module dynamically imports chunks from /js/chunks/.

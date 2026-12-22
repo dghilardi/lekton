@@ -13,6 +13,7 @@ pub mod prompts;
 pub mod reindex;
 pub mod search;
 pub mod service_tokens;
+pub mod source_tokens;
 pub mod sources;
 pub mod usage;
 pub mod users;

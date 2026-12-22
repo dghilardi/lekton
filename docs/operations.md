@@ -356,6 +356,27 @@ Service tokens are stored hashed in MongoDB (`service_tokens` collection). The r
 3. Deactivate the old token via the admin panel (`/admin/settings` → *Service Tokens* → *Deactivate*).
 4. Verify consumers work, then optionally delete the old token from the DB.
 
+Two active tokens cannot have overlapping scopes. To reuse the same scopes,
+deactivate the old token first; pipelines fail until they use the new one.
+
+With the source registry on, each source accepts only its own tokens. Once the
+old token is deactivated, the new one takes over each source at its next
+publication, if its scopes cover all the source's pages. Otherwise add it in
+**Admin → Sources**.
+
+### Retiring the shared `LKN__AUTH__SERVICE_TOKEN`
+
+The environment token can write anywhere and is recorded in the Audit Log only
+as `legacy`. To replace it, with the source registry on:
+
+1. In **Admin → Sources**, look for sources marked **no publishing token**:
+   the environment token, or tokens covering only part of a source, may still
+   publish them. The Audit Log (**CI publications**, actor `legacy`) shows
+   which ones used it.
+2. Give their pipelines a scoped service token. A source is bound at the next
+   sync and then refuses the environment token.
+3. When no `legacy` publications remain, unset the variable and restart.
+
 **Emergency revocation** (token compromised):
 
 ```bash

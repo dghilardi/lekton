@@ -131,14 +131,20 @@ fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoVie
         AuditDetails::Source {
             operation,
             source_id,
+            token_id,
         } => (
             match operation {
                 SourceOperation::Save => "Save source metadata",
                 SourceOperation::Delete => "Delete source metadata",
+                SourceOperation::AddToken => "Let token publish source",
+                SourceOperation::RemoveToken => "Stop token publishing source",
             },
             source_id.map_or_else(
                 || "No source ID recorded".into(),
-                |id| format!("Source {id}"),
+                |id| match token_id {
+                    Some(token) => format!("Source {id} · token {token}"),
+                    None => format!("Source {id}"),
+                },
             ),
             None,
         ),
@@ -536,6 +542,7 @@ mod tests {
             AuditDetails::Source {
                 operation: SourceOperation::Save,
                 source_id: Some("alpha".into()),
+                token_id: None,
             },
             Outcome::Applied,
         );
@@ -552,11 +559,22 @@ mod tests {
             AuditDetails::Source {
                 operation: SourceOperation::Delete,
                 source_id: None,
+                token_id: None,
             },
             Outcome::Denied,
         );
         assert!(html.contains("Delete source metadata"));
         assert!(html.contains("No source ID recorded"));
+        let html = render(
+            AuditDetails::Source {
+                operation: SourceOperation::AddToken,
+                source_id: Some("alpha".into()),
+                token_id: Some("ci-1".into()),
+            },
+            Outcome::Applied,
+        );
+        assert!(html.contains("Let token publish source"));
+        assert!(html.contains("Source alpha · token ci-1"));
     }
 
     #[test]

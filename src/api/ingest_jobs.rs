@@ -45,6 +45,13 @@ pub async fn submit(
         &request.content,
     )
     .await?;
+    super::source_binding::authorize_import(
+        &state,
+        &token,
+        &request.source_id,
+        request.release.as_deref(),
+    )
+    .await?;
     // Reject invalid identities and access levels before accepting durable work.
     if request.slug.is_empty() || request.slug.starts_with('/') || request.slug.contains("..") {
         return Err(AppError::BadRequest("Invalid document slug".into()));
@@ -152,8 +159,8 @@ pub async fn ensure_source_idle(
     state: &AppState,
     source_id: &str,
     token: &str,
-) -> Result<(), AppError> {
-    super::token_validation::validate_service_token(
+) -> Result<super::token_validation::ResolvedServiceToken, AppError> {
+    let token = super::token_validation::resolve_service_token(
         state.service_token_repo.as_ref(),
         Some(&state.service_token),
         token,
@@ -164,7 +171,7 @@ pub async fn ensure_source_idle(
             return Err(AppError::BadRequest("This source has pending imports; wait for their completion before archiving, finalizing or promoting".into()));
         }
     }
-    Ok(())
+    Ok(token)
 }
 
 #[cfg(test)]

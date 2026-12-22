@@ -159,3 +159,33 @@ async fn sync_completes_deliveries_resolves_the_item_and_stores_the_reference() 
         .unwrap()
         .contains("test-token"));
 }
+
+#[tokio::test]
+async fn a_source_cannot_complete_another_sources_delivery() {
+    let env = common::TestEnv::start().await;
+    let repo = &env.documentation_feedback_repo;
+    repo.create(in_review()).await.unwrap();
+    let mut state = env.app_state.clone();
+    state.features.sources = true;
+    let server = axum_test::TestServer::new(
+        axum::Router::new()
+            .route(
+                "/api/v1/deliveries/complete",
+                axum::routing::post(lekton::api::deliveries::complete_deliveries_handler),
+            )
+            .with_state(state),
+    );
+    let complete = |source: &str| {
+        server.post("/api/v1/deliveries/complete").json(&json!({
+            "service_token": "test-token", "source_id": source, "delivery_ids": [A],
+        }))
+    };
+    let body: serde_json::Value = complete("elsewhere").await.json();
+    assert_eq!(body["completed"], json!([]));
+    assert_eq!(
+        body["skipped"][0]["reason"],
+        "delivery belongs to another source"
+    );
+    let body: serde_json::Value = complete("docs-repo").await.json();
+    assert_eq!(body["completed"], json!([A]));
+}

@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- **Breaking with the source registry on (`features.sources`):** each source accepts CI writes only from its own service tokens. A source without one, existing sources included, is bound to the first token that publishes it and can write all its pages; other tokens are then refused. Source Maintainers and Super Admins manage the tokens under **Admin → Sources**, and every change is audited. `LKN__AUTH__SERVICE_TOKEN` is never bound and can only publish sources without a token. Feedback deliveries now complete only through their own source.
+
 - The Audit Log records CI document imports and syncs, including the service token ID, source, queued job outcomes, and counts of saved, unchanged, pending and archived pages.
 
 - Global Content Managers can create, edit and archive PDF documents through the upload form, for documents at levels they read. They reach it from **Upload Document** in the account menu, and **Edit** and **Archive** appear on those documents. They can link or summarize only PDFs they uploaded themselves or PDFs whose pages they can read. Saves are audited as `documents.edit` and archives as `documents.archive`; the Audit Log shows archives as **Archive page** under the **Pages** filter.

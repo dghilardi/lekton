@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::{
     api::ingest::{process_authorized_ingest, spawn_attachment_acl_recompute, IngestContext},
     api::publication_audit::PublicationAudit,
+    api::source_binding::{bindings, claim_source, ensure_publisher},
     app::AppState,
     config::IngestConfig,
     db::{
@@ -190,6 +191,7 @@ impl IngestQueue {
         )
         .for_job(&job.id, job.attempts);
         audit.request().await?;
+        let token_id = job.actor_id.as_deref().filter(|id| *id != "legacy");
         let result = timeout(
             Duration::from_secs(self.config.job_timeout_seconds),
             async {
@@ -198,6 +200,14 @@ impl IngestQueue {
                         "Import recovery attempts exhausted".into(),
                     ));
                 }
+                // The source may have been bound while the job was queued.
+                ensure_publisher(
+                    bindings(state),
+                    state.service_token_repo.as_ref(),
+                    &job.request.source_id,
+                    token_id,
+                )
+                .await?;
                 let bytes = state
                     .storage_client
                     .get_object(&job.staging_key)
@@ -217,6 +227,7 @@ impl IngestQueue {
         });
         match result {
             Ok(outcome) => {
+                claim_source(state, &job.request.source_id, token_id, &job.scopes).await;
                 job.state = if outcome.response.indexed {
                     IngestJobState::Succeeded
                 } else {

@@ -41,6 +41,7 @@ mod test_search;
 mod test_search_index;
 mod test_service_tokens;
 mod test_settings;
+mod test_source_tokens;
 mod test_sources;
 mod test_sync;
 mod test_upload;

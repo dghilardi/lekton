@@ -383,6 +383,35 @@ Only Super Admins can save repository URLs, mainline branches, linked users
 and automated review settings or delete metadata. Deletion leaves documents,
 grants and releases intact. A maintainer contact confers no permissions.
 
+#### Source publishing tokens
+
+With the source registry on, a source accepts CI writes only from the service
+tokens bound to it. This adds to the token's document scopes, and applies to
+imports (also when a queued job starts), syncs including previews, release
+finalization and promotion, and delivery calls. Record refused imports and
+syncs in the Audit Log. With the registry off, only scopes apply.
+
+A source with no active token accepts any token its scopes allow. It is bound
+to the first scoped token that publishes successfully and covers all its
+current pages. A sync binds only if it is not a preview, lists documents and
+the source already has pages. A token covering part of the source publishes
+without being bound. The environment token is never bound: it can publish
+unbound sources only. Binding compares the stored tokens atomically, so
+concurrent first publications bind one token. An import already running when
+another token is bound may still complete.
+
+Deactivated tokens hold nothing, so a replacement created after the old token
+is turned off takes over at its next publication.
+
+`sources.manage` on the source allows listing, adding and removing its tokens.
+Offer only active, writable service tokens whose scopes match at least one of
+its pages; show their names but not their scopes. A Super Admin may also bind
+a source without pages. Record each change, automatic ones included, with the
+source and token IDs and the intent before the write. Deleting source metadata
+keeps its tokens.
+
+A delivery completes only through its own source.
+
 #### Source registry navigation
 
 Gate the **Sources** sidebar entry, the **Admin** landing target and the direct

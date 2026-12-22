@@ -816,6 +816,14 @@ pub async fn ingest_handler(
         &request.content,
     )
     .await?;
+    crate::api::source_binding::authorize_import(
+        &state,
+        &token,
+        &request.source_id,
+        request.release.as_deref(),
+    )
+    .await?;
+    let source_id = request.source_id.clone();
     let audit = crate::api::publication_audit::PublicationAudit::new(
         state.audit_repo.as_ref(),
         token.id.as_deref().unwrap_or("legacy"),
@@ -835,6 +843,13 @@ pub async fn ingest_handler(
         Err(_) => audit.finish(Outcome::Unknown, None).await,
     }
     let outcome = result?;
+    crate::api::source_binding::claim_source(
+        &state,
+        &source_id,
+        token.id.as_deref(),
+        &token.scopes,
+    )
+    .await;
 
     spawn_attachment_acl_recompute(
         state.rag_service.clone(),

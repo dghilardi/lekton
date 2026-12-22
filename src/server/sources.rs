@@ -37,6 +37,9 @@ pub struct SourceInfo {
     pub maintainers: Vec<MaintainerDto>,
     /// Whether this source is opted into the automated documentation reviewer.
     pub review_enabled: bool,
+    /// Active service tokens bound to the source. Only the admin panel asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publishing_tokens: Option<usize>,
 }
 
 /// List authorized documentation sources: the union of source ids discovered on
@@ -53,18 +56,41 @@ pub async fn list_sources() -> Result<Vec<SourceInfo>, ServerFnError> {
         .source_access(&user, Permission::SourcesRead)
         .await
         .map_err(source_error)?;
-    load_sources(
-        state.document_repo.as_ref(),
-        state.document_source_repo.as_ref(),
-        authority,
-        &access,
-    )
+    async {
+        let mut sources = load_sources(
+            state.document_repo.as_ref(),
+            state.document_source_repo.as_ref(),
+            authority,
+            &access,
+        )
+        .await?;
+        let active: std::collections::HashSet<String> = state
+            .service_token_repo
+            .list_all()
+            .await?
+            .into_iter()
+            .filter(|token| token.is_active)
+            .map(|token| token.id)
+            .collect();
+        let bound = state.source_token_repo.list().await?;
+        for source in &mut sources {
+            source.publishing_tokens = Some(
+                bound
+                    .iter()
+                    .filter(|row| row.source_id == source.id)
+                    .flat_map(|row| &row.token_ids)
+                    .filter(|id| active.contains(*id))
+                    .count(),
+            );
+        }
+        Ok(sources)
+    }
     .await
     .map_err(source_error)
 }
 
 #[cfg(feature = "ssr")]
-fn source_error(error: AppError) -> ServerFnError {
+pub(super) fn source_error(error: AppError) -> ServerFnError {
     match error {
         AppError::Forbidden(_) | AppError::NotFound(_) => {
             ServerFnError::new("Source unavailable or outside your permissions")
@@ -74,6 +100,17 @@ fn source_error(error: AppError) -> ServerFnError {
             tracing::error!(%other, "Source operation failed");
             ServerFnError::new("Unable to process documentation sources")
         }
+    }
+}
+
+#[cfg(feature = "ssr")]
+pub(super) fn audit_outcome(result: &Result<(), AppError>) -> crate::db::audit_repository::Outcome {
+    use crate::db::audit_repository::Outcome;
+    match result {
+        Ok(()) => Outcome::Applied,
+        Err(AppError::Forbidden(_) | AppError::NotFound(_)) => Outcome::Denied,
+        Err(AppError::BadRequest(_)) => Outcome::Rejected,
+        Err(_) => Outcome::Unknown,
     }
 }
 
@@ -129,6 +166,7 @@ pub(crate) async fn load_sources(
                         })
                         .collect(),
                     review_enabled: m.review_enabled,
+                    publishing_tokens: None,
                 },
                 None => SourceInfo {
                     id,
@@ -140,6 +178,7 @@ pub(crate) async fn load_sources(
                     description: None,
                     maintainers: vec![],
                     review_enabled: false,
+                    publishing_tokens: None,
                 },
             }
         })
@@ -254,7 +293,7 @@ fn clean_contacts(
 async fn write_source(id: String, edit: SourceEdit) -> Result<(), ServerFnError> {
     use crate::api::source_audit::SourceAudit;
     use crate::auth::authorization::Scope;
-    use crate::db::audit_repository::{Outcome, SourceOperation};
+    use crate::db::audit_repository::SourceOperation;
     use crate::db::source_models::DocumentSource;
 
     let state = expect_context::<AppState>();
@@ -347,14 +386,7 @@ async fn write_source(id: String, edit: SourceEdit) -> Result<(), ServerFnError>
         }
     }
     .await;
-    audit
-        .finish(match &result {
-            Ok(()) => Outcome::Applied,
-            Err(AppError::Forbidden(_) | AppError::NotFound(_)) => Outcome::Denied,
-            Err(AppError::BadRequest(_)) => Outcome::Rejected,
-            Err(_) => Outcome::Unknown,
-        })
-        .await;
+    audit.finish(audit_outcome(&result)).await;
     result.map_err(source_error)
 }
 

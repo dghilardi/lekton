@@ -1,5 +1,6 @@
 use leptos::prelude::*;
 
+use super::source_tokens::SourceTokensEditor;
 #[allow(unused_imports)]
 use crate::app::{
     delete_source, list_admin_users, list_sources, save_source, save_source_details, AdminUserInfo,
@@ -251,6 +252,8 @@ pub fn SourcesAdminPanel(admin: bool) -> impl IntoView {
                                     let maints = source.maintainers.clone();
                                     let has_meta = source.has_metadata;
                                     let doc_count = source.document_count;
+                                    let tokens = RwSignal::new(source.publishing_tokens);
+                                    let tokens_id = StoredValue::new(source.id.clone());
 
                                     let meta_line = if has_meta {
                                         let repo_view = repo.clone().map(|r| {
@@ -316,6 +319,7 @@ pub fn SourcesAdminPanel(admin: bool) -> impl IntoView {
                                                             {format!("{doc_count}")}
                                                         </span>
                                                         {(!has_meta).then(|| view! { <span class="badge badge-sm badge-warning badge-outline">"needs setup"</span> })}
+                                                        {move || (tokens.get() == Some(0)).then(|| view! { <span class="badge badge-sm badge-ghost" title="No active service token is bound to this source: the next one that publishes it and can write all its pages is added automatically">"no publishing token"</span> })}
                                                         {source.review_enabled.then(|| view! { <span class="badge badge-sm badge-primary badge-outline gap-1" title="Automated documentation review is enabled">
                                                             <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
                                                             "auto-review"
@@ -431,6 +435,8 @@ pub fn SourcesAdminPanel(admin: bool) -> impl IntoView {
                                                             })}
                                                         </div>
                                                     </div>
+
+                                                    <SourceTokensEditor source_id=tokens_id.get_value() active_count=tokens />
 
                                                     <div class="mt-5 flex items-center gap-2 border-t border-base-200 pt-4">
                                                         <button class="btn btn-primary btn-sm gap-2"

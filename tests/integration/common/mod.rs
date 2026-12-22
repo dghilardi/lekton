@@ -257,6 +257,9 @@ impl TestEnv {
             feedback_repo: None,
             documentation_feedback_repo: documentation_feedback_repo.clone(),
             document_source_repo: document_source_repo.clone(),
+            source_token_repo: Arc::new(
+                lekton::db::source_token_repository::MongoSourceTokenRepository::new(&mongo_db),
+            ),
             usage_event_repo: None,
             embedding_cache_repo: None,
             embedding_cache_namespaces: Vec::new(),
@@ -670,6 +673,7 @@ pub fn server_without_search(env: &TestEnv) -> axum_test::TestServer {
         feedback_repo: None,
         documentation_feedback_repo: env.documentation_feedback_repo.clone(),
         document_source_repo: env.document_source_repo.clone(),
+        source_token_repo: env.app_state.source_token_repo.clone(),
         usage_event_repo: None,
         embedding_cache_repo: None,
         embedding_cache_namespaces: Vec::new(),

@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Section pages no longer show a stray bullet beside each card.
+
 ## [0.46.0] 2026-12-22
 
 ### Added

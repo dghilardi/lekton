@@ -51,6 +51,8 @@ test.describe('Section landing pages', () => {
     await expect(page.getByText('1 page in this section.')).toBeVisible();
     await expect(page.locator('main').getByRole('link', { name: /First/ })).toHaveAttribute('href', '/docs/api-docs/e2e-listing/first');
     await expect(page.getByText('Last updated')).toHaveCount(0);
+    // Cards, not a bulleted list: the prose list styles must not reach them.
+    await expect(page.locator('main ul', { has: page.getByRole('link', { name: /First/ }) })).toHaveCSS('list-style-type', 'none');
   });
 });
 

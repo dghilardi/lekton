@@ -843,16 +843,14 @@ async fn main() {
     let schema_endpoint_reindex_state =
         Arc::new(lekton::schema::reindex::SchemaEndpointReindexState::default());
 
-    // Service token for API authentication
+    // Shared service token, optional: pipelines should use their own scoped tokens
     let service_token = match config.auth.service_token.as_deref() {
-        Some(token) if !token.is_empty() => token.to_string(),
+        Some(token) if !token.is_empty() => Some(token.to_string()),
         _ if demo_mode => {
             tracing::warn!("auth.service_token not set — using insecure default (demo mode only)");
-            "dev-token".to_string()
+            Some("dev-token".to_string())
         }
-        _ => {
-            panic!("auth.service_token is required in production (set LKN__AUTH__SERVICE_TOKEN)");
-        }
+        _ => None,
     };
 
     // JWT token service

@@ -516,7 +516,7 @@ pub async fn prompt_ingest_handler(
         access_level_repo: state.access_level_repo.as_ref(),
         service_token_repo: state.service_token_repo.as_ref(),
         version_repo: state.prompt_version_repo.as_ref(),
-        legacy_token: Some(&state.service_token),
+        legacy_token: state.service_token.as_deref(),
     };
 
     let response = process_prompt_ingest(&ctx, request).await?;
@@ -531,7 +531,7 @@ pub async fn prompt_sync_handler(
     let response = process_prompt_sync(
         state.prompt_repo.as_ref(),
         state.service_token_repo.as_ref(),
-        Some(&state.service_token),
+        state.service_token.as_deref(),
         request,
     )
     .await?;

@@ -503,7 +503,7 @@ pub async fn sync_handler(
 
     let token = resolve_writable_token(
         state.service_token_repo.as_ref(),
-        Some(&state.service_token),
+        state.service_token.as_deref(),
         &request.service_token,
     )
     .await?;

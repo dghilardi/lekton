@@ -99,7 +99,7 @@ pub async fn poll_handler(
 ) -> Result<Response, AppError> {
     super::token_validation::validate_service_token(
         state.service_token_repo.as_ref(),
-        Some(&state.service_token),
+        state.service_token.as_deref(),
         &request.service_token,
     )
     .await?;
@@ -162,7 +162,7 @@ pub async fn ensure_source_idle(
 ) -> Result<super::token_validation::ResolvedServiceToken, AppError> {
     let token = super::token_validation::resolve_service_token(
         state.service_token_repo.as_ref(),
-        Some(&state.service_token),
+        state.service_token.as_deref(),
         token,
     )
     .await?;

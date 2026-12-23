@@ -351,7 +351,7 @@ pub async fn finalize_release_handler(
         state.document_repo.as_ref(),
         state.release_repo.as_ref(),
         state.service_token_repo.as_ref(),
-        Some(&state.service_token),
+        state.service_token.as_deref(),
         request,
     )
     .await?;
@@ -571,7 +571,7 @@ pub async fn promote_release_handler(
         state.document_repo.as_ref(),
         state.release_repo.as_ref(),
         state.service_token_repo.as_ref(),
-        Some(&state.service_token),
+        state.service_token.as_deref(),
         request,
     )
     .await?;

@@ -181,6 +181,16 @@ pub(crate) async fn change_level(
                 return Ok(level);
             }
         };
+        // The parents are stored in the requested event: refuse unknown ones before it.
+        if let Some(parent) = req
+            .inherits_from
+            .iter()
+            .find(|parent| !policy.levels.iter().any(|level| &level.name == *parent))
+        {
+            return Err(AppError::BadRequest(format!(
+                "Inherited access level '{parent}' does not exist"
+            )));
+        }
         if let Some(old) = &existing {
             if !policy.admin {
                 if !policy.can_receive(old)

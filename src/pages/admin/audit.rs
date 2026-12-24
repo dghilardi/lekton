@@ -587,7 +587,7 @@ mod tests {
                     after: Assignments {
                         revision: 1,
                         grants: vec![Grant {
-                            role: Role::Auditor,
+                            role: Role::FeedbackManager,
                             scope: Scope::Source("alpha".into()),
                             expires_at: None,
                         }],
@@ -601,7 +601,7 @@ mod tests {
             "request-42",
             "Before · revision 0",
             "Proposed · revision 1",
-            "Auditor · Source alpha",
+            "Feedback Manager · Source alpha",
         ] {
             assert!(html.contains(label), "{html}");
         }

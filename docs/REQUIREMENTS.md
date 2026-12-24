@@ -76,11 +76,18 @@ prefixes. Missing grants deny access.
 | Source Maintainer | Global or source | Read and manage source metadata, promote releases and manage feedback |
 | Feedback Manager | Global or source | Read, claim, resolve and reopen feedback |
 | Platform Operator | Global | Reindex search, RAG and schemas, inspect and perform maintenance |
-| Auditor | Global or source | Read audit events |
+| Auditor | Global | Read audit events |
 
 Access Administrator grants require an exact `access_level` scope. Existing
 global grants for this role confer no authority. A Super Admin must replace
 them with explicit grants. Managing a level does not grant content access.
+
+Auditor grants are only global, because an audit event can span several
+sources. Refuse new grants on a source, in roles and in PAT limits. Existing
+ones confer no authority and the role editor shows them as inactive, like the
+old global Access Administrator grants. Such a grant may be sent back exactly
+as stored, even after it expires, so other roles of the same user can still be
+saved, but never added, altered or restored after its removal.
 
 Super Admin remains the existing account flag. Role assignment, document
 reclassification and instance settings stay reserved to Super Admin during
@@ -103,7 +110,8 @@ usable and keep delegated navigation hidden.
 Navigation hints never authorize a server operation.
 MongoDB stores a versioned set of grants per user in `role_assignments`,
 keyed by `user:<id>`. Replacements must match the current revision, starting
-at zero for a missing record. Revoking the final grant retains the revision.
+at zero for a missing record. Report a stale revision as a conflict before
+validating the grants. Revoking the final grant retains the revision.
 
 The User Management panel lets Super Admins edit another user's grants
 independently of access levels. Save the whole set through the audited REST
@@ -154,8 +162,7 @@ leave a dangling reference, which only a Super Admin can reclaim.
 
 #### Administrative audit history
 
-Only Super Admins and global Auditors may read this history. A source
-grant cannot expose operations spanning other sources. Check the current
+Only Super Admins and Auditors may read this history. Check the current
 grants on each page, including requests using filters or cursors.
 
 The `list_audit` server function returns role changes, user access

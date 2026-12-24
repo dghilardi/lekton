@@ -494,6 +494,25 @@ impl TestEnv {
             .expect("Failed to generate access token")
     }
 
+    /// Store an inactive `Auditor` grant on `source` at revision 1, as
+    /// releases before it was refused did.
+    pub async fn seed_source_auditor(&self, user_id: &str, source: &str, expires_at: &str) {
+        use mongodb::bson::{doc, Document};
+        self.db
+            .collection::<Document>("role_assignments")
+            .insert_one(doc! {
+                "_id": format!("user:{user_id}"),
+                "revision": 1_i64,
+                "grants": [{
+                    "role": "auditor",
+                    "scope": {"type": "source", "id": source},
+                    "expires_at": expires_at,
+                }],
+            })
+            .await
+            .unwrap();
+    }
+
     /// Build a `cookie::Cookie` with the access token for an authenticated user.
     ///
     /// Give a user a global Content Manager grant, which page editing and

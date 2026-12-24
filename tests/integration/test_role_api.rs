@@ -398,3 +398,116 @@ async fn levels_are_deleted_only_when_unused_and_never_reclaimed_by_delegates() 
         .assert_status(StatusCode::CONFLICT);
     assert!(env.access_level_repo.exists("legacy").await.unwrap());
 }
+
+#[tokio::test]
+async fn new_source_auditors_are_refused_and_existing_ones_do_not_block_other_changes() {
+    let env = common::TestEnv::start().await;
+    env.access_level_repo.seed_defaults().await.unwrap();
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    env.create_test_user("staff", "staff@test.com", false).await;
+    env.create_test_user("new", "new@test.com", false).await;
+    // Expired, with more precision than a BSON date keeps.
+    env.seed_source_auditor("staff", "alpha", "2020-12-02T00:00:00.123456789Z")
+        .await;
+    let server = env.server_permissive();
+    let put = |user: &str, revision: i64, grants: Value| {
+        server
+            .put(&format!("/api/v1/admin/users/{user}/roles"))
+            .add_cookie(env.auth_cookie(&admin))
+            .json(&json!({"revision": revision, "grants": grants}))
+    };
+    let get = || async {
+        server
+            .get("/api/v1/admin/users/staff/roles")
+            .add_cookie(env.auth_cookie(&admin))
+            .await
+            .json::<Value>()
+    };
+    let auditor = |source: &str| json!({"role":"auditor", "scope":{"type":"source","id":source}, "expires_at":null});
+    let operator = json!({"role":"platform_operator", "scope":{"type":"global"}});
+
+    put("new", 0, json!([auditor("alpha")]))
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    server
+        .post("/api/v1/user/pats")
+        .add_cookie(env.auth_cookie(&admin))
+        .json(&json!({"name":"agent", "limits":{
+            "grants":[auditor("alpha")], "access_levels":[], "can_write":false
+        }}))
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+
+    // The stored grant can be sent back unchanged with another change.
+    let stored = get().await["grants"][0].clone();
+    put("staff", 1, json!([stored, operator]))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    let current = get().await;
+    assert_eq!(current["revision"], 2);
+    assert_eq!(current["grants"][0], stored);
+    assert_eq!(current["grants"][1]["role"], "platform_operator");
+
+    // It cannot be altered, repeated or joined by another one.
+    for grants in [
+        json!([auditor("alpha")]),
+        json!([stored, stored]),
+        json!([stored, auditor("beta")]),
+    ] {
+        put("staff", 2, grants)
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(get().await["revision"], 2);
+    put("staff", 2, json!([operator]))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    // A draft from before the removal is a conflict; adding it back is refused.
+    put("staff", 2, json!([stored, operator]))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    put("staff", 3, json!([stored, operator]))
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+
+    let events = env.db.collection::<Document>("audit_events");
+    let rejected = doc! {"action":"users.assign_roles", "outcome":"rejected"};
+    assert_eq!(events.count_documents(rejected).await.unwrap(), 5);
+}
+
+#[tokio::test]
+async fn the_repository_and_level_deletion_leave_inactive_grants_as_stored() {
+    use lekton::auth::authorization::{Grant, Role, Scope};
+    let env = common::TestEnv::start().await;
+    env.access_level_repo.seed_defaults().await.unwrap();
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    env.create_test_user("staff", "staff@test.com", false).await;
+    env.seed_source_auditor("staff", "alpha", "2099-12-02T00:00:00Z")
+        .await;
+    let roles = &env.app_state.role_repo;
+    let inactive = roles.for_user("staff").await.unwrap().grants.remove(0);
+    let level = Grant {
+        role: Role::AccessAdministrator,
+        scope: Scope::AccessLevel("architect".into()),
+        expires_at: None,
+    };
+
+    assert!(roles
+        .replace_for_user("other", 0, vec![inactive.clone()])
+        .await
+        .is_err());
+    let grants = vec![inactive.clone(), level];
+    assert!(!roles
+        .replace_for_user("staff", 0, grants.clone())
+        .await
+        .unwrap());
+    assert!(roles.replace_for_user("staff", 1, grants).await.unwrap());
+
+    env.server_permissive()
+        .delete("/api/v1/admin/access-levels/architect")
+        .add_cookie(env.auth_cookie(&admin))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    let left = roles.for_user("staff").await.unwrap();
+    assert_eq!((left.revision, left.grants), (3, vec![inactive]));
+}

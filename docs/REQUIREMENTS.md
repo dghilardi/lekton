@@ -191,11 +191,16 @@ The **CI publications** filter includes document imports, non-dry-run document
 syncs, release finalization and promotion, schema ingestion and prompt ingestion.
 Use the stable database token ID as the actor, or `legacy` for the environment
 token. Keep the existing authentication and authorization checks. Record
-authenticated refusals as denied or rejected. Persist a request before writing
-and block the write if the request cannot be recorded. Append the outcome
+authenticated refusals of releases, schemas and prompts as denied or rejected.
+Document imports and syncs record only the refusals of a token not bound to
+the source, so a missing event does not prove that nobody tried. Persist a
+request before writing and block the write if the request cannot be recorded. Append the outcome
 under the same request ID. A failure to log the outcome must not turn a saved
 publication into a failed request. Reconcile unknown or missing outcomes
 against the stored job, document, release, schema or prompt.
+
+Finalizing the first release of a source also promotes it and archives its
+unversioned pages. Only the finalization is recorded.
 
 Record the source ID and release for documents and releases. Identify a schema
 by name and version and a prompt by slug. Omit empty identifiers, identifiers

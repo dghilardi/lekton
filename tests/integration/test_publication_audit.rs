@@ -304,3 +304,60 @@ async fn only_a_failed_intent_blocks_publications() {
     assert_eq!(events.len(), 4);
     assert!(events.iter().all(|e| e.outcome == Outcome::Requested));
 }
+
+#[tokio::test]
+async fn releases_refused_while_imports_are_pending_are_recorded() {
+    let env = TestEnv::start().await;
+    // Migrations create the import sequence.
+    lekton::db::migrations::build_plan()
+        .run(env.db.clone())
+        .await
+        .unwrap();
+    let mut state = env.app_state.clone();
+    state.features.doc_versioning = true;
+    // No worker runs, so the import stays pending.
+    let queue = lekton::jobs::ingest::IngestQueue {
+        repository: std::sync::Arc::new(
+            lekton::db::ingest_job_repository::MongoIngestJobRepository::new(&env.db),
+        ),
+        config: Default::default(),
+    };
+    for source in ["billing", "orders"] {
+        env.release_repo.register(source, "1.0").await.unwrap();
+        let import = serde_json::from_value(json!({
+            "service_token":"", "slug":format!("{source}/page"), "source_id":source,
+            "source_path":"page.md", "title":"Page", "content":"# Page",
+            "access_level":"public", "service_owner":"team"
+        }))
+        .unwrap();
+        queue
+            .enqueue(
+                env.storage.as_ref(),
+                import,
+                "ci".into(),
+                vec!["*".into()],
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    state.ingest_queue = Some(std::sync::Arc::new(queue));
+    let app = axum_test::TestServer::new(
+        Router::new()
+            .route(FINALIZE, post(releases::finalize_release_handler))
+            .route(PROMOTE, post(releases::promote_release_handler))
+            .with_state(state),
+    );
+    for (path, body, operation) in requests("test-token").into_iter().take(2) {
+        let response = app.post(path).json(&body).await;
+        response.assert_status_bad_request();
+        assert!(response.text().contains("pending imports"));
+        let latest = history(&env).await.remove(0);
+        assert_eq!(latest.outcome, Outcome::Rejected);
+        assert!(
+            matches!(latest.details, AuditDetails::Publication { publication } if publication.operation == operation)
+        );
+    }
+    // A refusal is one event: nothing was requested.
+    assert_eq!(history(&env).await.len(), 2);
+}

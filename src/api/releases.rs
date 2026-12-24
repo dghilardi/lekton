@@ -598,9 +598,12 @@ pub async fn promote_release_handler(
         request,
     )
     .await;
-    let (response, affected) = audit.complete(result, |_| None).await?;
-
-    spawn_promotion_reindex(&state, response.source_id.clone(), affected);
+    // Start this before awaiting the audit: a client that disconnects there
+    // would otherwise leave search and RAG on the previous release.
+    if let Ok((response, affected)) = &result {
+        spawn_promotion_reindex(&state, response.source_id.clone(), affected.clone());
+    }
+    let (response, _) = audit.complete(result, |_| None).await?;
 
     Ok(axum::Json(response))
 }

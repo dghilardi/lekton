@@ -337,6 +337,12 @@ impl MeilisearchService {
         })
     }
 
+    /// Use a separate index on the same Meilisearch instance.
+    pub fn with_index_name(mut self, name: impl Into<String>) -> Self {
+        self.index_name = name.into();
+        self
+    }
+
     fn index(&self) -> meilisearch_sdk::indexes::Index {
         self.client.index(&self.index_name)
     }

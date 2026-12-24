@@ -271,6 +271,17 @@ The project has three test suites. A [`justfile`](./justfile) is provided for co
 | Integration | DB, S3, search via real containers | Docker |
 | E2E | Full browser flows via Playwright | Docker + built app |
 
+The integration test binary starts MongoDB, MinIO and Meilisearch once on
+first use. Each fixture creates its own clients, database, bucket and search
+indexes. The shared services keep test data in memory on tmpfs. Tests that
+need Qdrant start it separately. The process removes the shared containers
+on exit, including after test failures and even with
+`TESTCONTAINERS_COMMAND=keep`. On Unix, the testcontainers watchdog also
+handles Ctrl-C unless `keep` disables it.
+
+The test harness uses its default parallelism. To limit concurrency on a
+small machine, append `-- --test-threads=4` to the Cargo command below.
+
 #### With `just` (recommended)
 
 ```bash
@@ -303,8 +314,8 @@ npm ci
 # Unit tests
 cargo test --features ssr --lib
 
-# Integration tests (each test starts its own containers; 4 at a time is fastest)
-cargo test --features ssr --test integration -- --test-threads=4
+# Integration tests (filter with a module name such as test_auth::)
+cargo test --features ssr --test integration
 
 # E2E tests — server must be running on :3000 first
 source .env

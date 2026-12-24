@@ -8,25 +8,18 @@ use lekton::db::documentation_feedback_repository::{
     DocumentationFeedbackRepository, MongoDocumentationFeedbackRepository,
 };
 use mongodb::bson::{doc, Document};
-use testcontainers::{runners::AsyncRunner, ContainerAsync};
-use testcontainers_modules::mongo::Mongo;
+
+use crate::common::database;
 
 struct Fixture {
-    _mongo: ContainerAsync<Mongo>,
     documents: mongodb::Collection<Document>,
     repo: MongoDocumentationFeedbackRepository,
 }
 
 impl Fixture {
     async fn start() -> Self {
-        let mongo = Mongo::default().start().await.unwrap();
-        let port = mongo.get_host_port_ipv4(27017).await.unwrap();
-        let db = mongodb::Client::with_uri_str(format!("mongodb://127.0.0.1:{port}"))
-            .await
-            .unwrap()
-            .database("feedback_scope");
+        let db = database().await;
         Self {
-            _mongo: mongo,
             documents: db.collection("documents"),
             repo: MongoDocumentationFeedbackRepository::new(&db),
         }

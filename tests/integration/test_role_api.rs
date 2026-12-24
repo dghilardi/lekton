@@ -1,6 +1,7 @@
 use crate::common;
 
 use axum::http::StatusCode;
+use futures::TryStreamExt;
 use mongodb::bson::{doc, Document};
 use serde_json::{json, Value};
 
@@ -444,8 +445,32 @@ async fn refusals_are_recorded_without_storing_implausible_targets() {
         .json(&json!({"name": long, "label": "x", "description": ""}))
         .await
         .assert_status(StatusCode::BAD_REQUEST);
+    // An unknown parent is refused before the requested change is stored.
+    let parent = "unknown-parent\nx";
+    server
+        .post("/api/v1/admin/access-levels")
+        .add_cookie(env.auth_cookie(&admin))
+        .json(&json!({"name": "ok", "label": "x", "description": "", "inherits_from": [parent]}))
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    server
+        .put("/api/v1/admin/access-levels/developer")
+        .add_cookie(env.auth_cookie(&admin))
+        .json(&json!({"label": "x", "description": "", "inherits_from": [parent]}))
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
 
     let events = env.db.collection::<Document>("audit_events");
+    let stored: Vec<Document> = events
+        .find(doc! {})
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert!(!serde_json::to_string(&stored)
+        .unwrap()
+        .contains("unknown-parent"));
     for (filter, count) in [
         (
             doc! {"target_user_id":"(invalid)", "action":"users.assign_roles", "outcome":"denied"},
@@ -470,7 +495,9 @@ async fn refusals_are_recorded_without_storing_implausible_targets() {
         // A plausible ID stays exact, even when nothing has it.
         (doc! {"target_user_id":"missing"}, 3),
         (doc! {"target_level":"missing"}, 1),
-        (doc! {}, 13),
+        (doc! {"target_level":"ok", "outcome":"rejected"}, 1),
+        (doc! {"target_level":"developer", "outcome":"rejected"}, 1),
+        (doc! {}, 15),
     ] {
         assert_eq!(
             events.count_documents(filter.clone()).await.unwrap(),

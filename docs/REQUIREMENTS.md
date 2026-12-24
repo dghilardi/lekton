@@ -189,6 +189,8 @@ name as received only if it has 1 to 256 bytes and no control characters.
 Otherwise record the event with the target `(invalid)`.
 The same applies to an old level that has such a name: its request ID still
 links the events of one change.
+An access level create or update that names an unknown parent level is refused
+before the requested change, which lists the parents, is recorded.
 The application exposes no update or deletion operations for audit events.
 There is no automatic expiration in this first release.
 

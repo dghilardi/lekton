@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Security
+
+- Update `ammonia` to 4.2.7 for RUSTSEC-2026-0716. Lekton was not affected: its sanitizer never allows the `math` and `set` tags the flaw needs.
+
 ## [0.47.0] 2026-12-24
 
 ### Changed

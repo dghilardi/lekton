@@ -2,11 +2,6 @@ use std::sync::Arc;
 
 use axum::routing::{get, post};
 use axum::Router;
-use testcontainers::runners::AsyncRunner;
-use testcontainers::{ContainerAsync, ImageExt};
-use testcontainers_modules::meilisearch::Meilisearch;
-use testcontainers_modules::minio::MinIO;
-use testcontainers_modules::mongo::Mongo;
 
 use lekton::app::AppState;
 use lekton::auth::models::AuthenticatedUser;
@@ -41,17 +36,28 @@ use lekton::db::user_repository::{MongoUserRepository, UserRepository};
 use lekton::search::client::{MeilisearchService, SearchService};
 use lekton::storage::client::{S3StorageClient, StorageClient};
 
-/// Holds running containers and provides the Axum router for integration tests.
-///
-/// Containers are kept alive for as long as this struct lives. When dropped,
-/// containers are stopped and cleaned up automatically.
+mod containers;
+use containers::ENDPOINTS;
+
+/// Valid as a MongoDB database name, S3 bucket or Meilisearch index UID.
+pub fn unique_name() -> String {
+    format!("lekton-{}", uuid::Uuid::new_v4().simple())
+}
+
+pub async fn database() -> mongodb::Database {
+    mongodb::Client::with_uri_str(&ENDPOINTS.mongo)
+        .await
+        .expect("Failed to connect to MongoDB")
+        .database(&unique_name())
+}
+
+pub fn meili_url() -> &'static str {
+    &ENDPOINTS.meili
+}
+
+/// A fresh Axum router and isolated data on the process-wide services.
 pub struct TestEnv {
-    _mongo: ContainerAsync<Mongo>,
-    _minio: ContainerAsync<MinIO>,
-    _meili: ContainerAsync<Meilisearch>,
-    /// Base URL of the Meilisearch container, for tests that set up index
-    /// state the services cannot.
-    pub meili_url: String,
+    pub meili_index: String,
     pub router: Router,
     pub app_state: AppState,
     /// Raw handle to the test database. Migrations are **not** applied by
@@ -79,33 +85,8 @@ pub struct TestEnv {
 }
 
 impl TestEnv {
-    /// Spin up all containers and build an Axum router wired to real services.
     pub async fn start() -> Self {
-        // Start containers concurrently
-        let mongo_fut = Mongo::default().start();
-        // MinIO no longer publishes container images; use the community build.
-        let minio_fut = MinIO::default()
-            .with_name("pgsty/minio")
-            .with_tag("RELEASE.2026-08-04T00-00-00Z")
-            .start();
-        // Same Meilisearch version as docker-compose.yml and the e2e workflow.
-        let meili_fut = Meilisearch::default().with_tag("v1.54.3").start();
-        let (mongo_container, minio_container, meili_container) =
-            tokio::join!(mongo_fut, minio_fut, meili_fut);
-        let mongo_container = mongo_container.expect("Failed to start MongoDB container");
-        let minio_container = minio_container.expect("Failed to start MinIO container");
-        let meili_container = meili_container.expect("Failed to start Meilisearch container");
-
-        // --- MongoDB ---
-        let mongo_port = mongo_container
-            .get_host_port_ipv4(27017)
-            .await
-            .expect("Failed to get MongoDB port");
-        let mongo_uri = format!("mongodb://127.0.0.1:{}", mongo_port);
-        let mongo_client = mongodb::Client::with_uri_str(&mongo_uri)
-            .await
-            .expect("Failed to connect to MongoDB");
-        let mongo_db = mongo_client.database("lekton_test");
+        let mongo_db = database().await;
         let repo: Arc<dyn DocumentRepository> = Arc::new(MongoDocumentRepository::new(&mongo_db));
         let release_repo: Arc<dyn ReleaseRepository> =
             Arc::new(MongoReleaseRepository::new(&mongo_db));
@@ -140,21 +121,15 @@ impl TestEnv {
             .expect("Failed to seed access level defaults");
 
         // --- MinIO (S3) ---
-        let minio_port = minio_container
-            .get_host_port_ipv4(9000)
-            .await
-            .expect("Failed to get MinIO port");
-        let minio_endpoint = format!("http://127.0.0.1:{}", minio_port);
-
-        // Set env vars for AWS SDK to pick up MinIO credentials
-        unsafe {
-            std::env::set_var("AWS_ACCESS_KEY_ID", "minioadmin");
-            std::env::set_var("AWS_SECRET_ACCESS_KEY", "minioadmin");
-            std::env::set_var("AWS_REGION", "us-east-1");
-        }
-
         let s3_config = aws_config::defaults(aws_config::BehaviorVersion::latest())
-            .endpoint_url(&minio_endpoint)
+            .credentials_provider(aws_sdk_s3::config::Credentials::new(
+                "minioadmin",
+                "minioadmin",
+                None,
+                None,
+                "test-minio",
+            ))
+            .endpoint_url(&ENDPOINTS.minio)
             .region(aws_config::Region::new("us-east-1"))
             .load()
             .await;
@@ -165,22 +140,21 @@ impl TestEnv {
                 .build(),
         );
 
-        // Create test bucket
-        let bucket_name = "lekton-test";
-        let _ = s3_client.create_bucket().bucket(bucket_name).send().await;
-
+        let bucket_name = unique_name();
+        s3_client
+            .create_bucket()
+            .bucket(&bucket_name)
+            .send()
+            .await
+            .expect("Failed to create test bucket");
         let storage: Arc<dyn StorageClient> =
-            Arc::new(S3StorageClient::new(s3_client, bucket_name.to_string()));
+            Arc::new(S3StorageClient::new(s3_client, bucket_name));
 
         // --- Meilisearch ---
-        let meili_port = meili_container
-            .get_host_port_ipv4(7700)
-            .await
-            .expect("Failed to get Meilisearch port");
-        let meili_url = format!("http://127.0.0.1:{}", meili_port);
-
-        let meili_service = MeilisearchService::new(&meili_url, None::<String>)
-            .expect("Failed to create MeilisearchService");
+        let meili_index = unique_name();
+        let meili_service = MeilisearchService::new(meili_url(), None::<String>)
+            .expect("Failed to create MeilisearchService")
+            .with_index_name(&meili_index);
         meili_service
             .configure_index()
             .await
@@ -405,10 +379,7 @@ impl TestEnv {
             .with_state(app_state.clone());
 
         Self {
-            _mongo: mongo_container,
-            _minio: minio_container,
-            _meili: meili_container,
-            meili_url,
+            meili_index,
             router,
             app_state,
             db: mongo_db.clone(),
@@ -580,16 +551,17 @@ impl TestEnv {
             .await
     }
 
-    /// Wait until Meilisearch has no enqueued or processing task, so writes
+    /// Wait until this index has no enqueued or processing task, so writes
     /// queued before this call are searchable. A fixed delay was slower and
     /// flaky once tests run in parallel.
     pub async fn wait_for_search_indexing(&self) {
         use meilisearch_sdk::tasks::TasksSearchQuery;
 
-        let client = meilisearch_sdk::client::Client::new(&self.meili_url, None::<String>)
+        let client = meilisearch_sdk::client::Client::new(meili_url(), None::<String>)
             .expect("Meilisearch client");
         let mut query = TasksSearchQuery::new(&client);
         query
+            .with_index_uids([self.meili_index.as_str()])
             .with_statuses(["enqueued", "processing"])
             .with_limit(1);
         for _ in 0..400 {

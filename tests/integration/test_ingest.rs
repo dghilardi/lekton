@@ -31,6 +31,22 @@ async fn ingest_creates_document() {
         String::from_utf8(content.unwrap()).unwrap(),
         "# Hello\nWorld"
     );
+
+    // Another fixture on the same containers must see none of this ingest.
+    env.wait_for_search_indexing().await;
+    assert_eq!(
+        env.search.list_indexed_slugs().await.unwrap(),
+        [slug.as_str()]
+    );
+    let other = common::TestEnv::start().await;
+    assert!(other.repo.find_by_slug(&slug).await.unwrap().is_none());
+    assert!(other
+        .storage
+        .get_object(&doc.s3_key)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(other.search.list_indexed_slugs().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -304,9 +320,9 @@ async fn ingest_records_needs_reindex_when_meilisearch_rejects_the_document() {
 
     // Recreate the index with a primary key the service does not use, so the
     // indexing task fails after being accepted.
-    let client = meilisearch_sdk::client::Client::new(&env.meili_url, None::<String>).unwrap();
+    let client = meilisearch_sdk::client::Client::new(common::meili_url(), None::<String>).unwrap();
     let deleted = client
-        .delete_index("documents")
+        .delete_index(&env.meili_index)
         .await
         .unwrap()
         .wait_for_completion(&client, None, None)
@@ -314,7 +330,7 @@ async fn ingest_records_needs_reindex_when_meilisearch_rejects_the_document() {
         .unwrap();
     assert!(deleted.is_success(), "{deleted:?}");
     let created = client
-        .create_index("documents", Some("other"))
+        .create_index(&env.meili_index, Some("other"))
         .await
         .unwrap()
         .wait_for_completion(&client, None, None)

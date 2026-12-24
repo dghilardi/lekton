@@ -1,31 +1,13 @@
 /// Integration tests for the Meilisearch index primitives (listing, task
-/// outcomes) against a real Meilisearch container. Only Meilisearch is started.
+/// outcomes) against the shared Meilisearch container.
 #[cfg(feature = "ssr")]
 mod search_index {
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers::ContainerAsync;
-    use testcontainers::ImageExt;
-    use testcontainers_modules::meilisearch::Meilisearch;
-
+    use crate::common::{meili_url, unique_name};
     use lekton::rag::service::AttachmentPage;
     use lekton::search::attachment_search::{
         page_id, page_preview, AttachmentSearchService, MeilisearchAttachmentService,
     };
     use lekton::search::client::{slug_to_id, MeilisearchService, SearchDocument, SearchService};
-
-    async fn start_meilisearch() -> (ContainerAsync<Meilisearch>, String) {
-        // Same Meilisearch version as docker-compose.yml and the e2e workflow.
-        let container = Meilisearch::default()
-            .with_tag("v1.54.3")
-            .start()
-            .await
-            .expect("failed to start Meilisearch container");
-        let port = container
-            .get_host_port_ipv4(7700)
-            .await
-            .expect("failed to get Meilisearch port");
-        (container, format!("http://127.0.0.1:{port}"))
-    }
 
     fn search_doc(slug: &str) -> SearchDocument {
         SearchDocument {
@@ -61,9 +43,12 @@ mod search_index {
 
     #[tokio::test]
     async fn lists_every_indexed_slug_and_attachment_key() {
-        let (_meili, url) = start_meilisearch().await;
-        let search = MeilisearchService::new(&url, None::<String>).unwrap();
-        let attachments = MeilisearchAttachmentService::new(&url, None::<String>).unwrap();
+        let search = MeilisearchService::new(meili_url(), None::<String>)
+            .unwrap()
+            .with_index_name(unique_name());
+        let attachments = MeilisearchAttachmentService::new(meili_url(), None::<String>)
+            .unwrap()
+            .with_index_name(unique_name());
 
         // Nothing written yet: the indexes do not exist, which lists as empty.
         assert!(search.list_indexed_slugs().await.unwrap().is_empty());
@@ -104,8 +89,9 @@ mod search_index {
 
     #[tokio::test]
     async fn unlinked_attachment_pages_surface_once_a_document_links_them() {
-        let (_meili, url) = start_meilisearch().await;
-        let attachments = MeilisearchAttachmentService::new(&url, None::<String>).unwrap();
+        let attachments = MeilisearchAttachmentService::new(meili_url(), None::<String>)
+            .unwrap()
+            .with_index_name(unique_name());
         attachments.configure_index().await.unwrap();
 
         // Extracted before any document referenced the file.
@@ -145,8 +131,9 @@ mod search_index {
 
     #[tokio::test]
     async fn attachment_search_finds_page_text_past_the_preview_with_a_snippet() {
-        let (_meili, url) = start_meilisearch().await;
-        let attachments = MeilisearchAttachmentService::new(&url, None::<String>).unwrap();
+        let attachments = MeilisearchAttachmentService::new(meili_url(), None::<String>)
+            .unwrap()
+            .with_index_name(unique_name());
         attachments.configure_index().await.unwrap();
 
         let text = format!(
@@ -204,8 +191,10 @@ mod search_index {
     /// the backfill finds exactly those and writes them back whole.
     #[tokio::test]
     async fn preview_only_pages_are_listed_and_can_gain_their_text() {
-        let (_meili, url) = start_meilisearch().await;
-        let attachments = MeilisearchAttachmentService::new(&url, None::<String>).unwrap();
+        let index = unique_name();
+        let attachments = MeilisearchAttachmentService::new(meili_url(), None::<String>)
+            .unwrap()
+            .with_index_name(&index);
         attachments.configure_index().await.unwrap();
         let public = ["public".to_string()];
 
@@ -226,7 +215,7 @@ mod search_index {
 
         // One written by an earlier release: a preview and no `content`.
         let deep = format!("{} E4711", "Opening filler about the device. ".repeat(20));
-        let client = meilisearch_sdk::client::Client::new(&url, None::<String>).unwrap();
+        let client = meilisearch_sdk::client::Client::new(meili_url(), None::<String>).unwrap();
         let legacy: Vec<serde_json::Value> = [Some(1), Some(2)]
             .into_iter()
             .map(|page| {
@@ -243,7 +232,7 @@ mod search_index {
             })
             .collect();
         client
-            .index("attachment_chunks")
+            .index(&index)
             .add_documents(&legacy, Some("id"))
             .await
             .unwrap()
@@ -284,8 +273,8 @@ mod search_index {
 
     /// Pre-create `index` with a primary key the services do not use, so every
     /// write they send (which names `id` as the primary key) is rejected.
-    async fn break_index(url: &str, index: &str) {
-        let client = meilisearch_sdk::client::Client::new(url, None::<String>).unwrap();
+    async fn break_index(index: &str) {
+        let client = meilisearch_sdk::client::Client::new(meili_url(), None::<String>).unwrap();
         let task = client
             .create_index(index, Some("other"))
             .await
@@ -298,8 +287,9 @@ mod search_index {
 
     #[tokio::test]
     async fn a_document_write_meilisearch_rejects_is_reported() {
-        let (_meili, url) = start_meilisearch().await;
-        let search = MeilisearchService::new(&url, None::<String>).unwrap();
+        let search = MeilisearchService::new(meili_url(), None::<String>)
+            .unwrap()
+            .with_index_name(unique_name());
 
         // An id Meilisearch refuses.
         let mut invalid = search_doc("docs/a");
@@ -317,9 +307,11 @@ mod search_index {
 
     #[tokio::test]
     async fn an_attachment_write_meilisearch_rejects_is_reported() {
-        let (_meili, url) = start_meilisearch().await;
-        let attachments = MeilisearchAttachmentService::new(&url, None::<String>).unwrap();
-        break_index(&url, "attachment_chunks").await;
+        let index = unique_name();
+        let attachments = MeilisearchAttachmentService::new(meili_url(), None::<String>)
+            .unwrap()
+            .with_index_name(&index);
+        break_index(&index).await;
 
         let pages = [AttachmentPage {
             page_number: Some(1),

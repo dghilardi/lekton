@@ -7,7 +7,10 @@
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "ssr")]
-use crate::error::AppError;
+use crate::{
+    api::publication_audit::PublicationAudit, db::audit_repository::PublicationOperation,
+    error::AppError,
+};
 
 /// Request payload for `POST /api/v1/releases/promote`.
 #[derive(Debug, Deserialize)]
@@ -322,39 +325,70 @@ pub async fn process_promote_release(
     ))
 }
 
+#[cfg(feature = "ssr")]
+async fn begin_release<'a>(
+    state: &'a crate::app::AppState,
+    operation: PublicationOperation,
+    source_id: &str,
+    release: &str,
+    raw_token: &str,
+) -> Result<PublicationAudit<'a>, AppError> {
+    if !state.features.doc_versioning {
+        return Err(AppError::BadRequest(
+            "documentation versioning is disabled on this instance".into(),
+        ));
+    }
+    let token = crate::api::token_validation::resolve_service_token(
+        state.service_token_repo.as_ref(),
+        state.service_token.as_deref(),
+        raw_token,
+    )
+    .await?;
+    let audit = PublicationAudit::new(
+        state.audit_repo.as_ref(),
+        token.id.as_deref().unwrap_or("legacy"),
+        operation,
+        source_id,
+        Some(release),
+    );
+    let checks = async {
+        crate::api::ingest_jobs::check_source_idle(state, source_id).await?;
+        crate::api::source_binding::ensure_publisher(
+            crate::api::source_binding::bindings(state),
+            state.service_token_repo.as_ref(),
+            source_id,
+            token.id.as_deref(),
+        )
+        .await
+    }
+    .await;
+    audit.begin(checks).await?;
+    Ok(audit)
+}
+
 /// Axum handler for `POST /api/v1/releases/finalize`.
 #[cfg(feature = "ssr")]
 pub async fn finalize_release_handler(
     axum::extract::State(state): axum::extract::State<crate::app::AppState>,
     axum::Json(request): axum::Json<FinalizeReleaseRequest>,
 ) -> Result<axum::Json<FinalizeReleaseResponse>, AppError> {
-    if !state.features.doc_versioning {
-        return Err(AppError::BadRequest(
-            "documentation versioning is disabled on this instance".into(),
-        ));
-    }
-
-    let token = crate::api::ingest_jobs::ensure_source_idle(
+    let audit = begin_release(
         &state,
+        PublicationOperation::FinalizeRelease,
         &request.source_id,
+        &request.release,
         &request.service_token,
     )
     .await?;
-    crate::api::source_binding::ensure_publisher(
-        crate::api::source_binding::bindings(&state),
-        state.service_token_repo.as_ref(),
-        &request.source_id,
-        token.id.as_deref(),
-    )
-    .await?;
-    let response = process_finalize_release(
+    let result = process_finalize_release(
         state.document_repo.as_ref(),
         state.release_repo.as_ref(),
         state.service_token_repo.as_ref(),
         state.service_token.as_deref(),
         request,
     )
-    .await?;
+    .await;
+    let response = audit.complete(result, |_| None).await?;
 
     // Finalizing a source's first release also aliases it, which makes the same
     // index reconciliation due as an explicit promotion: the superseded
@@ -548,33 +582,23 @@ pub async fn promote_release_handler(
     axum::extract::State(state): axum::extract::State<crate::app::AppState>,
     axum::Json(request): axum::Json<PromoteReleaseRequest>,
 ) -> Result<axum::Json<PromoteReleaseResponse>, AppError> {
-    if !state.features.doc_versioning {
-        return Err(AppError::BadRequest(
-            "documentation versioning is disabled on this instance".into(),
-        ));
-    }
-
-    let token = crate::api::ingest_jobs::ensure_source_idle(
+    let audit = begin_release(
         &state,
+        PublicationOperation::PromoteRelease,
         &request.source_id,
+        &request.release,
         &request.service_token,
     )
     .await?;
-    crate::api::source_binding::ensure_publisher(
-        crate::api::source_binding::bindings(&state),
-        state.service_token_repo.as_ref(),
-        &request.source_id,
-        token.id.as_deref(),
-    )
-    .await?;
-    let (response, affected) = process_promote_release(
+    let result = process_promote_release(
         state.document_repo.as_ref(),
         state.release_repo.as_ref(),
         state.service_token_repo.as_ref(),
         state.service_token.as_deref(),
         request,
     )
-    .await?;
+    .await;
+    let (response, affected) = audit.complete(result, |_| None).await?;
 
     spawn_promotion_reindex(&state, response.source_id.clone(), affected);
 

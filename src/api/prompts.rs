@@ -89,6 +89,7 @@ pub struct PromptIngestContext<'a> {
     pub access_level_repo: &'a dyn crate::db::access_level_repository::AccessLevelRepository,
     pub service_token_repo: &'a dyn crate::db::service_token_repository::ServiceTokenRepository,
     pub version_repo: &'a dyn crate::db::prompt_version_repository::PromptVersionRepository,
+    pub audit_repo: &'a dyn crate::db::audit_repository::AuditRepository,
     pub legacy_token: Option<&'a str>,
 }
 
@@ -97,8 +98,38 @@ pub async fn process_prompt_ingest(
     ctx: &PromptIngestContext<'_>,
     request: PromptIngestRequest,
 ) -> Result<PromptIngestResponse, AppError> {
-    validate_prompt_token(ctx, &request.service_token, &request.slug).await?;
+    use super::{publication_audit::PublicationAudit, token_validation};
+    use crate::db::audit_repository::PublicationCounts;
 
+    let token = token_validation::authenticate_artifact_token(
+        ctx.service_token_repo,
+        ctx.legacy_token,
+        &request.service_token,
+    )
+    .await?;
+    let actor = token.as_ref().map_or("legacy", |t| t.id.as_str());
+    let audit = PublicationAudit::prompt(ctx.audit_repo, actor, &request.slug);
+    let permission = token_validation::authorize_artifact(
+        ctx.service_token_repo,
+        token.as_ref(),
+        &request.slug,
+        "prompt",
+    )
+    .await;
+    audit.begin(permission).await?;
+    let result = ingest_authorized_prompt(ctx, request).await;
+    audit
+        .complete(result, |response| {
+            Some(PublicationCounts::ingested(response.changed))
+        })
+        .await
+}
+
+#[cfg(feature = "ssr")]
+async fn ingest_authorized_prompt(
+    ctx: &PromptIngestContext<'_>,
+    request: PromptIngestRequest,
+) -> Result<PromptIngestResponse, AppError> {
     validate_prompt_request(ctx, &request).await?;
 
     let normalized_access_level = request.access_level.to_lowercase();
@@ -410,49 +441,6 @@ async fn validate_prompt_request(
 }
 
 #[cfg(feature = "ssr")]
-async fn validate_prompt_token(
-    ctx: &PromptIngestContext<'_>,
-    raw_token: &str,
-    slug: &str,
-) -> Result<(), AppError> {
-    if let Some(legacy) = ctx.legacy_token {
-        if !legacy.is_empty() && raw_token == legacy {
-            return Ok(());
-        }
-    }
-
-    let token_hash = crate::auth::token_service::TokenService::hash_token(raw_token);
-    let token = ctx
-        .service_token_repo
-        .find_by_hash(&token_hash)
-        .await?
-        .ok_or_else(|| AppError::Auth("Invalid service token".into()))?;
-
-    if !token.is_active {
-        return Err(AppError::Auth("Service token is deactivated".into()));
-    }
-    if !token.can_write {
-        return Err(AppError::Forbidden(
-            "Token does not have write permission".into(),
-        ));
-    }
-    if !token.matches_slug(slug) {
-        return Err(AppError::Forbidden(
-            "Token does not have access to this prompt scope".into(),
-        ));
-    }
-
-    if let Err(err) = ctx.service_token_repo.touch_last_used(&token.id).await {
-        tracing::warn!(
-            "Failed to update last_used_at for token {}: {err}",
-            token.id
-        );
-    }
-
-    Ok(())
-}
-
-#[cfg(feature = "ssr")]
 async fn resolve_prompt_token_name(ctx: &PromptIngestContext<'_>, raw_token: &str) -> String {
     if let Some(legacy) = ctx.legacy_token {
         if !legacy.is_empty() && raw_token == legacy {
@@ -516,6 +504,7 @@ pub async fn prompt_ingest_handler(
         access_level_repo: state.access_level_repo.as_ref(),
         service_token_repo: state.service_token_repo.as_ref(),
         version_repo: state.prompt_version_repo.as_ref(),
+        audit_repo: state.audit_repo.as_ref(),
         legacy_token: state.service_token.as_deref(),
     };
 
@@ -831,6 +820,7 @@ mod tests {
             access_level_repo: access_levels,
             service_token_repo: tokens,
             version_repo: versions,
+            audit_repo: &crate::api::publication_audit::tests::AcceptAudit,
             legacy_token: None,
         }
     }

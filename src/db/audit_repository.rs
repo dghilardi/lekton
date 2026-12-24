@@ -164,11 +164,20 @@ pub struct ContentEvent {
     pub outcome: Outcome,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
 pub enum PublicationOperation {
     Ingest,
     Sync,
+    FinalizeRelease,
+    PromoteRelease,
+    IngestSchema {
+        name: Option<String>,
+        version: Option<String>,
+    },
+    IngestPrompt {
+        slug: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +192,7 @@ pub struct PublicationCounts {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Publication {
+    #[serde(flatten)]
     pub operation: PublicationOperation,
     pub source_id: Option<String>,
     pub release: Option<String>,
@@ -685,6 +695,31 @@ fn parse_cursor(cursor: &str) -> Option<(bson::DateTime, bson::oid::ObjectId)> {
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn original_ci_publications_still_decode_and_keep_the_same_wire_format() {
+        for operation in ["ingest", "sync"] {
+            let row = bson::doc! {
+                "timestamp": bson::DateTime::from_millis(42),
+                "actor_id": "legacy", "request_id": "r1", "channel": "rest",
+                "action": "documents.publish_ci", "outcome": "applied",
+                "publication": {
+                    "operation": operation, "source_id": "docs", "release": "v1",
+                    "job_id": null, "attempt": null,
+                    "counts": {
+                        "saved": 1, "unchanged": 0, "archived": 0,
+                        "pending_upload": 0, "archive_candidates": 0, "indexed": true,
+                    },
+                },
+            };
+            let event: AuditRecord = bson::deserialize_from_document(row).unwrap();
+            let json = serde_json::to_value(&event).unwrap();
+            assert_eq!(json["publication"]["operation"], operation);
+            assert_eq!(json["publication"]["counts"]["saved"], 1);
+            assert_eq!(json["publication"]["source_id"], "docs");
+            serde_json::from_value::<AuditRecord>(json).unwrap();
+        }
+    }
 
     #[test]
     fn feedback_actions_round_trip_through_storage_and_typed_history() {

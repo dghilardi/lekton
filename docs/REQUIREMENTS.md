@@ -160,7 +160,7 @@ grants on each page, including requests using filters or cursors.
 
 The `list_audit` server function returns role changes, user access
 assignments, access level catalog operations, administrative feedback
-events, source metadata operations, credential changes and CI document
+events, source metadata operations, credential changes and CI
 publications in a single timeline.
 Decode only explicitly supported actions. Exclude
 other actions until they have an explicit disclosure policy. Support
@@ -187,17 +187,27 @@ revision and grants. A missing outcome is never proof of success.
 The application exposes no update or deletion operations for audit events.
 There is no automatic expiration in this first release.
 
-CI document imports and non-dry-run syncs record a request and its outcome
-under the same request ID. Use the stable database service token ID as the
-actor, or `legacy` for the environment token, and record the source and release.
-An import records whether the page was saved or unchanged and whether indexing
-completed. A queued import also records the job ID and attempt. A sync records
-pending uploads, unchanged documents, archive candidates, and confirmed
-archive operations. Pending uploads stay distinct from successful imports.
-An unknown or missing outcome requires reconciliation against the stored
-job, document or release. Omit raw credentials, document bodies, hashes,
-request payloads and error messages. Chunk and embedding activity belongs
-to indexing telemetry.
+The **CI publications** filter includes document imports, non-dry-run document
+syncs, release finalization and promotion, schema ingestion and prompt ingestion.
+Use the stable database token ID as the actor, or `legacy` for the environment
+token. Keep the existing authentication and authorization checks. Record
+authenticated refusals as denied or rejected. Persist a request before writing
+and block the write if the request cannot be recorded. Append the outcome
+under the same request ID. A failure to log the outcome must not turn a saved
+publication into a failed request. Reconcile unknown or missing outcomes
+against the stored job, document, release, schema or prompt.
+
+Record the source ID and release for documents and releases. Identify a schema
+by name and version and a prompt by slug. Omit empty identifiers, identifiers
+over 256 bytes and those containing control characters. Omit raw credentials,
+content, hashes, request payloads and error messages.
+
+An import records whether the document, schema or prompt was saved or unchanged.
+Document imports also report whether indexing completed. A queued import
+records the job ID and attempt. A document sync records pending uploads,
+unchanged documents, archive candidates and confirmed archive operations.
+Pending uploads stay distinct from successful imports. Chunk and embedding
+activity belongs to indexing telemetry.
 
 #### Audit of access levels
 
@@ -388,8 +398,9 @@ grants and releases intact. A maintainer contact confers no permissions.
 With the source registry on, a source accepts CI writes only from the service
 tokens bound to it. This adds to the token's document scopes, and applies to
 imports (also when a queued job starts), syncs including previews, release
-finalization and promotion, and delivery calls. Record refused imports and
-syncs in the Audit Log. With the registry off, only scopes apply.
+finalization and promotion, and delivery calls. Record refusals for imports,
+syncs, release finalization and promotion in the Audit Log.
+With the registry off, only scopes apply.
 
 A source with no active token accepts any token its scopes allow. It is bound
 to the first scoped token that publishes successfully and covers all its

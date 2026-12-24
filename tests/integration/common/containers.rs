@@ -1,6 +1,7 @@
 //! One set of Docker services per integration test process. Only their addresses
 //! cross runtime boundaries. Each test creates its own clients and data.
 
+use std::io::Write;
 use std::sync::{mpsc, LazyLock, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -73,38 +74,51 @@ async fn start<I: Image>(
         .with_ulimit("nofile", 65536, Some(65536))
         .start()
         .await;
-    // Docker can finish creating a container minutes after the client timed
-    // out. In that case testcontainers never got an ID to register or drop.
-    if matches!(
-        result,
-        Err(TestcontainersError::Client(ClientError::CreateContainer(
-            DockerError::RequestTimeoutError
-        )))
-    ) {
-        eprintln!("Docker create timed out. Waiting for {name} to remove it.");
-        if let Ok(docker) = docker_client_instance().await {
-            let remove = async {
-                loop {
-                    let options = RemoveContainerOptionsBuilder::new().v(true).build();
-                    match docker.remove_container(&name, Some(options)).await {
-                        Err(DockerError::DockerResponseServerError {
-                            status_code: 404, ..
-                        }) => {
-                            tokio::time::sleep(Duration::from_secs(2)).await;
-                        }
-                        result => return result,
-                    }
-                }
-            };
-            if !matches!(
-                tokio::time::timeout(Duration::from_secs(180), remove).await,
-                Ok(Ok(()))
-            ) {
-                eprintln!("Could not confirm removal of {name}");
-            }
+    if let Err(error) = &result {
+        // Docker can complete a timed-out create much later. A failed start
+        // can also leave a container without a ContainerAsync to drop.
+        let late_create = match error {
+            TestcontainersError::Client(ClientError::CreateContainer(
+                DockerError::RequestTimeoutError,
+            )) => true,
+            // The name might belong to someone else if Docker refused creation.
+            TestcontainersError::Client(ClientError::CreateContainer(_)) => return result,
+            _ => false,
+        };
+        let cleanup = remove_after_failed_start(&name, late_create);
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(180), cleanup).await,
+            Ok(Ok(()))
+        ) {
+            eprintln!("Could not confirm removal of {name} after {error}");
         }
     }
     result
+}
+
+async fn remove_after_failed_start(name: &str, late_create: bool) -> Result<(), ClientError> {
+    // A failed start can leave a stale ID in testcontainers' private signal
+    // watchdog. Cleanup here must work independently of signal handling.
+    let docker = docker_client_instance().await?;
+    let options = RemoveContainerOptionsBuilder::new()
+        .force(true)
+        .v(true)
+        .build();
+    loop {
+        match docker.remove_container(name, Some(options.clone())).await {
+            Err(DockerError::DockerResponseServerError {
+                status_code: 404, ..
+            }) if !late_create => return Ok(()),
+            Err(DockerError::RequestTimeoutError)
+            | Err(DockerError::DockerResponseServerError {
+                status_code: 404, ..
+            }) => {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            Ok(()) => return Ok(()),
+            Err(error) => return Err(ClientError::RemoveContainer(error)),
+        }
+    }
 }
 
 async fn run(ready: mpsc::SyncSender<Endpoints>, stop: oneshot::Receiver<()>) {
@@ -121,26 +135,45 @@ async fn run(ready: mpsc::SyncSender<Endpoints>, stop: oneshot::Receiver<()>) {
         .with_tag("v1.54.3")
         .with_mount(Mount::tmpfs_mount("/meili_data"));
     let (mongo, minio, meili) = tokio::join!(start(mongo), start(minio), start(meili));
-    let mongo = mongo.expect("Failed to start MongoDB");
-    let minio = minio.expect("Failed to start MinIO");
-    let meili = meili.expect("Failed to start Meilisearch");
-
-    let mongo_port = mongo.get_host_port_ipv4(27017).await.unwrap();
-    let minio_port = minio.get_host_port_ipv4(9000).await.unwrap();
-    let meili_port = meili.get_host_port_ipv4(7700).await.unwrap();
-    ready
-        .send(Endpoints {
+    // Keep ownership until we can explicitly remove every successful start,
+    // even if another service or port lookup failed and Drop would honor keep.
+    let result = async {
+        let mongo_port = host_port(&mongo, 27017).await?;
+        let minio_port = host_port(&minio, 9000).await?;
+        let meili_port = host_port(&meili, 7700).await?;
+        let endpoints = Endpoints {
             mongo: format!("mongodb://127.0.0.1:{mongo_port}"),
             minio: format!("http://127.0.0.1:{minio_port}"),
             meili: format!("http://127.0.0.1:{meili_port}"),
-        })
-        .unwrap();
+        };
+        if ready.send(endpoints).is_ok() {
+            let _ = stop.await;
+        }
+        Ok::<_, String>(())
+    }
+    .await;
+    tokio::join!(remove(mongo), remove(minio), remove(meili));
+    result.expect("Failed to start integration services");
+}
 
-    let _ = stop.await;
-    let (mongo, minio, meili) = tokio::join!(mongo.rm(), minio.rm(), meili.rm());
-    for result in [mongo, minio, meili] {
-        if let Err(error) = result {
-            eprintln!("Failed to remove test container: {error}");
+async fn host_port<I: Image>(
+    result: &Result<ContainerAsync<I>, TestcontainersError>,
+    port: u16,
+) -> Result<u16, String> {
+    result
+        .as_ref()
+        .map_err(|e| format!("{e:?}"))?
+        .get_host_port_ipv4(port)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn remove<I: Image>(result: Result<ContainerAsync<I>, TestcontainersError>) {
+    if let Ok(container) = result {
+        let id = container.id().to_owned();
+        if let Err(error) = container.rm().await {
+            // The test whose output the owner thread inherited has ended.
+            let _ = writeln!(std::io::stderr(), "Failed to remove {id}: {error}");
         }
     }
 }

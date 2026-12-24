@@ -345,6 +345,17 @@ async fn ingest_records_needs_reindex_when_meilisearch_rejects_the_document() {
     let body: serde_json::Value = response.json();
     assert_eq!(body["indexed"], false, "{body}");
 
+    // A client timeout would also return indexed=false. Verify the rejection.
+    let mut query = meilisearch_sdk::tasks::TasksSearchQuery::new(&client);
+    query
+        .with_index_uids([env.meili_index.as_str()])
+        .with_types(["documentAdditionOrUpdate"])
+        .with_statuses(["failed"]);
+    assert_eq!(
+        client.get_tasks_with(&query).await.unwrap().results.len(),
+        1
+    );
+
     let doc = env
         .repo
         .find_by_slug("docs/rejected")

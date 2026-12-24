@@ -275,8 +275,9 @@ The integration test binary starts MongoDB, MinIO and Meilisearch once on
 first use. Each fixture creates its own clients, database, bucket and search
 indexes. The shared services keep test data in memory on tmpfs. Tests that
 need Qdrant start it separately. The process removes the shared containers
-on exit, including after test failures. On Unix, the testcontainers watchdog
-also handles Ctrl-C.
+on exit, including after test failures and even with
+`TESTCONTAINERS_COMMAND=keep`. On Unix, the testcontainers watchdog also
+handles Ctrl-C unless `keep` disables it.
 
 The test harness uses its default parallelism. To limit concurrency on a
 small machine, append `-- --test-threads=4` to the Cargo command below.

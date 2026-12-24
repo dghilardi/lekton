@@ -294,10 +294,8 @@ mod search_index {
         // An id Meilisearch refuses.
         let mut invalid = search_doc("docs/a");
         invalid.id = "not a valid id!".to_string();
-        assert!(
-            search.index_document(&invalid).await.is_err(),
-            "a failed indexing task must not report success"
-        );
+        let error = search.index_document(&invalid).await.unwrap_err();
+        assert!(error.to_string().contains("rejected indexing"), "{error}");
 
         // The same write with a valid id goes through.
         let valid = search_doc("docs/a");
@@ -312,14 +310,21 @@ mod search_index {
             .unwrap()
             .with_index_name(&index);
         break_index(&index).await;
+        // Let the preliminary delete by attachment_key succeed. The write
+        // itself must fail because of the incompatible primary key.
+        attachments.configure_index().await.unwrap();
 
         let pages = [AttachmentPage {
             page_number: Some(1),
             text: "text".to_string(),
         }];
-        assert!(attachments
+        let error = attachments
             .index_pages("x.pdf", "x.pdf", "docs/a", "A", &pages, &[])
             .await
-            .is_err());
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("rejected indexing attachment"),
+            "{error}"
+        );
     }
 }

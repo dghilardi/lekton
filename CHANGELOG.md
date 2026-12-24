@@ -8,6 +8,8 @@ All notable changes to this project will be documented in this file.
 
 - Update `ammonia` to 4.2.7 for RUSTSEC-2026-0716. Lekton was not affected: its sanitizer never allows the `math` and `set` tags the flaw needs.
 
+- The Audit Log no longer stores oversized or multi-line text sent as the user ID or access level name of a role, user access or access level change. A target that is empty, longer than 256 bytes or contains control characters is recorded as `(invalid)`. The event itself is still kept. An access level create or update naming a parent level that does not exist is refused before its requested change is recorded.
+
 ## [0.47.0] 2026-12-24
 
 ### Changed

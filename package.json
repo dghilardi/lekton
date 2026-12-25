@@ -4,10 +4,10 @@
   "private": true,
   "license": "AGPL-3.0-or-later",
   "devDependencies": {
-    "@asyncapi/react-component": "^3.3.0",
+    "@asyncapi/react-component": "^3.3.5",
     "@axe-core/playwright": "^4.14.1",
     "@playwright/test": "^1.66",
-    "@scalar/api-reference": "^1.88.1",
+    "@scalar/api-reference": "^1.89.0",
     "@tailwindcss/cli": "^4.3.5",
     "@tailwindcss/typography": "^0.5.19",
     "daisyui": "^5.8",

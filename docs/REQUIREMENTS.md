@@ -463,7 +463,7 @@ The system supports two methods of ingestion:
 
 * Microservices utilize a dedicated endpoint: `POST /api/v1/ingest`.
 * **Payload:** Service Token, Markdown content, Metadata (Category, Version).
-* **Behavior:** Atomic update. If the document body changes, preserve the outgoing body as a new editorial revision before replacing it; if the document does not exist, create it.
+* **Behavior:** Atomic update. If the document body changes, preserve the outgoing body as a new editorial revision before replacing it; if the document does not exist, create it. Ingesting an archived document, prompt or schema version publishes it again, even if nothing else changed.
 
 Document API imports use a persistent MongoDB queue and S3 staging. One worker
 across all replicas processes jobs sequentially, recovering abandoned work after

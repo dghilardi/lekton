@@ -296,6 +296,8 @@ pub(crate) async fn process_authorized_ingest(
             || d.order != effective_order
             || d.is_hidden != effective_is_hidden
             || d.links_out != links_out
+            // Uploading an archived document publishes it again.
+            || d.is_archived
     });
 
     // If nothing changed, return early (but not if we just renamed the slug)
@@ -1917,6 +1919,37 @@ mod tests {
         assert!(outcome.response.indexed);
         let doc = repo.find_by_slug("docs/hello").await.unwrap().unwrap();
         assert!(!doc.needs_reindex);
+    }
+
+    /// A page whose file comes back unchanged must be published and indexed
+    /// again, not answered "unchanged" while it stays archived.
+    #[tokio::test]
+    async fn republishing_an_archived_doc_unchanged_restores_it() {
+        let storage = MockStorage::new();
+        let repo = MockRepo::new();
+        let token_repo = MockServiceTokenRepo::new();
+        let ctx = make_ctx(&repo, &storage, &token_repo, Some("valid-token"));
+        process_ingest(&ctx, make_request("valid-token", "docs/hello"))
+            .await
+            .unwrap();
+        repo.set_archived("docs/hello", None, true).await.unwrap();
+
+        let rag = RecordingRagService::default();
+        let mut ctx = make_ctx(&repo, &storage, &token_repo, Some("valid-token"));
+        ctx.rag = Some(&rag);
+        let outcome = process_ingest(&ctx, make_request("valid-token", "docs/hello"))
+            .await
+            .unwrap();
+
+        assert!(outcome.response.changed);
+        let doc = repo.find_by_slug("docs/hello").await.unwrap().unwrap();
+        assert!(!doc.is_archived);
+        assert!(rag.indexed.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(
+            storage.put_count.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "the body did not change, so it is not uploaded again"
+        );
     }
 
     fn make_scoped_token(raw_token: &str, scopes: Vec<&str>) -> ServiceToken {

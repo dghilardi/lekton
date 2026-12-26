@@ -16,7 +16,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- Prompts archived by `lekton-sync` are published again when their file comes back unchanged. Before, every sync reported success and left them archived.
+- Documents and prompts archived by `lekton-sync` are published again when their file comes back unchanged. Before, every sync reported success and left them archived.
 
 ### Security
 

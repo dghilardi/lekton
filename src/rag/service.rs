@@ -160,6 +160,11 @@ pub struct DefaultRagService {
     vectorstore: Arc<dyn VectorStore>,
     chunk_size_tokens: usize,
     chunk_overlap_tokens: usize,
+    /// Held while a run replaces chunks. Two runs over the same document would
+    /// otherwise each delete the chunks the other just wrote, and leave none.
+    /// shortcut: one lock per process for all documents; key it by slug if writes
+    /// queue up, move it to MongoDB if Lekton ever runs several replicas.
+    replacing: tokio::sync::Mutex<()>,
 }
 
 impl DefaultRagService {
@@ -175,6 +180,7 @@ impl DefaultRagService {
             vectorstore,
             chunk_size_tokens,
             chunk_overlap_tokens,
+            replacing: Default::default(),
         }
     }
 
@@ -187,6 +193,7 @@ impl DefaultRagService {
             vectorstore: Arc::new(vectorstore),
             chunk_size_tokens: config.chunk_size_tokens as usize,
             chunk_overlap_tokens: config.chunk_overlap_tokens as usize,
+            replacing: Default::default(),
         })
     }
 }
@@ -290,6 +297,7 @@ impl RagService for DefaultRagService {
         // (corrected on the next reindex) instead of a gap.
         let num_chunks = points.len();
         let new_ids: Vec<String> = points.iter().map(|p| p.id.clone()).collect();
+        let _replacing = self.replacing.lock().await;
         self.vectorstore.upsert_chunks(points).await?;
         self.vectorstore.delete_stale_chunks(slug, &new_ids).await?;
 
@@ -401,6 +409,7 @@ impl RagService for DefaultRagService {
         // 3. Upsert then delete stale (mirrors index_document).
         let num_chunks = points.len();
         let new_ids: Vec<String> = points.iter().map(|p| p.id.clone()).collect();
+        let _replacing = self.replacing.lock().await;
         self.vectorstore.upsert_chunks(points).await?;
         // The new chunks are already indexed at this point, so a failure here is
         // non-fatal: log and continue rather than marking the whole attachment
@@ -506,7 +515,7 @@ mod tests {
 
     /// A vector store whose `delete_stale_attachment_chunks` always fails, to
     /// exercise the partial-failure path in `index_attachment` (upsert
-    /// succeeds, stale cleanup fails).
+    /// succeeds, stale cleanup fails). Document chunks are really replaced.
     #[derive(Default)]
     struct FailingDeleteStaleStore {
         upserted: Mutex<Vec<VectorPoint>>,
@@ -520,12 +529,18 @@ mod tests {
         }
         async fn upsert_chunks(&self, points: Vec<VectorPoint>) -> Result<(), AppError> {
             self.upserted.lock().unwrap().extend(points);
+            // Lets a concurrent run get here before this one cleans up.
+            tokio::task::yield_now().await;
             Ok(())
         }
         async fn delete_by_slug(&self, _: &str) -> Result<(), AppError> {
             Ok(())
         }
-        async fn delete_stale_chunks(&self, _: &str, _: &[String]) -> Result<(), AppError> {
+        async fn delete_stale_chunks(&self, slug: &str, keep: &[String]) -> Result<(), AppError> {
+            self.upserted
+                .lock()
+                .unwrap()
+                .retain(|p| p.payload.document_slug != slug || keep.contains(&p.id));
             Ok(())
         }
         async fn delete_by_attachment_key(&self, _: &str) -> Result<(), AppError> {
@@ -606,6 +621,22 @@ mod tests {
             vectorstore.delete_stale_called.load(Ordering::SeqCst),
             "stale cleanup should still have been attempted"
         );
+    }
+
+    /// Publishing a first release with `--latest` re-indexes its pages twice at
+    /// once: for the finalization and for the promotion.
+    #[tokio::test]
+    async fn indexing_a_document_twice_at_once_keeps_its_chunks() {
+        let store = Arc::new(FailingDeleteStaleStore::default());
+        let service = DefaultRagService::new(Arc::new(FakeEmbedding), store.clone(), 100, 10);
+        let index =
+            || service.index_document("docs/a", "A", "Text.", "public", false, &[], None, None);
+
+        let (first, second) = tokio::join!(index(), index());
+
+        first.unwrap();
+        second.unwrap();
+        assert_eq!(store.upserted.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

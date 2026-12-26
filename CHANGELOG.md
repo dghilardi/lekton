@@ -22,6 +22,8 @@ All notable changes to this project will be documented in this file.
 
 - Search and chat drop the pages that a source's first release no longer contains. Before, they kept showing them until a full re-index.
 
+- Chat no longer loses a page that is indexed twice at the same time, as could happen when publishing a first release with `--latest`.
+
 - Two releases of a source promoted at the same time can no longer leave its pages on the wrong release or on none.
 
 - The Audit Log records requests for a personal or machine token that are refused because the name is empty or the limits are invalid or missing, from REST and the web UI. Events hold the actor, the channel and the kind of token, never the name or the limits.

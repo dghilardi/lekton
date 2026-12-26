@@ -524,6 +524,17 @@ async fn the_first_release_supersedes_the_unversioned_set_at_finalization() {
         archived.is_archived,
         "archived, not deleted, so the rows stay recoverable"
     );
+    let mut backlog = env
+        .release_repo
+        .pending_reindex("assets-manager")
+        .await
+        .unwrap();
+    backlog.sort();
+    assert_eq!(
+        backlog,
+        ["api/auth", "api/legacy"],
+        "the superseded page still has to leave search and RAG"
+    );
 }
 
 /// A staged release whose uploads never landed must not be finalizable, and so
@@ -743,6 +754,34 @@ async fn retrying_a_first_release_interrupted_after_moving_latest_completes_it()
     wait_until_search_holds(&env, &["api/auth"]).await;
     let page = env.repo.find_all_by_slug("api/auth").await.unwrap();
     assert!(page[0].is_latest);
+}
+
+/// The unversioned pages a first release drops are archived before the alias
+/// moves. They still have to leave search.
+#[tokio::test]
+async fn a_first_release_takes_the_pages_it_drops_out_of_search() {
+    let env = common::TestEnv::start().await;
+    for slug in ["api/auth", "api/dropped"] {
+        let page = Document {
+            release: None,
+            ..doc(slug, "", true)
+        };
+        env.search
+            .index_document(&lekton::search::client::build_search_document(
+                &page, "# Old",
+            ))
+            .await
+            .unwrap();
+        env.repo.create_or_update(page).await.unwrap();
+    }
+    wait_until_search_holds(&env, &["api/auth", "api/dropped"]).await;
+    stage_first_release(&env).await;
+
+    finalize_over_http(&env, env.release_repo.clone())
+        .await
+        .assert_status_ok();
+
+    wait_until_search_holds(&env, &["api/auth"]).await;
 }
 
 /// Regression: a slow reindex must not resurrect a demotion.

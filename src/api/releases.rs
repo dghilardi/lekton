@@ -253,7 +253,7 @@ async fn promote_to_latest(
     // rather than taken from `promote_release`'s return value for that reason —
     // and computed exactly, so promoting a release does not re-embed every
     // document the source has ever published.
-    let affected = affected_by_promotion(repo, source_id, release).await?;
+    let affected = repo.affected_by_promotion(source_id, release).await?;
 
     release_repo
         .set_latest_with_pending(source_id, release, &affected)
@@ -264,31 +264,6 @@ async fn promote_to_latest(
     pending.sort();
     pending.dedup();
     Ok(pending)
-}
-
-/// The slugs whose `latest` membership would change if `release` became the
-/// source's `latest`: those gaining the flag, and those losing it.
-///
-/// Mirrors the filter [`DocumentRepository::promote_release`] applies, so the
-/// recorded backlog matches the documents actually touched.
-#[cfg(feature = "ssr")]
-async fn affected_by_promotion(
-    repo: &dyn crate::db::repository::DocumentRepository,
-    source_id: &str,
-    release: &str,
-) -> Result<Vec<String>, AppError> {
-    let affected = repo
-        .find_all_by_source_id(source_id)
-        .await?
-        .into_iter()
-        .filter(|document| {
-            let in_target_release = document.release.as_deref() == Some(release);
-            // Gaining the flag, or losing it.
-            (in_target_release && !document.is_latest) || (!in_target_release && document.is_latest)
-        })
-        .map(|document| document.slug)
-        .collect::<std::collections::BTreeSet<_>>();
-    Ok(affected.into_iter().collect())
 }
 
 /// Core promotion logic — separated from the HTTP layer for testability.

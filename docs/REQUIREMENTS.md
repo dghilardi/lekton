@@ -530,7 +530,8 @@ an archiving sync, finalize or promote a release.
   finalizing the same release again completes the promotion and its re-index.
 * `--latest` moves a source alias after finalization. The service token must have
   write scope for every active document affected by the promotion. The recorded
-  re-index backlog covers exactly the slugs whose `latest` membership changed.
+  re-index backlog covers exactly the slugs whose `latest` membership changed,
+  including pages a first release superseded and archived.
 * Unpinned reads, full-text search, and RAG resolve one `latest` copy per slug.
   Promotion reconciliation is persisted on the alias and acknowledged slug by
   slug only after search/RAG succeeds, so failed deletes remain retryable across

@@ -252,6 +252,21 @@ pub trait DocumentRepository: Send + Sync {
         Ok(true)
     }
 
+    /// The slugs whose search and RAG entries [`Self::promote_release`] makes
+    /// stale, possibly repeated: live pages gaining `is_latest`, and every page
+    /// losing it. Archived pages count among the latter, because a first release
+    /// archives the pages it supersedes while search and RAG still hold them.
+    ///
+    /// Defaults to none so test mocks need not implement it; the MongoDB backend
+    /// overrides it.
+    async fn affected_by_promotion(
+        &self,
+        _source_id: &str,
+        _release: &str,
+    ) -> Result<Vec<String>, AppError> {
+        Ok(vec![])
+    }
+
     /// Defaults to a no-op returning no affected slugs so test mocks need not
     /// implement it; the MongoDB backend overrides it.
     async fn promote_release(
@@ -450,7 +465,7 @@ impl DocumentRepository for MongoDocumentRepository {
         Ok(result.matched_count > 0)
     }
 
-    async fn promote_release(
+    async fn affected_by_promotion(
         &self,
         source_id: &str,
         release: &str,
@@ -458,16 +473,18 @@ impl DocumentRepository for MongoDocumentRepository {
         use futures::TryStreamExt;
         use mongodb::bson::doc;
 
-        // Collect the affected slugs before writing: afterwards the two sets are
-        // no longer distinguishable by `is_latest`.
         let mut affected = Vec::new();
         let mut cursor = self
             .collection
             .find(doc! {
                 "source_id": source_id,
                 "$or": [
-                    // Gaining the flag.
-                    { "release": release, "is_latest": { "$ne": true } },
+                    // Gaining the flag. An archived page has no entry to add.
+                    {
+                        "release": release,
+                        "is_latest": { "$ne": true },
+                        "is_archived": { "$ne": true },
+                    },
                     // Losing it.
                     { "release": { "$ne": release }, "is_latest": true },
                 ]
@@ -476,6 +493,19 @@ impl DocumentRepository for MongoDocumentRepository {
         while let Some(document) = cursor.try_next().await? {
             affected.push(document.slug);
         }
+        Ok(affected)
+    }
+
+    async fn promote_release(
+        &self,
+        source_id: &str,
+        release: &str,
+    ) -> Result<Vec<String>, AppError> {
+        use mongodb::bson::doc;
+
+        // Collect the affected slugs before writing: afterwards the two sets are
+        // no longer distinguishable by `is_latest`.
+        let affected = self.affected_by_promotion(source_id, release).await?;
 
         // Both updates are conditioned on the flag actually changing, so
         // re-promoting the release that is already latest is a no-op instead of

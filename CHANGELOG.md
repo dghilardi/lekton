@@ -20,6 +20,8 @@ All notable changes to this project will be documented in this file.
 
 - Publishing the first release of a source always starts the search and chat update. A database error in the middle could leave the release live but missing from search, even after a retry. Publishing the same release again now completes it.
 
+- Search and chat drop the pages that a source's first release no longer contains. Before, they kept showing them until a full re-index.
+
 ### Security
 
 - Update `ammonia` to 4.2.7 for RUSTSEC-2026-0716. Lekton was not affected: its sanitizer never allows the `math` and `set` tags the flaw needs.

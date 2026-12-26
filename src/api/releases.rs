@@ -97,6 +97,15 @@ pub(crate) fn ensure_documents_in_scope(
     Ok(())
 }
 
+/// Held while a finalization or a promotion decides and moves `latest`. The
+/// alias, its backlog and the `is_latest` flags are separate writes: interleaved
+/// with another promotion's they could undo it, or leave no page `latest`.
+///
+/// shortcut: one lock per process for all sources, as promotions are rare; move
+/// it to MongoDB if Lekton ever runs several replicas.
+#[cfg(feature = "ssr")]
+static MOVING_LATEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Verify a staged manifest and publish it to the release catalogue.
 ///
 /// Returns the response plus the slugs the caller feeds to
@@ -156,6 +165,7 @@ pub async fn process_finalize_release(
         )));
     }
 
+    let _moving_latest = MOVING_LATEST.lock().await;
     release_repo
         .finalize(&request.source_id, &request.release)
         .await?;
@@ -249,10 +259,9 @@ async fn promote_to_latest(
     let mut pending = release_repo.pending_reindex(source_id).await?;
 
     // The backlog has to be durable *before* the flags move, because afterwards
-    // the two sets are no longer distinguishable by `is_latest`. Computed here
-    // rather than taken from `promote_release`'s return value for that reason —
-    // and computed exactly, so promoting a release does not re-embed every
-    // document the source has ever published.
+    // the two sets are no longer distinguishable by `is_latest`. Computed
+    // exactly, so promoting a release does not re-embed every document the
+    // source has ever published.
     let affected = repo.affected_by_promotion(source_id, release).await?;
 
     release_repo
@@ -304,6 +313,7 @@ pub async fn process_promote_release(
     let source_documents = repo.find_all_by_source_id(&request.source_id).await?;
     ensure_documents_in_scope(&source_documents, &scopes)?;
 
+    let _moving_latest = MOVING_LATEST.lock().await;
     let pending =
         promote_to_latest(repo, release_repo, &request.source_id, &request.release).await?;
 

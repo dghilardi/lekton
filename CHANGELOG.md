@@ -18,9 +18,11 @@ All notable changes to this project will be documented in this file.
 
 - Documents and prompts archived by `lekton-sync` are published again when their file comes back unchanged. Before, every sync reported success and left them archived.
 
-- Publishing the first release of a source always starts the search and chat update. A database error in the middle could leave the release live but missing from search, even after a retry. Publishing the same release again now completes it.
+- A database error while publishing the first release of a source no longer leaves it live but missing from search and chat until the next promotion. Publishing the same release again now completes the update.
 
 - Search and chat drop the pages that a source's first release no longer contains. Before, they kept showing them until a full re-index.
+
+- Two releases of a source promoted at the same time can no longer leave its pages on the wrong release or on none.
 
 - The Audit Log records requests for a personal or machine token that are refused because the name is empty or the limits are invalid or missing, from REST and the web UI. Events hold the actor, the channel and the kind of token, never the name or the limits.
 

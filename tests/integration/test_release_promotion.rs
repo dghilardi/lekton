@@ -36,6 +36,20 @@ fn doc(slug: &str, release: &str, is_latest: bool) -> Document {
     }
 }
 
+/// Moves the `is_latest` flags to `release`. Returns the slugs that went stale.
+async fn move_flags(env: &common::TestEnv, release: &str) -> Vec<String> {
+    let affected = env
+        .repo
+        .affected_by_promotion("assets-manager", release)
+        .await
+        .unwrap();
+    env.repo
+        .promote_release("assets-manager", release)
+        .await
+        .unwrap();
+    affected
+}
+
 /// The flag mirrors the alias, so promoting has to move it off the old release
 /// and onto the new one in a single sweep.
 #[tokio::test]
@@ -51,11 +65,7 @@ async fn promotion_moves_the_is_latest_flag_across_releases() {
         .await
         .unwrap();
 
-    let affected = env
-        .repo
-        .promote_release("assets-manager", "1.2.0")
-        .await
-        .expect("promote");
+    let affected = move_flags(&env, "1.2.0").await;
 
     assert_eq!(
         affected.len(),
@@ -100,11 +110,7 @@ async fn re_promoting_the_current_release_is_a_no_op() {
         .await
         .unwrap();
 
-    let affected = env
-        .repo
-        .promote_release("assets-manager", "1.2.0")
-        .await
-        .expect("promote");
+    let affected = move_flags(&env, "1.2.0").await;
 
     assert!(
         affected.is_empty(),
@@ -313,11 +319,7 @@ async fn promotion_reindex_follows_the_new_latest_and_drops_removed_slugs() {
             .unwrap();
     }
 
-    let affected = env
-        .repo
-        .promote_release("assets-manager", "1.2.0")
-        .await
-        .unwrap();
+    let affected = move_flags(&env, "1.2.0").await;
 
     lekton::api::releases::reindex_promoted(
         env.repo.as_ref(),
@@ -756,6 +758,46 @@ async fn retrying_a_first_release_interrupted_after_moving_latest_completes_it()
     assert!(page[0].is_latest);
 }
 
+/// A finalization retried while another release is promoted: whichever comes
+/// first, the promotion stands, and the flags readers follow agree with it.
+#[tokio::test]
+async fn retrying_a_finalization_does_not_undo_a_promotion_made_meanwhile() {
+    let env = common::TestEnv::start().await;
+    let (token, source) = ("test-token", "assets-manager");
+    stage_first_release(&env).await;
+    finalize(&env, "1.0.0").await;
+    env.release_repo.register(source, "2.0.0").await.unwrap();
+    env.repo
+        .create_or_update(hashed_doc("api/auth", "2.0.0", "sha2"))
+        .await
+        .unwrap();
+
+    for round in 0..20 {
+        // Nothing re-indexes here, so the retry always finds a backlog.
+        promote_as(&env, token, source, "1.0.0").await.unwrap();
+
+        let (retry, promotion) = tokio::join!(
+            finalize_as(&env, token, source, "1.0.0"),
+            promote_as(&env, token, source, "2.0.0"),
+        );
+        retry.unwrap();
+        promotion.unwrap();
+
+        let alias = env.release_repo.latest(source).await.unwrap();
+        let live: Vec<_> = env
+            .repo
+            .find_all_by_slug("api/auth")
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|page| page.is_latest)
+            .map(|page| page.release)
+            .collect();
+        assert_eq!(alias.as_deref(), Some("2.0.0"), "round {round}");
+        assert_eq!(live, [alias], "round {round}");
+    }
+}
+
 /// The unversioned pages a first release drops are archived before the alias
 /// moves. They still have to leave search.
 #[tokio::test]
@@ -940,11 +982,7 @@ async fn promotion_reindex_removes_a_slug_the_new_release_hides() {
         ["api/secret"]
     );
 
-    let affected = env
-        .repo
-        .promote_release("assets-manager", "1.2.0")
-        .await
-        .unwrap();
+    let affected = move_flags(&env, "1.2.0").await;
     lekton::api::releases::reindex_promoted(
         env.repo.as_ref(),
         env.release_repo.as_ref(),

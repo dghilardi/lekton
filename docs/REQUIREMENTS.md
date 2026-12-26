@@ -524,12 +524,14 @@ an archiving sync, finalize or promote a release.
   finalizes it only after every requested upload succeeds and the server verifies
   source paths plus content and metadata hashes. Only finalized releases are
   selectable or promotable.
-* Finalizing a source's **first** release also aliases it as `latest`, and only
-  then archives the unversioned set that release supersedes. A release nothing
+* Finalizing a source's **first** release archives the unversioned set that
+  release supersedes, then aliases it as `latest`. A release nothing
   aliases resolves for nobody, so publishing without promoting must not leave a
   source unreachable — and a run whose uploads fail must leave the previously
   live documents in place. If finalization fails after moving the alias,
   finalizing the same release again completes the promotion and its re-index.
+* Finalizations and promotions run one at a time in each server process, so two
+  at once cannot undo each other or leave a source without a `latest` page.
 * `--latest` moves a source alias after finalization. The service token must have
   write scope for every active document affected by the promotion. The recorded
   re-index backlog covers exactly the slugs whose `latest` membership changed,

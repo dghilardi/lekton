@@ -207,13 +207,6 @@ pub trait DocumentRepository: Send + Sync {
         }
     }
 
-    /// Point the denormalized `is_latest` flag of one source at `release`.
-    ///
-    /// Sets it on every document of that release and clears it on the source's
-    /// other releases, so the flag keeps matching the alias it mirrors. Returns
-    /// the slugs whose flag changed, which is what needs re-indexing: search and
-    /// RAG only carry `latest`, so a promotion has to add the new release's
-    /// documents and drop the old one's.
     /// Clear `needs_reindex` on one release of a document.
     ///
     /// A targeted field update rather than a full write: the caller reached this
@@ -267,14 +260,17 @@ pub trait DocumentRepository: Send + Sync {
         Ok(vec![])
     }
 
-    /// Defaults to a no-op returning no affected slugs so test mocks need not
-    /// implement it; the MongoDB backend overrides it.
-    async fn promote_release(
-        &self,
-        _source_id: &str,
-        _release: &str,
-    ) -> Result<Vec<String>, AppError> {
-        Ok(vec![])
+    /// Point the denormalized `is_latest` flag of one source at `release`.
+    ///
+    /// Sets it on every document of that release and clears it on the source's
+    /// other releases, so the flag keeps matching the alias it mirrors. What
+    /// needs re-indexing has to be read before: see
+    /// [`Self::affected_by_promotion`].
+    ///
+    /// Defaults to a no-op so test mocks need not implement it; the MongoDB
+    /// backend overrides it.
+    async fn promote_release(&self, _source_id: &str, _release: &str) -> Result<(), AppError> {
+        Ok(())
     }
 
     /// Find an unversioned document by its source file path.
@@ -496,16 +492,8 @@ impl DocumentRepository for MongoDocumentRepository {
         Ok(affected)
     }
 
-    async fn promote_release(
-        &self,
-        source_id: &str,
-        release: &str,
-    ) -> Result<Vec<String>, AppError> {
+    async fn promote_release(&self, source_id: &str, release: &str) -> Result<(), AppError> {
         use mongodb::bson::doc;
-
-        // Collect the affected slugs before writing: afterwards the two sets are
-        // no longer distinguishable by `is_latest`.
-        let affected = self.affected_by_promotion(source_id, release).await?;
 
         // Both updates are conditioned on the flag actually changing, so
         // re-promoting the release that is already latest is a no-op instead of
@@ -520,7 +508,7 @@ impl DocumentRepository for MongoDocumentRepository {
         // is ever indexed, so a demoted release is not *stale* — it is out of
         // scope. Flagging it would leave a false positive nothing can clear, and
         // every promotion would accumulate more. Its slug still needs its index
-        // entry revisited, which is what the returned list is for.
+        // entry revisited, which is what the promotion's backlog is for.
         self.collection
             .update_many(
                 doc! { "source_id": source_id, "release": { "$ne": release }, "is_latest": true },
@@ -528,7 +516,7 @@ impl DocumentRepository for MongoDocumentRepository {
             )
             .await?;
 
-        Ok(affected)
+        Ok(())
     }
 
     async fn find_by_slugs(&self, slugs: &[String]) -> Result<Vec<Document>, AppError> {

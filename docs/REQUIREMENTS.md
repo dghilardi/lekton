@@ -76,11 +76,18 @@ prefixes. Missing grants deny access.
 | Source Maintainer | Global or source | Read and manage source metadata, promote releases and manage feedback |
 | Feedback Manager | Global or source | Read, claim, resolve and reopen feedback |
 | Platform Operator | Global | Reindex search, RAG and schemas, inspect and perform maintenance |
-| Auditor | Global or source | Read audit events |
+| Auditor | Global | Read audit events |
 
 Access Administrator grants require an exact `access_level` scope. Existing
 global grants for this role confer no authority. A Super Admin must replace
 them with explicit grants. Managing a level does not grant content access.
+
+Auditor grants are only global, because an audit event can span several
+sources. Refuse new grants on a source, in roles and in PAT limits. Existing
+ones confer no authority and the role editor shows them as inactive, like the
+old global Access Administrator grants. Such a grant may be sent back exactly
+as stored, even after it expires, so other roles of the same user can still be
+saved, but never added, altered or restored after its removal.
 
 Super Admin remains the existing account flag. Role assignment, document
 reclassification and instance settings stay reserved to Super Admin during
@@ -103,7 +110,8 @@ usable and keep delegated navigation hidden.
 Navigation hints never authorize a server operation.
 MongoDB stores a versioned set of grants per user in `role_assignments`,
 keyed by `user:<id>`. Replacements must match the current revision, starting
-at zero for a missing record. Revoking the final grant retains the revision.
+at zero for a missing record. Report a stale revision as a conflict before
+validating the grants. Revoking the final grant retains the revision.
 
 The User Management panel lets Super Admins edit another user's grants
 independently of access levels. Save the whole set through the audited REST
@@ -154,13 +162,12 @@ leave a dangling reference, which only a Super Admin can reclaim.
 
 #### Administrative audit history
 
-Only Super Admins and global Auditors may read this history. A source
-grant cannot expose operations spanning other sources. Check the current
+Only Super Admins and Auditors may read this history. Check the current
 grants on each page, including requests using filters or cursors.
 
 The `list_audit` server function returns role changes, user access
 assignments, access level catalog operations, administrative feedback
-events, source metadata operations, credential changes and CI document
+events, source metadata operations, credential changes and CI
 publications in a single timeline.
 Decode only explicitly supported actions. Exclude
 other actions until they have an explicit disclosure policy. Support
@@ -184,20 +191,42 @@ the request prevents the write. Append the outcome under the same request ID.
 Standalone MongoDB cannot commit both collections atomically. An unmatched
 request or unknown outcome requires reconciliation against the stored
 revision and grants. A missing outcome is never proof of success.
+A refused request may name a user or level that does not exist. Store the
+name as received only if it has 1 to 256 bytes and no control characters.
+Otherwise record the event with the target `(invalid)`.
+The same applies to an old level that has such a name: its request ID still
+links the events of one change.
+An access level create or update that names an unknown parent level is refused
+before the requested change, which lists the parents, is recorded.
 The application exposes no update or deletion operations for audit events.
 There is no automatic expiration in this first release.
 
-CI document imports and non-dry-run syncs record a request and its outcome
-under the same request ID. Use the stable database service token ID as the
-actor, or `legacy` for the environment token, and record the source and release.
-An import records whether the page was saved or unchanged and whether indexing
-completed. A queued import also records the job ID and attempt. A sync records
-pending uploads, unchanged documents, archive candidates, and confirmed
-archive operations. Pending uploads stay distinct from successful imports.
-An unknown or missing outcome requires reconciliation against the stored
-job, document or release. Omit raw credentials, document bodies, hashes,
-request payloads and error messages. Chunk and embedding activity belongs
-to indexing telemetry.
+The **CI publications** filter includes document imports, non-dry-run document
+syncs, release finalization and promotion, schema ingestion and prompt ingestion.
+Use the stable database token ID as the actor, or `legacy` for the environment
+token. Keep the existing authentication and authorization checks. Record
+authenticated refusals of releases, schemas and prompts as denied or rejected.
+Document imports and syncs record only the refusals of a token not bound to
+the source, so a missing event does not prove that nobody tried. Persist a
+request before writing and block the write if the request cannot be recorded. Append the outcome
+under the same request ID. A failure to log the outcome must not turn a saved
+publication into a failed request. Reconcile unknown or missing outcomes
+against the stored job, document, release, schema or prompt.
+
+Finalizing the first release of a source also promotes it and archives its
+unversioned pages. Only the finalization is recorded.
+
+Record the source ID and release for documents and releases. Identify a schema
+by name and version and a prompt by slug. Omit empty identifiers, identifiers
+over 256 bytes and those containing control characters. Omit raw credentials,
+content, hashes, request payloads and error messages.
+
+An import records whether the document, schema or prompt was saved or unchanged.
+Document imports also report whether indexing completed. A queued import
+records the job ID and attempt. A document sync records pending uploads,
+unchanged documents, archive candidates and confirmed archive operations.
+Pending uploads stay distinct from successful imports. Chunk and embedding
+activity belongs to indexing telemetry.
 
 #### Audit of access levels
 
@@ -388,8 +417,9 @@ grants and releases intact. A maintainer contact confers no permissions.
 With the source registry on, a source accepts CI writes only from the service
 tokens bound to it. This adds to the token's document scopes, and applies to
 imports (also when a queued job starts), syncs including previews, release
-finalization and promotion, and delivery calls. Record refused imports and
-syncs in the Audit Log. With the registry off, only scopes apply.
+finalization and promotion, and delivery calls. Record refusals for imports,
+syncs, release finalization and promotion in the Audit Log.
+With the registry off, only scopes apply.
 
 A source with no active token accepts any token its scopes allow. It is bound
 to the first scoped token that publishes successfully and covers all its

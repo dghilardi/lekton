@@ -181,6 +181,16 @@ pub(crate) async fn change_level(
                 return Ok(level);
             }
         };
+        // The parents are stored in the requested event: refuse unknown ones before it.
+        if let Some(parent) = req
+            .inherits_from
+            .iter()
+            .find(|parent| !policy.levels.iter().any(|level| &level.name == *parent))
+        {
+            return Err(AppError::BadRequest(format!(
+                "Inherited access level '{parent}' does not exist"
+            )));
+        }
         if let Some(old) = &existing {
             if !policy.admin {
                 if !policy.can_receive(old)
@@ -307,10 +317,7 @@ async fn revoke_grants(
     for user in holders {
         let before = state.role_repo.for_user(&user).await?;
         let mut next = before.clone();
-        // Drop both grants on this level and any inactive legacy grants whose
-        // scope is no longer supported (otherwise `replace_for_user` rejects them).
-        next.grants
-            .retain(|grant| grant.scope != scope && grant.role.supports(&grant.scope));
+        next.grants.retain(|grant| grant.scope != scope);
         let audit = AuditEvent {
             timestamp: Utc::now(),
             request_id: request_id.into(),
@@ -505,9 +512,6 @@ impl AccessPolicy {
                 && matches!(&grant.scope, Scope::AccessLevel(id) if self.controlled.contains(id))
         }).max_by_key(|g| (g.expires_at.is_none(), g.expires_at)).ok_or_else(denied)?;
         let mut next = self.roles.clone();
-        // Strip inactive legacy grants whose scope is no longer supported so
-        // `replace_for_user` does not reject the creator's new grant.
-        next.grants.retain(|g| g.role.supports(&g.scope));
         next.grants.push(Grant {
             role: Role::AccessAdministrator,
             scope: Scope::AccessLevel(name.into()),

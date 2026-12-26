@@ -1,7 +1,7 @@
 use crate::auth::refresh_client::with_auth_retry;
 use crate::db::audit_repository::{
     AuditDetails, AuditFilter, AuditKind, AuditRecord, CatalogChange, CatalogOperation,
-    ContentOperation, CredentialKind, CredentialOperation, FeedbackAction, Outcome,
+    ContentOperation, CredentialKind, CredentialOperation, FeedbackAction, Outcome, Publication,
     PublicationOperation, SourceOperation,
 };
 use crate::db::auth_models::UserAccess;
@@ -75,6 +75,65 @@ fn catalog(change: CatalogChange) -> impl IntoView {
             <p class="sm:col-span-2">{label}". Text values are omitted from the log."</p>
         })}
     }
+}
+
+fn publication_entry(publication: Publication) -> (&'static str, String) {
+    use PublicationOperation::*;
+    let source = || {
+        let mut target = publication.source_id.map_or_else(
+            || "No source ID recorded".into(),
+            |id| format!("Source {id}"),
+        );
+        if let Some(release) = publication.release {
+            target.push_str(&format!(" · Release {release}"));
+        }
+        if let (Some(job), Some(attempt)) = (publication.job_id, publication.attempt) {
+            target.push_str(&format!(" · Job {job} · Attempt {attempt}"));
+        }
+        target
+    };
+    let (label, mut target) = match &publication.operation {
+        Ingest => ("Ingest document", source()),
+        Sync => ("Sync documents", source()),
+        FinalizeRelease => ("Finalize release", source()),
+        PromoteRelease => ("Promote release", source()),
+        IngestSchema { name, version } => {
+            let mut target = name.as_ref().map_or_else(
+                || "No schema name recorded".into(),
+                |name| format!("Schema {name}"),
+            );
+            if let Some(version) = version {
+                target.push_str(&format!(" · Version {version}"));
+            }
+            ("Ingest schema", target)
+        }
+        IngestPrompt { slug } => (
+            "Ingest prompt",
+            slug.as_ref().map_or_else(
+                || "No prompt slug recorded".into(),
+                |slug| format!("Prompt {slug}"),
+            ),
+        ),
+    };
+    if let Some(counts) = publication.counts {
+        match publication.operation {
+            Ingest | IngestSchema { .. } | IngestPrompt { .. } => {
+                target.push_str(&format!(
+                    " · {} saved · {} unchanged",
+                    counts.saved, counts.unchanged
+                ));
+                if counts.indexed == Some(false) {
+                    target.push_str(" · Indexing incomplete");
+                }
+            }
+            Sync => target.push_str(&format!(
+                " · {} pending upload · {} unchanged · {} of {} candidates archived",
+                counts.pending_upload, counts.unchanged, counts.archived, counts.archive_candidates
+            )),
+            FinalizeRelease | PromoteRelease => {}
+        }
+    }
+    (label, target)
 }
 
 fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoView {
@@ -197,41 +256,7 @@ fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoVie
             ("Archive page", page_target(slug, access_level), None)
         }
         AuditDetails::Publication { publication } => {
-            let mut target = publication.source_id.map_or_else(
-                || "No source ID recorded".into(),
-                |id| format!("Source {id}"),
-            );
-            if let Some(release) = publication.release {
-                target.push_str(&format!(" · Release {release}"));
-            }
-            if let (Some(job), Some(attempt)) = (publication.job_id, publication.attempt) {
-                target.push_str(&format!(" · Job {job} · Attempt {attempt}"));
-            }
-            let label =
-                match publication.operation {
-                    PublicationOperation::Ingest => {
-                        if let Some(counts) = publication.counts {
-                            target.push_str(&format!(
-                                " · {} saved · {} unchanged",
-                                counts.saved, counts.unchanged
-                            ));
-                            if counts.indexed == Some(false) {
-                                target.push_str(" · Indexing incomplete");
-                            }
-                        }
-                        "Ingest document"
-                    }
-                    PublicationOperation::Sync => {
-                        if let Some(counts) = publication.counts {
-                            target.push_str(&format!(
-                            " · {} pending upload · {} unchanged · {} of {} candidates archived",
-                            counts.pending_upload, counts.unchanged, counts.archived,
-                            counts.archive_candidates
-                        ));
-                        }
-                        "Sync documents"
-                    }
-                };
+            let (label, target) = publication_entry(publication);
             (label, target, None)
         }
         AuditDetails::Feedback {
@@ -456,6 +481,57 @@ mod tests {
     }
 
     #[test]
+    fn ci_publications_show_only_the_relevant_target_and_result() {
+        use PublicationOperation::*;
+        for (operation, label, target) in [
+            (
+                FinalizeRelease,
+                "Finalize release",
+                "Source billing · Release v1",
+            ),
+            (
+                PromoteRelease,
+                "Promote release",
+                "Source billing · Release v1",
+            ),
+            (
+                IngestSchema {
+                    name: Some("ops/api".into()),
+                    version: Some("2".into()),
+                },
+                "Ingest schema",
+                "Schema ops/api · Version 2",
+            ),
+            (
+                IngestPrompt {
+                    slug: Some("ops/help".into()),
+                },
+                "Ingest prompt",
+                "Prompt ops/help",
+            ),
+        ] {
+            let release = matches!(operation, FinalizeRelease | PromoteRelease);
+            let details = AuditDetails::Publication {
+                publication: Publication {
+                    operation,
+                    source_id: release.then(|| "billing".into()),
+                    release: release.then(|| "v1".into()),
+                    job_id: None,
+                    attempt: None,
+                    counts: (!release)
+                        .then(|| crate::db::audit_repository::PublicationCounts::ingested(false)),
+                },
+            };
+            let html = render(details, Outcome::Applied);
+            for text in [label, target, "Applied"] {
+                assert!(html.contains(text), "{html}");
+            }
+            assert_eq!(html.contains("0 saved · 1 unchanged"), !release);
+            assert!(!html.contains("No source ID"));
+        }
+    }
+
+    #[test]
     fn feedback_requests_and_refusals_do_not_claim_an_applied_change() {
         let details = AuditDetails::Feedback {
             action: FeedbackAction::CompleteDelivery,
@@ -587,7 +663,7 @@ mod tests {
                     after: Assignments {
                         revision: 1,
                         grants: vec![Grant {
-                            role: Role::Auditor,
+                            role: Role::FeedbackManager,
                             scope: Scope::Source("alpha".into()),
                             expires_at: None,
                         }],
@@ -601,7 +677,7 @@ mod tests {
             "request-42",
             "Before · revision 0",
             "Proposed · revision 1",
-            "Auditor · Source alpha",
+            "Feedback Manager · Source alpha",
         ] {
             assert!(html.contains(label), "{html}");
         }

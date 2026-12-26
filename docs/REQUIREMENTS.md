@@ -184,6 +184,13 @@ the request prevents the write. Append the outcome under the same request ID.
 Standalone MongoDB cannot commit both collections atomically. An unmatched
 request or unknown outcome requires reconciliation against the stored
 revision and grants. A missing outcome is never proof of success.
+A refused request may name a user or level that does not exist. Store the
+name as received only if it has 1 to 256 bytes and no control characters.
+Otherwise record the event with the target `(invalid)`.
+The same applies to an old level that has such a name: its request ID still
+links the events of one change.
+An access level create or update that names an unknown parent level is refused
+before the requested change, which lists the parents, is recorded.
 The application exposes no update or deletion operations for audit events.
 There is no automatic expiration in this first release.
 

@@ -1,6 +1,6 @@
 use crate::db::audit_repository::{
-    AuditDetails, AuditRepository, Channel, Outcome, Publication, PublicationCounts,
-    PublicationEvent, PublicationOperation,
+    audit_identifier, AuditDetails, AuditRepository, Channel, Outcome, Publication,
+    PublicationCounts, PublicationEvent, PublicationOperation,
 };
 use crate::error::AppError;
 use chrono::Utc;
@@ -147,11 +147,6 @@ fn error_outcome(error: &AppError) -> Outcome {
         AppError::BadRequest(_) => Outcome::Rejected,
         _ => Outcome::Unknown,
     }
-}
-
-fn audit_identifier(value: &str) -> Option<String> {
-    (!value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control))
-        .then(|| value.to_owned())
 }
 
 impl PublicationCounts {

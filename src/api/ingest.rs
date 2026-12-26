@@ -300,6 +300,13 @@ pub(crate) async fn process_authorized_ingest(
             || d.is_archived
     });
 
+    // 7. Build the S3 key. An unchanged body is not uploaded again, so it stays
+    //    where it is: once the page was renamed, not at the key of its slug.
+    let s3_key = match &old_doc {
+        Some(old) if !content_changed => old.s3_key.clone(),
+        _ => document_s3_key(&request.slug, request.release.as_deref()),
+    };
+
     // If nothing changed, return early (but not if we just renamed the slug)
     if !content_changed
         && !metadata_changed
@@ -308,7 +315,6 @@ pub(crate) async fn process_authorized_ingest(
         && old_s3_key_before_rename.is_none()
         && !old_doc_needs_reindex
     {
-        let s3_key = document_s3_key(&request.slug, request.release.as_deref());
         return Ok(ProcessIngestOutcome {
             response: IngestResponse {
                 message: "Document unchanged".to_string(),
@@ -320,19 +326,6 @@ pub(crate) async fn process_authorized_ingest(
             assets_to_recompute: vec![],
         });
     }
-
-    // 7. Build the S3 key.
-    //    On a pure slug rename with no content change, reuse the existing S3 key
-    //    so we don't reference a non-existent object.
-    let s3_key = if let Some(ref old_key) = old_s3_key_before_rename {
-        if content_changed {
-            document_s3_key(&request.slug, request.release.as_deref())
-        } else {
-            old_key.clone()
-        }
-    } else {
-        document_s3_key(&request.slug, request.release.as_deref())
-    };
 
     // Keep raw content for search indexing
     let raw_content = request.content.clone();
@@ -405,6 +398,11 @@ pub(crate) async fn process_authorized_ingest(
         }
 
         // 9. Upload new content to S3
+        ctx.storage
+            .put_object(&s3_key, request.content.into_bytes())
+            .await?;
+    } else if let Ok(None) = ctx.storage.get_object(&s3_key).await {
+        // Older versions could point a renamed page at a key they never wrote.
         ctx.storage
             .put_object(&s3_key, request.content.into_bytes())
             .await?;
@@ -2991,6 +2989,55 @@ mod tests {
             !objects.contains_key("docs/docs_old-name.md"),
             "no row owns the old body any more, so it must not be left behind"
         );
+    }
+
+    /// A rename leaves the body at the key of the old slug. Uploads that do not
+    /// write it again must keep pointing there.
+    #[tokio::test]
+    async fn a_renamed_page_keeps_its_text_until_its_content_changes() {
+        let storage = MockStorage::new();
+        let repo = MockRepo::new();
+        let token_repo = MockServiceTokenRepo::new();
+        let ctx = make_ctx(&repo, &storage, &token_repo, Some("valid-token"));
+        let mut page = make_request("valid-token", "docs/old-name");
+        page.source_path = "docs/guide.md".to_string();
+        process_ingest(&ctx, page.clone()).await.unwrap();
+        page.slug = "docs/new-name".to_string();
+        process_ingest(&ctx, page.clone()).await.unwrap();
+        let mut retitled = page.clone();
+        retitled.title = "New title".to_string();
+
+        // Archived, then back unchanged; then only its title changes.
+        repo.set_archived("docs/new-name", None, true)
+            .await
+            .unwrap();
+        for upload in [page, retitled] {
+            let expected = upload.content.clone().into_bytes();
+            process_ingest(&ctx, upload).await.unwrap();
+            let doc = repo.find_by_slug("docs/new-name").await.unwrap().unwrap();
+            assert!(!doc.is_archived);
+            let body = storage.get_object(&doc.s3_key).await.unwrap();
+            assert_eq!(body, Some(expected), "{}", doc.title);
+        }
+    }
+
+    /// Older versions pointed a renamed page at a key they never wrote.
+    #[tokio::test]
+    async fn an_upload_with_unchanged_content_restores_a_lost_body() {
+        let storage = MockStorage::new();
+        let repo = MockRepo::new();
+        let token_repo = MockServiceTokenRepo::new();
+        let ctx = make_ctx(&repo, &storage, &token_repo, Some("valid-token"));
+        let mut page = make_request("valid-token", "docs/hello");
+        process_ingest(&ctx, page.clone()).await.unwrap();
+        storage.objects.lock().unwrap().clear();
+
+        page.title = "New title".to_string();
+        process_ingest(&ctx, page.clone()).await.unwrap();
+
+        let doc = repo.find_by_slug("docs/hello").await.unwrap().unwrap();
+        let body = storage.get_object(&doc.s3_key).await.unwrap();
+        assert_eq!(body, Some(page.content.into_bytes()));
     }
 
     #[tokio::test]

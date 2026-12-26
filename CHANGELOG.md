@@ -26,6 +26,8 @@ All notable changes to this project will be documented in this file.
 
 - Two releases of a source promoted at the same time can no longer leave its pages on the wrong release or on none.
 
+- A page that got a new slug keeps its text when only its title or other metadata changes later. Before, the text disappeared. Pages that already lost it get it back the next time their title, metadata or content changes.
+
 - The Audit Log records requests for a personal or machine token that are refused because the name is empty or the limits are invalid or missing, from REST and the web UI. Events hold the actor, the channel and the kind of token, never the name or the limits.
 
 ### Security

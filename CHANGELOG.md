@@ -14,6 +14,10 @@ All notable changes to this project will be documented in this file.
 
 - The Auditor role can only be granted globally. Lekton refuses new Auditor grants on a source, in user roles and in PAT limits. They never gave access, because audit reads are global. Existing ones stay stored, appear as inactive in the role editor and do not block other role changes for the same user. Creating or deleting an access level no longer removes inactive grants as a side effect.
 
+### Fixed
+
+- Prompts archived by `lekton-sync` are published again when their file comes back unchanged. Before, every sync reported success and left them archived.
+
 ### Security
 
 - Update `ammonia` to 4.2.7 for RUSTSEC-2026-0716. Lekton was not affected: its sanitizer never allows the `math` and `set` tags the flaw needs.

@@ -435,7 +435,7 @@ Il flusso deve essere equivalente a `process_ingest` dei documenti:
 5. calcola `content_hash` sul `prompt_body`;
 6. calcola `metadata_hash` sui metadati strutturali;
 7. confronta con l'eventuale prompt esistente;
-8. se nulla è cambiato, restituisce `changed = false`;
+8. se nulla è cambiato e il prompt non è archiviato, restituisce `changed = false`;
 9. se cambia il body, archivia il blob precedente in history e crea `PromptVersion`;
 10. salva il blob corrente su S3;
 11. aggiorna il record in MongoDB;

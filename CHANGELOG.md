@@ -18,6 +18,8 @@ All notable changes to this project will be documented in this file.
 
 - Documents and prompts archived by `lekton-sync` are published again when their file comes back unchanged. Before, every sync reported success and left them archived.
 
+- Publishing the first release of a source always starts the search and chat update. A database error in the middle could leave the release live but missing from search, even after a retry. Publishing the same release again now completes it.
+
 ### Security
 
 - Update `ammonia` to 4.2.7 for RUSTSEC-2026-0716. Lekton was not affected: its sanitizer never allows the `math` and `set` tags the flaw needs.

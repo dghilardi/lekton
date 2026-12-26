@@ -51,8 +51,9 @@ pub struct FinalizeReleaseResponse {
     /// `true` when finalization also aliased this release as `latest`, because
     /// the source had no alias yet.
     pub became_latest: bool,
-    /// Documents whose `latest` membership changed, and which are therefore
-    /// marked stale for search and RAG. Non-zero only when `became_latest`.
+    /// Documents search and RAG are being updated for: those whose `latest`
+    /// membership changed when `became_latest`, or those an interrupted
+    /// finalization of this release left behind.
     pub reindex_pending: usize,
 }
 
@@ -97,6 +98,9 @@ pub(crate) fn ensure_documents_in_scope(
 }
 
 /// Verify a staged manifest and publish it to the release catalogue.
+///
+/// Returns the response plus the slugs the caller feeds to
+/// [`reindex_promoted`], as [`process_promote_release`] does.
 #[cfg(feature = "ssr")]
 pub async fn process_finalize_release(
     repo: &dyn crate::db::repository::DocumentRepository,
@@ -104,7 +108,7 @@ pub async fn process_finalize_release(
     service_token_repo: &dyn crate::db::service_token_repository::ServiceTokenRepository,
     legacy_token: Option<&str>,
     request: FinalizeReleaseRequest,
-) -> Result<FinalizeReleaseResponse, AppError> {
+) -> Result<(FinalizeReleaseResponse, Vec<String>), AppError> {
     let scopes = crate::api::sync::validate_sync_token(
         service_token_repo,
         legacy_token,
@@ -194,20 +198,31 @@ pub async fn process_finalize_release(
     // unversioned set above and leave the source with no reachable documents at
     // all. Later releases still need an explicit `--latest`, which is the point
     // of tagging them.
+    let latest = release_repo.latest(&request.source_id).await?;
+    let became_latest = latest.is_none();
+    // An attempt that failed after moving the alias left its backlog behind, and
+    // nothing else resumes it: the retry has to complete the promotion.
+    let interrupted = latest.as_deref() == Some(request.release.as_str())
+        && !release_repo
+            .pending_reindex(&request.source_id)
+            .await?
+            .is_empty();
     let mut pending = Vec::new();
-    let became_latest = release_repo.latest(&request.source_id).await?.is_none();
-    if became_latest {
+    if became_latest || interrupted {
         pending =
             promote_to_latest(repo, release_repo, &request.source_id, &request.release).await?;
     }
 
-    Ok(FinalizeReleaseResponse {
-        source_id: request.source_id,
-        release: request.release,
-        superseded_unversioned,
-        became_latest,
-        reindex_pending: pending.len(),
-    })
+    Ok((
+        FinalizeReleaseResponse {
+            source_id: request.source_id,
+            release: request.release,
+            superseded_unversioned,
+            became_latest,
+            reindex_pending: pending.len(),
+        },
+        pending,
+    ))
 }
 
 /// Move a source's `latest` alias onto `release` and bring the denormalized
@@ -228,24 +243,26 @@ async fn promote_to_latest(
     source_id: &str,
     release: &str,
 ) -> Result<Vec<String>, AppError> {
+    // Slugs left over by an earlier promotion whose re-indexing never completed.
+    // Read before the alias moves: a read failing afterwards would leave the
+    // release live with nobody updating search and RAG.
+    let mut pending = release_repo.pending_reindex(source_id).await?;
+
     // The backlog has to be durable *before* the flags move, because afterwards
     // the two sets are no longer distinguishable by `is_latest`. Computed here
     // rather than taken from `promote_release`'s return value for that reason —
     // and computed exactly, so promoting a release does not re-embed every
     // document the source has ever published.
-    let pending_slugs = affected_by_promotion(repo, source_id, release).await?;
+    let affected = affected_by_promotion(repo, source_id, release).await?;
 
     release_repo
-        .set_latest_with_pending(source_id, release, &pending_slugs)
+        .set_latest_with_pending(source_id, release, &affected)
         .await?;
-    let affected = repo.promote_release(source_id, release).await?;
+    repo.promote_release(source_id, release).await?;
 
-    // Prefer the durable backlog: it also carries slugs left over by an earlier
-    // promotion whose re-indexing never completed.
-    let mut pending = release_repo.pending_reindex(source_id).await?;
-    if pending.is_empty() {
-        pending = affected;
-    }
+    pending.extend(affected);
+    pending.sort();
+    pending.dedup();
     Ok(pending)
 }
 
@@ -388,19 +405,15 @@ pub async fn finalize_release_handler(
         request,
     )
     .await;
-    let response = audit.complete(result, |_| None).await?;
-
     // Finalizing a source's first release also aliases it, which makes the same
     // index reconciliation due as an explicit promotion: the superseded
     // unversioned entries have to leave search and RAG, and the slugs the new
-    // release ships have to enter them.
-    if response.became_latest {
-        let backlog = state
-            .release_repo
-            .pending_reindex(&response.source_id)
-            .await?;
-        spawn_promotion_reindex(&state, response.source_id.clone(), backlog);
+    // release ships have to enter them. Started before awaiting the audit, for
+    // the reason given in `promote_release_handler`.
+    if let Ok((response, pending)) = &result {
+        spawn_promotion_reindex(&state, response.source_id.clone(), pending.clone());
     }
+    let (response, _) = audit.complete(result, |_| None).await?;
 
     Ok(axum::Json(response))
 }

@@ -526,7 +526,8 @@ an archiving sync, finalize or promote a release.
   then archives the unversioned set that release supersedes. A release nothing
   aliases resolves for nobody, so publishing without promoting must not leave a
   source unreachable — and a run whose uploads fail must leave the previously
-  live documents in place.
+  live documents in place. If finalization fails after moving the alias,
+  finalizing the same release again completes the promotion and its re-index.
 * `--latest` moves a source alias after finalization. The service token must have
   write scope for every active document affected by the promotion. The recorded
   re-index backlog covers exactly the slugs whose `latest` membership changed.

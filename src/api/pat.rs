@@ -105,7 +105,8 @@ pub struct TogglePatRequest {
 
 /// A new PAT and its raw value. `owner: None` is a machine PAT, which is
 /// full admin without `limits`. Validates the name and the limit grants, and
-/// refuses a token without limits unless `allow_unlimited`.
+/// refuses a token without limits unless `allow_unlimited`. Called through
+/// [`CredentialWriter::create_pat`], which records the refusals.
 pub(crate) fn new_pat(
     owner: Option<String>,
     created_by: &str,
@@ -177,26 +178,22 @@ pub async fn create_user_pat_handler(
     RequiredAuthUser(user): RequiredAuthUser,
     Json(req): Json<CreatePatRequest>,
 ) -> Result<(StatusCode, Json<CreatePatResponse>), AppError> {
-    let (token, raw_token) = new_pat(
-        Some(user.user_id.clone()),
-        &user.user_id,
-        &req.name,
-        req.limits,
-        state.allow_unlimited_pats,
-    )?;
-    let (id, name, now) = (token.id.clone(), token.name.clone(), token.created_at);
-
-    CredentialWriter::new(&state, &user, Channel::Rest)
-        .create(token)
+    let (token, raw_token) = CredentialWriter::new(&state, &user, Channel::Rest)
+        .create_pat(
+            Some(user.user_id.clone()),
+            &req.name,
+            req.limits,
+            state.allow_unlimited_pats,
+        )
         .await?;
 
     Ok((
         StatusCode::CREATED,
         Json(CreatePatResponse {
-            id,
-            name,
+            id: token.id,
+            name: token.name,
             raw_token,
-            created_at: now,
+            created_at: token.created_at,
         }),
     ))
 }

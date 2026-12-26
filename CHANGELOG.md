@@ -22,6 +22,8 @@ All notable changes to this project will be documented in this file.
 
 - Search and chat drop the pages that a source's first release no longer contains. Before, they kept showing them until a full re-index.
 
+- The Audit Log records requests for a personal or machine token that are refused because the name is empty or the limits are invalid or missing, from REST and the web UI. Events hold the actor, the channel and the kind of token, never the name or the limits.
+
 ### Security
 
 - Update `ammonia` to 4.2.7 for RUSTSEC-2026-0716. Lekton was not affected: its sanitizer never allows the `math` and `set` tags the flaw needs.

@@ -1,10 +1,26 @@
 use crate::common;
 
-use axum::http::StatusCode;
+use axum::{
+    body::Body,
+    extract::State,
+    http::{Request, StatusCode},
+    response::IntoResponse,
+    routing::post,
+    Router,
+};
 use futures::TryStreamExt;
-use lekton::db::audit_repository::{AuditDetails, AuditFilter, AuditKind, AuditRecord, Outcome};
+use lekton::app::AppState;
+use lekton::db::audit_repository::{
+    AuditDetails, AuditFilter, AuditKind, AuditRecord, CredentialKind, CredentialOperation, Outcome,
+};
+use leptos::{prelude::provide_context, server_fn::ServerFn};
 use mongodb::bson::Document;
 use serde_json::{json, Value};
+
+async fn server_fn(State(state): State<AppState>, request: Request<Body>) -> impl IntoResponse {
+    leptos_axum::handle_server_fns_with_context(move || provide_context(state.clone()), request)
+        .await
+}
 
 async fn credential_events(env: &common::TestEnv, owner: Option<&str>) -> Vec<AuditRecord> {
     let mut events = env
@@ -193,19 +209,9 @@ async fn rest_credential_writes_and_refusals_are_audited_without_secrets() {
 
 #[tokio::test]
 async fn web_service_tokens_are_audited_return_stored_id_and_reject_demoted_admins() {
-    use axum::{
-        body::Body, extract::State, http::Request, response::IntoResponse, routing::post, Router,
-    };
-    use lekton::app::AppState;
     use lekton::server::service_tokens::{
         CreateServiceToken, CreateTokenResult, DeactivateServiceToken,
     };
-    use leptos::{prelude::provide_context, server_fn::ServerFn};
-
-    async fn server_fn(State(state): State<AppState>, request: Request<Body>) -> impl IntoResponse {
-        leptos_axum::handle_server_fns_with_context(move || provide_context(state.clone()), request)
-            .await
-    }
 
     let env = common::TestEnv::start().await;
     let alice = env.create_test_user("alice", "alice@test.com", false).await;
@@ -303,4 +309,129 @@ async fn web_service_tokens_are_audited_return_stored_id_and_reject_demoted_admi
     .map(|(a, o, r)| (a.to_owned(), o.to_owned(), r));
     assert_eq!(summary(&events), expected);
     assert!(events.iter().all(|e| e.channel == "web"));
+}
+
+/// Regression for #208: every way to create a PAT records a request refused by
+/// validation, without anything the caller sent.
+#[tokio::test]
+async fn pat_requests_refused_by_validation_are_audited_without_caller_text() {
+    use lekton::auth::token_service::TokenService;
+    use lekton::server::pats::{CreateMachinePat, CreateUserPat};
+
+    const REST: &str = "/api/v1/user/pats";
+    let env = common::TestEnv::start().await;
+    let alice = env.create_test_user("alice", "alice@test.com", false).await;
+    let root = env.create_test_user("root", "root@test.com", true).await;
+    let mut state = env.app_state.clone();
+    state.allow_unlimited_pats = false;
+    let server = axum_test::TestServer::new(
+        Router::new()
+            .route(REST, post(lekton::api::pat::create_user_pat_handler))
+            .route(CreateUserPat::PATH, post(server_fn))
+            .route(CreateMachinePat::PATH, post(server_fn))
+            .with_state(state),
+    );
+
+    let on_source = |role: &str, expires_at: Option<&str>| {
+        let scope = json!({"type": "source", "id": "caller-source"});
+        json!({"role": role, "scope": scope, "expires_at": expires_at})
+    };
+    let current = on_source("feedback_manager", None);
+    let refused = [
+        json!({"name": "  ", "limits": {}}),
+        json!({"name": "caller-name", "limits": null}),
+        json!({"name": "caller-name", "limits": {
+            "grants": [on_source("platform_operator", None)],
+        }}),
+        json!({"name": "caller-name", "limits": {
+            "grants": [on_source("feedback_manager", Some("2020-01-01T00:00:00Z"))],
+        }}),
+        json!({"name": "caller-name", "limits": {
+            "grants": [current, current],
+            "access_levels": ["caller-level"],
+        }}),
+    ];
+
+    for (path, user, kind, owner, channel) in [
+        (REST, &alice, CredentialKind::Pat, Some("alice"), "rest"),
+        (
+            CreateUserPat::PATH,
+            &alice,
+            CredentialKind::Pat,
+            Some("alice"),
+            "web",
+        ),
+        (
+            CreateMachinePat::PATH,
+            &root,
+            CredentialKind::Machine,
+            None,
+            "web",
+        ),
+    ] {
+        let create = |body: &Value| {
+            server
+                .post(path)
+                .add_cookie(env.auth_cookie(user))
+                .json(body)
+        };
+        let before = credential_events(&env, None).await.len();
+        for body in &refused {
+            assert!(!create(body).await.status_code().is_success(), "{body}");
+        }
+        let events = credential_events(&env, None).await;
+        assert_eq!(events.len(), before + refused.len(), "{path}");
+        for event in &events[before..] {
+            assert_eq!(event.actor_id, user.user_id);
+            assert_eq!(event.channel, channel);
+            assert_eq!(event.outcome, Outcome::Rejected);
+            assert!(
+                matches!(&event.details, AuditDetails::Credential {
+                    operation: CredentialOperation::Create,
+                    credential_id: None,
+                    credential_kind: Some(recorded),
+                    target_user_id,
+                    ..
+                } if *recorded == kind && target_user_id.as_deref() == owner),
+                "{event:?}"
+            );
+        }
+
+        // A valid request still returns the token it stored.
+        let created = create(&json!({"name": path, "limits": {}})).await;
+        assert!(created.status_code().is_success(), "{}", created.text());
+        let created: Value = created.json();
+        let stored = env
+            .service_token_repo
+            .find_by_id(created["id"].as_str().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (stored.name.as_str(), stored.user_id.as_deref()),
+            (path, owner)
+        );
+        let raw_token = created["raw_token"].as_str().unwrap();
+        assert_eq!(stored.token_hash, TokenService::hash_token(raw_token));
+    }
+
+    let rows: Vec<Document> = env
+        .db
+        .collection::<Document>("audit_events")
+        .find(mongodb::bson::doc! {"outcome": "rejected"})
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 3 * refused.len());
+    let dump = format!("{rows:?}");
+    for text in [
+        "caller-",
+        "feedback_manager",
+        "platform_operator",
+        "2020-01",
+    ] {
+        assert!(!dump.contains(text), "{text} leaked into audit");
+    }
 }

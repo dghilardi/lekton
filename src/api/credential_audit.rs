@@ -106,6 +106,39 @@ impl<'a> CredentialWriter<'a> {
         result
     }
 
+    /// Create a PAT for `owner`, or a machine PAT without one. Returns the token
+    /// and its raw value. A request that fails validation is recorded with its
+    /// kind and owner only, never with what the caller sent.
+    pub async fn create_pat(
+        &self,
+        owner: Option<String>,
+        name: &str,
+        limits: Option<PatLimits>,
+        allow_unlimited: bool,
+    ) -> Result<(ServiceToken, String), AppError> {
+        let new = crate::api::pat::new_pat(
+            owner.clone(),
+            &self.actor.user_id,
+            name,
+            limits,
+            allow_unlimited,
+        );
+        if let Err(error) = &new {
+            let refused = CredentialEvent {
+                credential_kind: Some(match owner {
+                    Some(_) => CredentialKind::Pat,
+                    None => CredentialKind::Machine,
+                }),
+                target_user_id: owner,
+                ..self.event(CredentialOperation::Create)
+            };
+            self.record(refused, error_outcome(error)).await;
+        }
+        let (token, raw_token) = new?;
+        self.create(token.clone()).await?;
+        Ok((token, raw_token))
+    }
+
     /// Refuse and record a non-admin caller before any request validation.
     pub async fn require_admin(&self, operation: CredentialOperation) -> Result<(), AppError> {
         let result = self.admin_only().await;

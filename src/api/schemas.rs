@@ -130,6 +130,7 @@ pub struct SchemaIngestContext<'a> {
     pub storage: &'a dyn StorageClient,
     pub access_level_repo: &'a dyn AccessLevelRepository,
     pub service_token_repo: &'a dyn crate::db::service_token_repository::ServiceTokenRepository,
+    pub audit_repo: &'a dyn crate::db::audit_repository::AuditRepository,
     pub legacy_token: Option<&'a str>,
 }
 
@@ -193,59 +194,44 @@ pub fn compute_schema_metadata_hash(status: &str, access_level: &str) -> String 
     compute_schema_content_hash(&canonical)
 }
 
-#[cfg(feature = "ssr")]
-async fn validate_schema_token(
-    ctx: &SchemaIngestContext<'_>,
-    raw_token: &str,
-    schema_name: &str,
-) -> Result<(), AppError> {
-    if let Some(legacy) = ctx.legacy_token {
-        if !legacy.is_empty() && raw_token == legacy {
-            return Ok(());
-        }
-    }
-
-    let token_hash = crate::auth::token_service::TokenService::hash_token(raw_token);
-    let token = ctx
-        .service_token_repo
-        .find_by_hash(&token_hash)
-        .await?
-        .ok_or_else(|| AppError::Auth("Invalid service token".into()))?;
-
-    if !token.is_active {
-        return Err(AppError::Auth("Service token is deactivated".into()));
-    }
-
-    if !token.can_write {
-        return Err(AppError::Forbidden(
-            "Token does not have write permission".into(),
-        ));
-    }
-
-    if !token.matches_slug(schema_name) {
-        return Err(AppError::Forbidden(
-            "Token does not have access to this schema scope".into(),
-        ));
-    }
-
-    if let Err(err) = ctx.service_token_repo.touch_last_used(&token.id).await {
-        tracing::warn!(
-            "Failed to update last_used_at for token {}: {err}",
-            token.id
-        );
-    }
-
-    Ok(())
-}
-
 /// Core schema ingestion logic.
 #[cfg(feature = "ssr")]
 pub async fn process_schema_ingest(
     ctx: &SchemaIngestContext<'_>,
     request: IngestSchemaRequest,
 ) -> Result<IngestSchemaResponse, AppError> {
-    validate_schema_token(ctx, &request.service_token, &request.name).await?;
+    use super::{publication_audit::PublicationAudit, token_validation};
+    use crate::db::audit_repository::PublicationCounts;
 
+    let token = token_validation::authenticate_artifact_token(
+        ctx.service_token_repo,
+        ctx.legacy_token,
+        &request.service_token,
+    )
+    .await?;
+    let actor = token.as_ref().map_or("legacy", |t| t.id.as_str());
+    let audit = PublicationAudit::schema(ctx.audit_repo, actor, &request.name, &request.version);
+    let permission = token_validation::authorize_artifact(
+        ctx.service_token_repo,
+        token.as_ref(),
+        &request.name,
+        "schema",
+    )
+    .await;
+    audit.begin(permission).await?;
+    let result = ingest_authorized_schema(ctx, request).await;
+    audit
+        .complete(result, |response| {
+            Some(PublicationCounts::ingested(response.changed))
+        })
+        .await
+}
+
+#[cfg(feature = "ssr")]
+async fn ingest_authorized_schema(
+    ctx: &SchemaIngestContext<'_>,
+    request: IngestSchemaRequest,
+) -> Result<IngestSchemaResponse, AppError> {
     if request.name.trim().is_empty() {
         return Err(AppError::BadRequest("Schema name cannot be empty".into()));
     }
@@ -745,6 +731,7 @@ pub async fn ingest_schema_handler(
             storage: state.storage_client.as_ref(),
             access_level_repo: state.access_level_repo.as_ref(),
             service_token_repo: state.service_token_repo.as_ref(),
+            audit_repo: state.audit_repo.as_ref(),
             legacy_token: state.service_token.as_deref(),
         },
         request,
@@ -1237,6 +1224,7 @@ mod tests {
             storage,
             access_level_repo: &MockAccessLevelRepo,
             service_token_repo: &MockServiceTokenRepo,
+            audit_repo: &crate::api::publication_audit::tests::AcceptAudit,
             legacy_token: Some("valid-token"),
         }
     }

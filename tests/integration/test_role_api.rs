@@ -1,6 +1,7 @@
 use crate::common;
 
 use axum::http::StatusCode;
+use futures::TryStreamExt;
 use mongodb::bson::{doc, Document};
 use serde_json::{json, Value};
 
@@ -397,6 +398,119 @@ async fn levels_are_deleted_only_when_unused_and_never_reclaimed_by_delegates() 
         .await
         .assert_status(StatusCode::CONFLICT);
     assert!(env.access_level_repo.exists("legacy").await.unwrap());
+}
+
+#[tokio::test]
+async fn refusals_are_recorded_without_storing_implausible_targets() {
+    use lekton::db::audit_repository::AuditFilter;
+    let env = common::TestEnv::start().await;
+    env.access_level_repo.seed_defaults().await.unwrap();
+    let admin = env.create_test_user("admin", "admin@test.com", true).await;
+    let user = env.create_test_user("staff", "staff@test.com", false).await;
+    let server = env.server_permissive();
+    let long = "a".repeat(257);
+    let roles = json!({"revision": 0, "grants": []});
+    let access = json!({"assigned_access_levels": [], "can_write": false});
+    let level = json!({"label": "x", "description": ""});
+    let put = |path: String, body: &Value, status| {
+        let request = server
+            .put(&path)
+            .add_cookie(env.auth_cookie(&user))
+            .json(body);
+        async move {
+            request.await.assert_status(status);
+        }
+    };
+    for id in [long.as_str(), "x%0Ax", "missing"] {
+        let denied = StatusCode::FORBIDDEN;
+        put(format!("/api/v1/admin/users/{id}/roles"), &roles, denied).await;
+        put(
+            format!("/api/v1/admin/users/{id}/access-levels"),
+            &access,
+            denied,
+        )
+        .await;
+        put(format!("/api/v1/admin/access-levels/{id}"), &level, denied).await;
+        // An administrator's failed request is recorded the same way.
+        server
+            .put(&format!("/api/v1/admin/users/{id}/roles"))
+            .add_cookie(env.auth_cookie(&admin))
+            .json(&roles)
+            .await
+            .assert_status(StatusCode::NOT_FOUND);
+    }
+    server
+        .post("/api/v1/admin/access-levels")
+        .add_cookie(env.auth_cookie(&admin))
+        .json(&json!({"name": long, "label": "x", "description": ""}))
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    // An unknown parent is refused before the requested change is stored.
+    let parent = "unknown-parent\nx";
+    server
+        .post("/api/v1/admin/access-levels")
+        .add_cookie(env.auth_cookie(&admin))
+        .json(&json!({"name": "ok", "label": "x", "description": "", "inherits_from": [parent]}))
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    server
+        .put("/api/v1/admin/access-levels/developer")
+        .add_cookie(env.auth_cookie(&admin))
+        .json(&json!({"label": "x", "description": "", "inherits_from": [parent]}))
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+
+    let events = env.db.collection::<Document>("audit_events");
+    let stored: Vec<Document> = events
+        .find(doc! {})
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert!(!serde_json::to_string(&stored)
+        .unwrap()
+        .contains("unknown-parent"));
+    for (filter, count) in [
+        (
+            doc! {"target_user_id":"(invalid)", "action":"users.assign_roles", "outcome":"denied"},
+            2,
+        ),
+        (
+            doc! {"target_user_id":"(invalid)", "action":"users.assign_roles", "outcome":"rejected"},
+            2,
+        ),
+        (
+            doc! {"target_user_id":"(invalid)", "action":"users.manage_access"},
+            2,
+        ),
+        (
+            doc! {"target_level":"(invalid)", "operation":"update", "outcome":"denied"},
+            2,
+        ),
+        (
+            doc! {"target_level":"(invalid)", "operation":"create", "outcome":"rejected"},
+            1,
+        ),
+        // A plausible ID stays exact, even when nothing has it.
+        (doc! {"target_user_id":"missing"}, 3),
+        (doc! {"target_level":"missing"}, 1),
+        (doc! {"target_level":"ok", "outcome":"rejected"}, 1),
+        (doc! {"target_level":"developer", "outcome":"rejected"}, 1),
+        (doc! {}, 15),
+    ] {
+        assert_eq!(
+            events.count_documents(filter.clone()).await.unwrap(),
+            count,
+            "{filter}"
+        );
+    }
+    let filter = AuditFilter {
+        target_user_id: Some("(invalid)".into()),
+        ..Default::default()
+    };
+    let page = env.app_state.audit_repo.history(filter, None).await;
+    assert_eq!(page.unwrap().events.len(), 6);
 }
 
 #[tokio::test]

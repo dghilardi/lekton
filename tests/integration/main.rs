@@ -31,6 +31,7 @@ mod test_learn_repository;
 mod test_manual_page;
 mod test_migrations;
 mod test_pdf_extraction;
+mod test_publication_audit;
 mod test_rag;
 mod test_release_promotion;
 mod test_release_repository;

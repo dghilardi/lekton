@@ -530,6 +530,9 @@ an archiving sync, finalize or promote a release.
   source unreachable — and a run whose uploads fail must leave the previously
   live documents in place. If finalization fails after moving the alias,
   finalizing the same release again completes the promotion and its re-index.
+* A source that has published a release must name one in every later sync and CI
+  import. Refuse the others: an unversioned page would compete with the page of
+  the `latest` release.
 * Finalizations and promotions run one at a time in each server process, so two
   at once cannot undo each other or leave a source without a `latest` page.
 * `--latest` moves a source alias after finalization. The service token must have

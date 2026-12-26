@@ -364,3 +364,28 @@ async fn ingest_records_needs_reindex_when_meilisearch_rejects_the_document() {
         .expect("the document is still stored");
     assert!(doc.needs_reindex);
 }
+
+/// The first release of a source archives its unversioned pages. An import that
+/// still names no release must not bring them back beside it.
+#[tokio::test]
+async fn ingest_refuses_an_unversioned_page_once_its_source_publishes_releases() {
+    let env = common::TestEnv::start().await;
+    let server = env.server_permissive();
+    env.ingest(&server, "guide", "Guide", "# Guide", "public")
+        .await
+        .assert_status_ok();
+    env.repo.set_archived("guide", None, true).await.unwrap();
+    env.release_repo
+        .register("test-source", "1.0.0")
+        .await
+        .unwrap();
+
+    let response = env
+        .ingest(&server, "guide", "Guide", "# Guide", "public")
+        .await;
+
+    response.assert_status_bad_request();
+    assert!(response.text().contains("--version is required"));
+    let page = env.repo.find_by_slug("guide").await.unwrap().unwrap();
+    assert!(page.is_archived);
+}

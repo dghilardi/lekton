@@ -28,6 +28,8 @@ All notable changes to this project will be documented in this file.
 
 - A page that got a new slug keeps its text when only its title or other metadata changes later. Before, the text disappeared. Pages that already lost it get it back the next time their title, metadata or content changes.
 
+- Imports that name no release are refused once their source publishes releases, as `lekton-sync` already does. Before, they put a second, unversioned copy next to the page of the release.
+
 - The Audit Log records requests for a personal or machine token that are refused because the name is empty or the limits are invalid or missing, from REST and the web UI. Events hold the actor, the channel and the kind of token, never the name or the limits.
 
 ### Security

@@ -59,6 +59,8 @@ pub(crate) async fn ensure_publisher(
 }
 
 /// [`ensure_publisher`] for an import, recording a refusal in the Audit Log.
+/// Once the source publishes releases the import must name one, as `sync`
+/// demands: an unversioned copy would compete with the page of `latest`.
 pub(crate) async fn authorize_import(
     state: &AppState,
     token: &ResolvedServiceToken,
@@ -83,7 +85,13 @@ pub(crate) async fn authorize_import(
         .finish(Outcome::Denied, None)
         .await;
     }
-    result
+    result?;
+    if release.is_none() && state.release_repo.is_release_managed(source_id).await? {
+        return Err(AppError::BadRequest(format!(
+            "source '{source_id}' is release-managed; --version is required"
+        )));
+    }
+    Ok(())
 }
 
 /// Bind a source without an active token to the one that just published it.

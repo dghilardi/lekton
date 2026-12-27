@@ -14,6 +14,12 @@ All notable changes to this project will be documented in this file.
 
 - The Auditor role can only be granted globally. Lekton refuses new Auditor grants on a source, in user roles and in PAT limits. They never gave access, because audit reads are global. Existing ones stay stored, appear as inactive in the role editor and do not block other role changes for the same user. Creating or deleting an access level no longer removes inactive grants as a side effect.
 
+### Fixed
+
+- `--lekton-code-scheme: dark` now switches the syntax colours in the light theme too, so a theme with dark code blocks stays readable. Browsers without `light-dark()` (before Chrome 123, Firefox 120 and Safari 17.5) show code in a single colour.
+- Long schema names wrap inside their Schema Registry card instead of covering the next one.
+- Document and section pages no longer scroll sideways because of the hidden tooltips of the copy buttons.
+
 ### Security
 
 - Update `ammonia` to 4.2.7 for RUSTSEC-2026-0716. Lekton was not affected: its sanitizer never allows the `math` and `set` tags the flaw needs.

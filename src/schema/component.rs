@@ -168,7 +168,7 @@ fn SchemaCard(schema: SchemaListItem) -> impl IntoView {
     view! {
         <a href=href class="card bg-base-100 border border-base-200/50 hover:border-primary/30 shadow-sm hover:shadow-md transition-all cursor-pointer group">
             <div class="card-body p-6">
-                <h2 class="card-title text-xl group-hover:text-primary transition-colors">
+                <h2 class="card-title text-xl wrap-anywhere group-hover:text-primary transition-colors">
                     {schema.name}
                 </h2>
                 <div class="flex items-center gap-2 mt-2">

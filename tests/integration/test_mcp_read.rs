@@ -2,6 +2,7 @@
 
 use crate::common;
 use crate::test_feedback_mcp::{document, mcp_server_with, pat, rpc};
+use crate::test_mcp_protocol::structured;
 
 use lekton::db::models::Document;
 use serde_json::{json, Value};
@@ -85,6 +86,9 @@ async fn documents_are_read_whole_or_by_section_within_the_callers_access() {
     .await
     .unwrap();
     let outline: Value = serde_json::from_str(&outline).unwrap();
+    let args = json!({ "slug": "deploy" });
+    let typed = structured(&server, &token, "get_document_outline", args).await;
+    assert_eq!(typed, outline);
     assert_eq!(outline["doc_slug"], "deploy");
     assert_eq!(outline["chars"], whole.chars().count());
     let anchors: Vec<_> = outline["outline"]

@@ -1,6 +1,7 @@
 //! The sections of a stored document, for readers that want one part of it.
 
 use pulldown_cmark::{Event, Parser, Tag};
+use rmcp::schemars;
 
 use super::markdown::{
     add_heading_ids_simple, html_headings, is_html_body, render_events, TocHeading,
@@ -16,7 +17,8 @@ pub struct Sections {
 }
 
 /// One entry of a document's outline.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+#[schemars(inline)]
 pub struct OutlineEntry {
     pub level: u8,
     pub title: String,

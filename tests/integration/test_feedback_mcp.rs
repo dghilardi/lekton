@@ -16,6 +16,7 @@ use lekton::db::models::Document;
 use lekton::db::service_token_models::ServiceToken;
 use lekton::db::source_models::DocumentSource;
 use lekton::mcp::auth::{pat_auth_middleware, McpAuthState};
+use lekton::mcp::protocol::refuse_newer_protocol;
 use lekton::mcp::server::LektonMcpServer;
 use lekton::rag::retrieval::RetrievalEngine;
 use mongodb::bson::{doc, Document as Record};
@@ -45,6 +46,15 @@ pub fn mcp_server_with(
     retrieval: Option<Arc<RetrievalEngine>>,
     features: FeatureFlags,
 ) -> TestServer {
+    mcp_server_in_mode(env, retrieval, features, false)
+}
+
+pub fn mcp_server_in_mode(
+    env: &TestEnv,
+    retrieval: Option<Arc<RetrievalEngine>>,
+    features: FeatureFlags,
+    stateful: bool,
+) -> TestServer {
     let state = &env.app_state;
     let server = LektonMcpServer::new(
         state.document_repo.clone(),
@@ -65,7 +75,7 @@ pub fn mcp_server_with(
         LocalSessionManager::default().into(),
         StreamableHttpServerConfig::default()
             .disable_allowed_hosts()
-            .with_stateful_mode(false)
+            .with_stateful_mode(stateful)
             .with_json_response(true),
     );
     let auth = McpAuthState {
@@ -76,6 +86,7 @@ pub fn mcp_server_with(
     TestServer::new(
         Router::new()
             .nest_service("/mcp", service)
+            .layer(middleware::from_fn(refuse_newer_protocol))
             .layer(middleware::from_fn_with_state(auth, pat_auth_middleware)),
     )
 }

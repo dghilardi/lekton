@@ -3,6 +3,7 @@
 
 use crate::common;
 use crate::test_feedback_mcp::{call, document, mcp_server_with, pat};
+use crate::test_mcp_protocol::structured;
 
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -361,6 +362,9 @@ async fn search_documents_runs_the_chat_pipeline_and_returns_usable_references()
     for absent in ["doc_slug", "resource_uri", "resource_hint"] {
         assert!(file.get(absent).is_none(), "{absent}: {file}");
     }
+
+    let typed = structured(&with_attachments, &token, "search_documents", args).await;
+    assert_eq!(typed["results"].as_array().unwrap().len(), 4);
 
     // With attachment indexing off, chunks left in Qdrant are never returned.
     let without_attachments = portal.server(false, true);

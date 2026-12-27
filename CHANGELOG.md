@@ -46,6 +46,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- With hybrid search, passages at the same position in the two rankings are ordered by similarity. Before, the order was random and changed at every indexing, so a passage unrelated to the question could take the place of a good one.
+
 - `rag-bench` and `rag-eval` report a third stage, the passages as the model reads them, so `expand_to_parent` is now measured, with the size of the context. `rag-bench` fills and deletes its own Meilisearch index for hybrid search, in place of the one of a running server. nDCG gives 1.0 to the best possible order also when one passage meets more than one expectation, so its values are not comparable with older reports.
 
 - MCP clients that try protocol version `2026-07-28` first are sent back to a version Lekton supports, with HTTP 400. Before, they got an answer they could not use. See [MCP Protocol Versions](docs/operations.md#mcp-protocol-versions).

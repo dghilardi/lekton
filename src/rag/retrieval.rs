@@ -574,9 +574,18 @@ fn merge_subquery_chunks(
 
     let mut sorted: Vec<(String, VectorSearchResult, f64)> = rrf
         .into_iter()
-        .map(|(id, (chunk, score))| (id, chunk, score))
+        .map(|(id, (mut chunk, score))| {
+            chunk.fusion_score = Some(score as f32);
+            (id, chunk, score)
+        })
         .collect();
-    sorted.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    // Chunks at the same rank of two lists tie. The similarity decides, because
+    // the id is random: the order would change at every reindex.
+    sorted.sort_by(|a, b| {
+        b.2.total_cmp(&a.2)
+            .then_with(|| b.1.score.total_cmp(&a.1.score))
+            .then_with(|| a.0.cmp(&b.0))
+    });
 
     let sorted_idx: HashMap<&str, usize> = sorted
         .iter()
@@ -944,6 +953,19 @@ mod tests {
             count, 1,
             "shared chunk must appear exactly once: {merged:?}"
         );
+    }
+
+    #[test]
+    fn chunks_at_the_same_rank_are_ordered_by_similarity() {
+        // The ids are in the opposite order, as random ones can be.
+        let vector = vec![make_chunk("top", 0.9), make_chunk("z-close", 0.8)];
+        let lexical = vec![make_chunk("top", 0.9), make_chunk("a-far", 0.2)];
+
+        let (merged, _) = merge_subquery_chunks(vec![lexical, vector]);
+        let ids: Vec<&str> = merged.iter().map(|c| c.point_id.as_str()).collect();
+        assert_eq!(ids, ["top", "z-close", "a-far"]);
+        assert_eq!(merged[1].fusion_score, merged[2].fusion_score);
+        assert!(merged[0].fusion_score > merged[1].fusion_score);
     }
 
     #[test]

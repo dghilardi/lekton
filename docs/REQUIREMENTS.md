@@ -540,8 +540,16 @@ an archiving sync, finalize or promote a release.
   section changes. A group with a document of its own lists it as its first
   entry. On small screens the drawer also lists the other sections, folded on
   documentation pages.
+* **Breadcrumb:** Home, the folders that hold the page in the navigation tree
+  and, except on phones, the page's title. A page the tree leaves out, such as a
+  hidden one, counts as filed in its closest listed folder.
+* **Section pages:** The URL of a folder shows its entries as the sidebar lists
+  them, subsections marked and counted apart from pages, when it has no document
+  the reader can open.
 * **Page title:** A page whose text has no H1 shows the document's title above
   it, unless its first heading already repeats the title.
+* **On This Page:** On wide screens, the page's H2 and H3 headings, with the one
+  being read marked and kept in view.
 * **Home page:** `/` shows the document with the slug `home` to the readers who
   can open it, under the same rules as any other page (access level, drafts,
   archiving, release pins), and a standard welcome to everyone else. Below it,
@@ -847,10 +855,13 @@ See `IMPLEMENTATION_ROADMAP.md` Phase 7 for the full breakdown and candidate nex
   never a sign-in or API path); anything else returns to `/`.
 - Pages that cannot show what was asked for use one state presentation: not
   found (404; restricted documents read as not found so their existence does not
-  leak, with sign-in offered to anonymous readers), sign-in required, not
-  permitted (403), failed to load, and managed outside the portal. Messages are
-  plain text, never framework errors. Administration navigation is shown only to
-  administrators.
+  leak, with sign-in as the first action for anonymous readers), sign-in
+  required, not permitted (403), failed to load, and managed outside the portal.
+  Messages are plain text, never framework errors. Administration navigation is
+  shown only to administrators.
+- HTML and JSON responses are compressed with gzip for the clients that accept
+  it. Static files are served from compressed copies. Everything else, such as
+  event streams and PDFs, is sent as it is.
 - A schema opens on its newest stable version (else the newest non-deprecated
   one). JSON Schemas are outlined on the server (properties, types, required,
   constraints, local `$ref` links) above their collapsed source.

@@ -7,7 +7,7 @@ test.describe('unknown routes', () => {
     expect(response.headers()['content-type']).toContain('text/html');
     const html = await response.text();
     expect(html).toMatch(/<html[^>]* lang="/);
-    expect(html).toContain('There is nothing at this address');
+    expect(html).toContain('check the address');
     expect(html).toContain('href="/"');
   });
 

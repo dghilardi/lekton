@@ -35,6 +35,16 @@ test.describe('Static assets are served', () => {
     execFileSync('node', ['scripts/check-served-assets.mjs', baseURL!], { stdio: 'inherit' });
   });
 
+  test('pages and the data of in-app navigation are compressed', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const response = await page.goto('/docs/getting-started');
+    expect(await response!.headerValue('content-encoding')).toBe('gzip');
+    const data = page.waitForResponse(/\/api\/get_doc_html/);
+    await page.getByRole('navigation', { name: 'Section navigation' }).getByRole('link', { name: 'Architecture Overview' }).click();
+    expect(await (await data).headerValue('content-encoding')).toBe('gzip');
+    await expect(page.locator('article h1')).toHaveText('Architecture Overview');
+  });
+
   test('mermaid esm module resolves its chunk imports', async ({ request }) => {
     // The mermaid entry module dynamically imports chunks from /js/chunks/.
     // A missing chunk dir would let the entry 200 while rendering still fails,

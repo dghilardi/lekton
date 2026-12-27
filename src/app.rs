@@ -4,7 +4,7 @@ use leptos_router::components::*;
 use leptos_router::{path, SsrMode};
 use serde::{Deserialize, Serialize};
 
-use crate::components::Layout;
+use crate::components::{Layout, PORTAL_TITLE};
 use crate::editor::component::EditorPage;
 use crate::pages::{
     AdminSettingsPage, ChatPage, DocPage, HomePage, LearnDashboardPage, LearnPathPage, LoginPage,
@@ -464,7 +464,7 @@ pub fn App() -> impl IntoView {
     provide_context(crate::pages::chat::ChatContext::new());
 
     view! {
-        <Title text="Lekton — Internal Developer Portal" />
+        <Title text=PORTAL_TITLE />
 
         <Router>
             <Layout>

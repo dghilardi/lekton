@@ -77,6 +77,22 @@ async fn static_cache_headers(
     response
 }
 
+/// Whether a response is compressed on the way out: pages and data. Static files
+/// have compressed copies, attachments are mostly compressed formats, and chat
+/// answers stream in events too small to gain from it.
+#[cfg(feature = "ssr")]
+fn is_page_or_data(
+    _: axum::http::StatusCode,
+    _: axum::http::Version,
+    headers: &axum::http::HeaderMap,
+    _: &axum::http::Extensions,
+) -> bool {
+    headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/html") || v.starts_with("application/json"))
+}
+
 /// Build the public + admin REST API route surface (state applied by the caller).
 ///
 /// Upload endpoints get a 50 MB body limit; all other routes use Axum's default
@@ -1400,6 +1416,7 @@ async fn main() {
         )
         .layer(middleware::from_fn(static_cache_headers))
         .layer(middleware::from_fn(mjs_content_type))
+        .layer(tower_http::compression::CompressionLayer::new().compress_when(is_page_or_data))
         .layer(cors)
         .with_state(app_state);
 

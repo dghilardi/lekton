@@ -552,36 +552,6 @@ label > span:first-child {
     margin-bottom: 1.2em;
 }
 
-.prose .not-prose h1,
-.prose .not-prose h2,
-.prose .not-prose h3,
-.prose .not-prose h4,
-.prose .not-prose h5,
-.prose .not-prose h6 {
-    margin:       0;
-    padding:      0;
-    border:       0;
-    font-size:    inherit;
-    line-height:  inherit;
-    letter-spacing: inherit;
-    color:        inherit;
-}
-
-.prose .not-prose p {
-    margin: 0;
-}
-
-.prose .not-prose ul {
-    padding:         0;
-    list-style-type: none;
-}
-
-.prose .not-prose a {
-    color: inherit;
-    text-decoration: none;
-    font-weight: inherit;
-}
-
 .prose a {
     color:                     var(--lekton-link-color);
     text-decoration-line:      var(--lekton-link-decoration);

@@ -15,7 +15,9 @@ test.describe('Page states', () => {
     const response = await page.goto('/docs/internal-processes');
     expect(response?.status()).toBe(404);
     await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
-    await expect(page.locator('main')).toContainText('only visible after signing in');
+    await expect(page.locator('main')).toContainText('you may need to sign in to open it');
+    // The likely way in comes first.
+    await expect(page.getByRole('main').getByRole('link')).toHaveText(['Sign in', 'Go to home']);
 
     const signInLink = page.getByRole('main').getByRole('link', { name: 'Sign in' });
     await expect(signInLink).toHaveAttribute('href', '/login?next=/docs/internal-processes');

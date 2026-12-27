@@ -10,9 +10,21 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- The breadcrumb of a page shows the names and folders of the sidebar, after **Home**. Before, it was built from the page's address: names could be wrong, and a page filed elsewhere showed other folders than the sidebar. Long titles wrap instead of being cut, and on phones the title is left to the heading right below.
+
+- **On This Page** marks the section being read. A list longer than the screen scrolls on its own, so its last entries can be reached.
+
+- Readers who are not signed in are offered **Sign in** first when a link leads to a page they cannot see, and come back to that page. A search without results offers it too.
+
+- Pages, and the data loaded while moving between them, are sent compressed with gzip to the browsers that accept it.
+
 - The English project site now includes a product tour and a searchable handbook. The public design guide reflects both layouts. The READMEs focus on getting started, the demo guides use current settings, and existing Italian links lead to the English site.
 
 ### Fixed
+
+- The browser tab follows the page being read. Before, it kept the title of the first documentation page opened, and the home page showed the title of the page just left.
+
+- The page of a section without a page of its own lists what the sidebar lists, in the same order. Before, it could leave subsections out or call them documents, and counted them as pages. Its title is back to full size, and the **Edit** button that opened an empty new page is gone.
 
 - With hybrid search and the query analyzer on, chat looks up the key terms of a question, also in English, in place of the whole question. Before, a question in another language than most pages found the few pages in its own language, because of words such as "what" or "the". There is no additional model call.
 

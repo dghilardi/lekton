@@ -62,6 +62,9 @@ pub fn copy_to_clipboard(text: &str) {
 #[derive(Clone, Copy)]
 pub struct ActiveReleasePins(pub leptos::prelude::Memo<Vec<String>>);
 
+/// The title of the home page, and of any page until it names itself.
+pub const PORTAL_TITLE: &str = "Lekton — Internal Developer Portal";
+
 /// A document `<title>`: the page's own name first, then its section, then the
 /// product, e.g. `Getting Started · Docs · Lekton`. Empty parts are skipped.
 pub fn page_title(parts: &[&str]) -> String {

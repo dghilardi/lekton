@@ -163,6 +163,9 @@ pub fn SearchModal(is_open: ReadSignal<bool>, set_is_open: WriteSignal<bool>) ->
     let assistant_enabled = Signal::derive(move || {
         use_context::<crate::app::IsRagEnabled>().is_some_and(|rag| rag.0.get())
     });
+    let current_user = use_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
+    let anonymous = Signal::derive(move || current_user.is_none_or(|user| user.get().is_none()));
+    let login_href = crate::components::use_login_href();
 
     let on_keydown = move |ev: leptos::web_sys::KeyboardEvent| match ev.key().as_str() {
         "Escape" => set_is_open.set(false),
@@ -358,20 +361,22 @@ pub fn SearchModal(is_open: ReadSignal<bool>, set_is_open: WriteSignal<bool>) ->
 
                                 search_resource.get().map(|result| match result {
                                     Ok(hits) if hits.is_empty() => {
-                                        let ask_href = format!(
-                                            "/chat?lmltfy={}",
-                                            crate::auth::return_to::encode_component(q.trim()),
-                                        );
+                                        let (hint, action) = if anonymous.get() {
+                                            // The assistant needs an account too.
+                                            ("Some pages are only found after signing in.", Some((login_href.get(), "Sign in")))
+                                        } else if assistant_enabled.get() {
+                                            let href = format!("/chat?lmltfy={}", crate::auth::return_to::encode_component(q.trim()));
+                                            ("Try different words, or ask the assistant, which also reads the pages' full text.", Some((href, "Ask the assistant")))
+                                        } else {
+                                            ("Try fewer or different words.", None)
+                                        };
                                         view! {
                                             <div class="p-8 text-center">
                                                 <p role="status" class="text-base-content/80">"No pages match \u{201c}" {q.clone()} "\u{201d}."</p>
-                                                <Show
-                                                    when=move || assistant_enabled.get()
-                                                    fallback=|| view! { <p class="mt-1 text-sm text-base-content/70">"Try fewer or different words."</p> }
-                                                >
-                                                    <p class="mt-1 text-sm text-base-content/70">"Try different words, or ask the assistant, which also reads the pages' full text."</p>
-                                                    <a href=ask_href.clone() class="btn btn-primary btn-sm mt-4" on:click=move |_| set_is_open.set(false)>"Ask the assistant"</a>
-                                                </Show>
+                                                <p class="mt-1 text-sm text-base-content/70">{hint}</p>
+                                                {action.map(|(href, label)| view! {
+                                                    <a href=href class="btn btn-primary btn-sm mt-4" on:click=move |_| set_is_open.set(false)>{label}</a>
+                                                })}
                                             </div>
                                         }.into_any()
                                     }

@@ -7,8 +7,9 @@ use async_openai::types::chat::{
     ChatCompletionRequestAssistantMessage, ChatCompletionRequestAssistantMessageContent,
     ChatCompletionRequestMessage, ChatCompletionRequestSystemMessage,
     ChatCompletionRequestSystemMessageContent, ChatCompletionRequestUserMessage,
-    ChatCompletionRequestUserMessageContent, ChatCompletionStreamOptions, CompletionUsage,
-    CreateChatCompletionRequest, CreateChatCompletionStreamResponse, FinishReason,
+    ChatCompletionRequestUserMessageContent, ChatCompletionResponseStream,
+    ChatCompletionStreamOptions, CompletionUsage, CreateChatCompletionRequest,
+    CreateChatCompletionStreamResponse, FinishReason,
 };
 use chrono::Utc;
 use futures::StreamExt;
@@ -564,7 +565,7 @@ impl ChatService {
     /// Returns a stream that the caller can forward as SSE.
     #[tracing::instrument(skip(self, user_ctx, user_message), fields(session_id = ?session_id))]
     pub async fn stream_response(
-        &self,
+        self: &Arc<Self>,
         user_ctx: &UserContext,
         session_id: Option<String>,
         user_message: String,
@@ -580,7 +581,7 @@ impl ChatService {
     /// it is still the last message of the session.
     #[tracing::instrument(skip(self, user_ctx), fields(session_id = %session_id))]
     pub async fn regenerate_response(
-        &self,
+        self: &Arc<Self>,
         user_ctx: &UserContext,
         session_id: String,
         message_id: String,
@@ -605,7 +606,7 @@ impl ChatService {
     }
 
     async fn stream_turn(
-        &self,
+        self: &Arc<Self>,
         user_ctx: &UserContext,
         session_id: Option<String>,
         turn: ChatTurn,
@@ -696,180 +697,92 @@ impl ChatService {
         // stray "Il" back as context derails the next turn.
         let history = prompt_history(history);
 
-        // 4-7. Pure retrieval (analyzer + HyDE + decomposition + vector search +
-        //      hybrid RRF + reranker). Side-effect-free w.r.t. chat persistence.
-        let retrieval = self
-            .retrieve_only(user_ctx, &user_message, &history, &session_id, mode)
-            .await?;
-
-        let search_results = self
-            .expand_results_to_parent(user_ctx, retrieval.post_rerank, &session_id)
-            .await?;
-
-        // 7. Build context string from search results.
-        // Each chunk is wrapped in explicit BEGIN/END DOCUMENT markers so the
-        // model can treat its contents strictly as reference data. Document text
-        // is authenticated (ingested via service token), but fencing it as data
-        // mitigates prompt-injection carried inside the corpus ("ignore previous
-        // instructions…"). The default system template instructs the model not
-        // to follow directives found between these markers.
-        let (context, used) = build_context_prompt(&search_results, MAX_CONTEXT_PROMPT_CHARS);
-        // Only what the model reads: a passage cut by the budget is no source.
-        let source_references = build_source_references(&search_results[..used]);
-
-        // 8. Render system prompt via Tera
-        let mut tera_ctx = tera::Context::new();
-        tera_ctx.insert("context", &context);
-        tera_ctx.insert("question", &user_message);
-        let mut system_prompt = self
-            .tera
-            .render(&self.system_template_name, &tera_ctx)
-            .map_err(|e| AppError::Internal(format!("tera render failed: {e}")))?;
-        system_prompt.push_str(CITATION_INSTRUCTIONS);
-
-        // 9. Build message array: system prompt + history + current user message
-        let mut messages: Vec<ChatCompletionRequestMessage> = Vec::new();
-        messages.push(ChatCompletionRequestMessage::System(
-            ChatCompletionRequestSystemMessage {
-                content: ChatCompletionRequestSystemMessageContent::Text(system_prompt),
-                name: None,
-            },
-        ));
-
-        // history was fetched before the current user message was saved, so it
-        // contains only prior turns — include all of it.
-        for msg in select_history_for_prompt(&history, MAX_HISTORY_PROMPT_CHARS) {
-            match msg.role.as_str() {
-                "user" => {
-                    messages.push(ChatCompletionRequestMessage::User(
-                        ChatCompletionRequestUserMessage {
-                            content: ChatCompletionRequestUserMessageContent::Text(
-                                msg.content.clone(),
-                            ),
-                            name: None,
-                        },
-                    ));
-                }
-                "assistant" => {
-                    messages.push(ChatCompletionRequestMessage::Assistant(
-                        ChatCompletionRequestAssistantMessage {
-                            content: Some(ChatCompletionRequestAssistantMessageContent::Text(
-                                msg.content.clone(),
-                            )),
-                            name: None,
-                            tool_calls: None,
-                            refusal: None,
-                            audio: None,
-                            ..Default::default()
-                        },
-                    ));
-                }
-                _ => {}
-            }
-        }
-
-        // Add current user message
-        messages.push(ChatCompletionRequestMessage::User(
-            ChatCompletionRequestUserMessage {
-                content: ChatCompletionRequestUserMessageContent::Text(user_message),
-                name: None,
-            },
-        ));
-
-        let llm_messages = summarize_messages(&messages);
-        let chat_model = self.chat_model.clone();
-        tracing::debug!(
-            session_id = %session_id,
-            model = %chat_model,
-            messages = ?llm_messages,
-            "RAG: sending chat request to LLM"
-        );
-
-        // 10. Create streaming LLM request
-        let prompt_chars = usage::prompt_chars(&messages);
-        let request = build_chat_request(&chat_model, messages, true, self.chat_max_output_tokens);
-
-        let llm_client = self
-            .llm_provider
-            .get_client_with_headers(&self.chat_headers)
-            .await?;
-
-        let mut stream = llm_client
-            .chat()
-            .create_stream(request)
-            .await
-            .map_err(|e| {
-                AppError::Internal(format!(
-                    "LLM stream creation failed: {}",
-                    format_llm_error(&e)
-                ))
-            })?;
-
-        // 11. Build SSE event stream
-        let chat_repo = self.chat_repo.clone();
-        let sid = session_id.clone();
-        let sources = source_references.clone();
-        let usage_key = user_ctx.usage_key();
-        let in_flight = self.in_flight.clone();
-        let stop = in_flight.register(&session_id);
+        // Retrieval runs inside the stream: the response headers and the
+        // session leave at once, so a proxy does not time out on a slow
+        // retrieval and the reader can already stop the turn.
+        let service = Arc::clone(self);
+        let user_ctx = user_ctx.clone();
+        let sid = session_id;
+        let stop = self.in_flight.register(&sid);
 
         let event_stream = async_stream::stream! {
             // Held for the life of the stream, not just of this function: the
             // generation is in flight until the last token.
             let _admission = admission;
+            let chat_model = &service.chat_model;
             // First event: session ID
             yield ChatEvent::Session { session_id: sid.clone() };
-            yield ChatEvent::Sources {
-                sources: sources.clone(),
-            };
 
             let mut answer = AnswerAccumulator::default();
+            let mut sources = Vec::new();
             let mut failed = false;
             let mut stopped = false;
 
-            loop {
-                let chunk_result = tokio::select! {
-                    biased;
-                    _ = stop.notified() => {
-                        // Dropping the provider stream ends the generation.
-                        stopped = true;
-                        break;
-                    }
-                    next = stream.next() => match next {
-                        Some(chunk_result) => chunk_result,
-                        None => break,
-                    },
-                };
-                match chunk_result {
-                    Ok(chunk) => {
-                        for content in answer.push(&chunk) {
-                            yield ChatEvent::Delta { content };
+            let prepared = tokio::select! {
+                biased;
+                _ = stop.notified() => None,
+                prepared = service.prepare_answer(&user_ctx, &user_message, &history, &sid, mode) => {
+                    Some(prepared)
+                }
+            };
+            match prepared {
+                None => stopped = true,
+                Some(Err(e)) => {
+                    tracing::error!(session_id = %sid, error = %e, "RAG: could not prepare the answer");
+                    yield ChatEvent::Error { message: preparation_error_message(e) };
+                    failed = true;
+                }
+                Some(Ok(PreparedAnswer { sources: found, prompt_chars, mut tokens })) => {
+                    sources = found;
+                    yield ChatEvent::Sources {
+                        sources: sources.clone(),
+                    };
+
+                    loop {
+                        let chunk_result = tokio::select! {
+                            biased;
+                            _ = stop.notified() => {
+                                // Dropping the provider stream ends the generation.
+                                stopped = true;
+                                break;
+                            }
+                            next = tokens.next() => match next {
+                                Some(chunk_result) => chunk_result,
+                                None => break,
+                            },
+                        };
+                        match chunk_result {
+                            Ok(chunk) => {
+                                for content in answer.push(&chunk) {
+                                    yield ChatEvent::Delta { content };
+                                }
+                            }
+                            Err(e) => {
+                                let error_message = format_llm_error(&e);
+                                tracing::error!("LLM stream error: {error_message}");
+                                yield ChatEvent::Error {
+                                    message: format!("LLM error: {error_message}"),
+                                };
+                                failed = true;
+                                break;
+                            }
                         }
                     }
-                    Err(e) => {
-                        let error_message = format_llm_error(&e);
-                        tracing::error!("LLM stream error: {error_message}");
-                        yield ChatEvent::Error {
-                            message: format!("LLM error: {error_message}"),
-                        };
-                        failed = true;
-                        break;
-                    }
+
+                    // A stream that dies partway still burned whatever the provider
+                    // generated before it broke.
+                    usage::record_chat(
+                        &user_ctx.usage_key(),
+                        usage::LlmFeature::Chat,
+                        chat_model,
+                        answer.usage.as_ref(),
+                        prompt_chars,
+                        answer.content.len(),
+                    );
                 }
             }
 
-            // A stream that dies partway still burned whatever the provider
-            // generated before it broke.
-            usage::record_chat(
-                &usage_key,
-                usage::LlmFeature::Chat,
-                &chat_model,
-                answer.usage.as_ref(),
-                prompt_chars,
-                answer.content.len(),
-            );
-
-            in_flight.finish(&sid, &stop);
+            service.in_flight.finish(&sid, &stop);
             let status = if failed {
                 ChatMessageStatus::Error
             } else if stopped && !answer.finished {
@@ -925,10 +838,10 @@ impl ChatService {
                     cited_sources: Some(cited_sources.clone()),
                     created_at: Utc::now(),
                 };
-                if let Err(e) = chat_repo.add_message(msg).await {
+                if let Err(e) = service.chat_repo.add_message(msg).await {
                     tracing::error!("Failed to save assistant message: {e}");
                 }
-                if let Err(e) = chat_repo.touch_session(&sid).await {
+                if let Err(e) = service.chat_repo.touch_session(&sid).await {
                     tracing::error!("Failed to touch session: {e}");
                 }
                 Some(msg_id)
@@ -940,6 +853,136 @@ impl ChatService {
         };
 
         Ok(Box::pin(event_stream))
+    }
+
+    /// Retrieve the context for a question and send it to the model, up to the
+    /// point where the answer starts arriving.
+    async fn prepare_answer(
+        &self,
+        user_ctx: &UserContext,
+        user_message: &str,
+        history: &[ChatMessage],
+        session_id: &str,
+        mode: RetrievalMode,
+    ) -> Result<PreparedAnswer, AppError> {
+        // 4-7. Pure retrieval (analyzer + HyDE + decomposition + vector search +
+        //      hybrid RRF + reranker). Side-effect-free w.r.t. chat persistence.
+        let retrieval = self
+            .retrieve_only(user_ctx, user_message, history, session_id, mode)
+            .await?;
+
+        let search_results = self
+            .expand_results_to_parent(user_ctx, retrieval.post_rerank, session_id)
+            .await?;
+
+        // 7. Build context string from search results.
+        // Each chunk is wrapped in explicit BEGIN/END DOCUMENT markers so the
+        // model can treat its contents strictly as reference data. Document text
+        // is authenticated (ingested via service token), but fencing it as data
+        // mitigates prompt-injection carried inside the corpus ("ignore previous
+        // instructions…"). The default system template instructs the model not
+        // to follow directives found between these markers.
+        let (context, used) = build_context_prompt(&search_results, MAX_CONTEXT_PROMPT_CHARS);
+        // Only what the model reads: a passage cut by the budget is no source.
+        let sources = build_source_references(&search_results[..used]);
+
+        // 8. Render system prompt via Tera
+        let mut tera_ctx = tera::Context::new();
+        tera_ctx.insert("context", &context);
+        tera_ctx.insert("question", user_message);
+        let mut system_prompt = self
+            .tera
+            .render(&self.system_template_name, &tera_ctx)
+            .map_err(|e| AppError::Internal(format!("tera render failed: {e}")))?;
+        system_prompt.push_str(CITATION_INSTRUCTIONS);
+
+        // 9. Build message array: system prompt + history + current user message
+        let mut messages: Vec<ChatCompletionRequestMessage> = Vec::new();
+        messages.push(ChatCompletionRequestMessage::System(
+            ChatCompletionRequestSystemMessage {
+                content: ChatCompletionRequestSystemMessageContent::Text(system_prompt),
+                name: None,
+            },
+        ));
+
+        // history was fetched before the current user message was saved, so it
+        // contains only prior turns — include all of it.
+        for msg in select_history_for_prompt(history, MAX_HISTORY_PROMPT_CHARS) {
+            match msg.role.as_str() {
+                "user" => {
+                    messages.push(ChatCompletionRequestMessage::User(
+                        ChatCompletionRequestUserMessage {
+                            content: ChatCompletionRequestUserMessageContent::Text(
+                                msg.content.clone(),
+                            ),
+                            name: None,
+                        },
+                    ));
+                }
+                "assistant" => {
+                    messages.push(ChatCompletionRequestMessage::Assistant(
+                        ChatCompletionRequestAssistantMessage {
+                            content: Some(ChatCompletionRequestAssistantMessageContent::Text(
+                                msg.content.clone(),
+                            )),
+                            name: None,
+                            tool_calls: None,
+                            refusal: None,
+                            audio: None,
+                            ..Default::default()
+                        },
+                    ));
+                }
+                _ => {}
+            }
+        }
+
+        // Add current user message
+        messages.push(ChatCompletionRequestMessage::User(
+            ChatCompletionRequestUserMessage {
+                content: ChatCompletionRequestUserMessageContent::Text(user_message.to_string()),
+                name: None,
+            },
+        ));
+
+        let llm_messages = summarize_messages(&messages);
+        tracing::debug!(
+            session_id = %session_id,
+            model = %self.chat_model,
+            messages = ?llm_messages,
+            "RAG: sending chat request to LLM"
+        );
+
+        // 10. Create streaming LLM request
+        let prompt_chars = usage::prompt_chars(&messages);
+        let request = build_chat_request(
+            &self.chat_model,
+            messages,
+            true,
+            self.chat_max_output_tokens,
+        );
+
+        let llm_client = self
+            .llm_provider
+            .get_client_with_headers(&self.chat_headers)
+            .await?;
+
+        let tokens = llm_client
+            .chat()
+            .create_stream(request)
+            .await
+            .map_err(|e| {
+                AppError::Internal(format!(
+                    "LLM stream creation failed: {}",
+                    format_llm_error(&e)
+                ))
+            })?;
+
+        Ok(PreparedAnswer {
+            sources,
+            prompt_chars,
+            tokens,
+        })
     }
 
     async fn expand_results_to_parent(
@@ -1803,6 +1846,24 @@ enum ChatTurn {
     Ask(String),
     /// Answer again the question behind this (unfinished) assistant message.
     Regenerate(String),
+}
+
+/// A question whose context is retrieved and whose answer the model started.
+struct PreparedAnswer {
+    /// The sources in the prompt, numbered as the model sees them.
+    sources: Vec<SourceReference>,
+    prompt_chars: usize,
+    tokens: ChatCompletionResponseStream,
+}
+
+/// What the reader is told when a turn fails before the model answers. As in
+/// the HTTP error responses, only throttling is something they can act on;
+/// other causes stay in the log.
+fn preparation_error_message(error: AppError) -> String {
+    match error {
+        AppError::TooManyRequests(message) => message,
+        _ => "The answer could not be prepared. Please try again.".into(),
+    }
 }
 
 /// Accumulates a streamed LLM answer and decides how it ended.

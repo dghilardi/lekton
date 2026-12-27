@@ -1264,3 +1264,108 @@ fn inline_code_in_any_form_is_compared_verbatim() {
         ["dbl-u8", "dbl-u64", "wrap-u8", "wrap-u64"]
     );
 }
+
+#[tokio::test]
+async fn a_turn_gives_the_model_and_the_reader_the_reranked_passages_in_order() {
+    use axum::{http::header::CONTENT_TYPE, routing::post, Json, Router};
+    use serde_json::{json, Value};
+
+    let prompt = Arc::new(Mutex::new(String::new()));
+    let received = prompt.clone();
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| async move {
+            *received.lock().unwrap() = body["messages"][0]["content"].as_str().unwrap().into();
+            let chunk = |delta: Value, finish: Value| {
+                let chunk = json!({"id":"test","object":"chat.completion.chunk","created":0,"model":"mock","choices":[{"index":0,"delta":delta,"finish_reason":finish}]});
+                format!("data: {chunk}\n\n")
+            };
+            let body = [
+                chunk(json!({"content":"Use p3 [1]."}), Value::Null),
+                chunk(json!({}), json!("stop")),
+                "data: [DONE]\n\n".into(),
+            ]
+            .concat();
+            ([(CONTENT_TYPE, "text/event-stream")], body)
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = config();
+    config.context_chunk_limit = 3;
+    config.llm.url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let saved = Arc::new(Mutex::new(Vec::<ChatMessage>::new()));
+    let mut repo = MockRepo::new();
+    repo.expect_create_session().returning(|_| Ok(()));
+    repo.expect_touch_session().returning(|_| Ok(()));
+    repo.expect_get_messages().returning(|_, _| Ok(Vec::new()));
+    let messages = saved.clone();
+    repo.expect_add_message().returning(move |message| {
+        messages.lock().unwrap().push(message);
+        Ok(())
+    });
+    // p3 has the lowest similarity score; the reranker puts it first.
+    let chat = Arc::new(
+        ChatService::from_rag_config(
+            &config,
+            Arc::new(repo),
+            Arc::<RecordingEmbedding>::default(),
+            Arc::new(store(vec![(0..4).map(chunk).collect()], 50)),
+            None,
+            Some(Arc::new(RecordingReranker {
+                promote: "p3".into(),
+                ..Default::default()
+            })),
+            true,
+        )
+        .await
+        .unwrap(),
+    );
+    let events: Vec<ChatEvent> = chat
+        .stream_response(&user(), None, "original question".into())
+        .await
+        .unwrap()
+        .collect()
+        .await;
+    task.abort();
+
+    let [ChatEvent::Session { .. }, ChatEvent::Sources { sources }, ChatEvent::Delta { content }, ChatEvent::Done {
+        status,
+        cited_sources,
+        ..
+    }] = events.as_slice()
+    else {
+        panic!("unexpected events: {events:?}");
+    };
+    let expected = ["doc-3", "doc-0", "doc-1"];
+    assert_eq!(
+        sources
+            .iter()
+            .map(|s| s.document_slug.as_str())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(content, "Use p3 [1].");
+    assert_eq!(*status, ChatMessageStatus::Complete);
+    assert_eq!(*cited_sources, [1]);
+
+    let prompt = prompt.lock().unwrap();
+    let positions: Vec<_> = expected
+        .iter()
+        .enumerate()
+        .map(|(i, slug)| {
+            let number = slug.trim_start_matches("doc-");
+            prompt
+                .find(&format!("[{}]: Doc {number} ({slug})", i + 1))
+                .unwrap_or_else(|| panic!("{slug} is not document {} in: {prompt}", i + 1))
+        })
+        .collect();
+    assert!(positions.is_sorted(), "{positions:?}");
+
+    let saved = saved.lock().unwrap();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[1].sources.as_ref(), Some(sources));
+}

@@ -16,6 +16,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- A chat answer can be stopped while Lekton is still searching the documentation, not only once the text appears.
+
 - The home page lists the sections each reader can open, with their first pages, in place of the three cards that described Lekton.
 
 - Integration tests now start MongoDB, MinIO and Meilisearch once per process. Each test keeps its own database, bucket and search indexes.
@@ -23,6 +25,8 @@ All notable changes to this project will be documented in this file.
 - The Auditor role can only be granted globally. Lekton refuses new Auditor grants on a source, in user roles and in PAT limits. They never gave access, because audit reads are global. Existing ones stay stored, appear as inactive in the role editor and do not block other role changes for the same user. Creating or deleting an access level no longer removes inactive grants as a side effect.
 
 ### Fixed
+
+- `POST /api/v1/rag/chat` starts its event stream before searching, so a proxy with a short timeout no longer cuts slow questions. A search that fails is now reported as an `error` event inside the stream instead of an HTTP error, and leaves an unfinished answer that can be regenerated. Refusals for the usage limits are still HTTP 429.
 
 - A chat question is answered even when the optional query rewriting fails. Query rewriting, query analysis and HyDE are now skipped if they take longer than 15 seconds. Before, an unhealthy model could hold an answer for up to 15 minutes at each step.
 

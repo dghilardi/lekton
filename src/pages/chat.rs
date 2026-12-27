@@ -208,13 +208,10 @@ fn ChatContent() -> impl IntoView {
     let messages_ref = NodeRef::<leptos::html::Div>::new();
     let follow_answer = RwSignal::new(true);
     let stopping = RwSignal::new(false);
-    // The answer can be stopped once the server has started writing it (its
-    // session is then known).
-    let can_stop = Signal::derive(move || {
-        is_loading.get()
-            && !streaming_content.with(String::is_empty)
-            && session_id.with(Option::is_some)
-    });
+    // Set by the first event of a turn: from then on the server can stop it,
+    // even while it is still searching.
+    let turn_started = RwSignal::new(false);
+    let can_stop = Signal::derive(move || is_loading.get() && turn_started.get());
     let send_button_ref = NodeRef::<leptos::html::Button>::new();
     // Position (viewport px) and pressed state of the lmltfy fake cursor.
     let cursor_pos = RwSignal::new(None::<(f64, f64)>);
@@ -296,6 +293,7 @@ fn ChatContent() -> impl IntoView {
         streaming_sources.set(Vec::new());
         is_loading.set(true);
         stopping.set(false);
+        turn_started.set(false);
         follow_answer.set(true);
 
         #[cfg(feature = "hydrate")]
@@ -308,6 +306,7 @@ fn ChatContent() -> impl IntoView {
                     message,
                     regenerate_message_id,
                     session_id,
+                    turn_started,
                     sessions,
                     streaming_content,
                     streaming_sources,
@@ -1511,6 +1510,7 @@ pub async fn fetch_chat_stream(
     message: String,
     regenerate_message_id: Option<String>,
     set_session_id: RwSignal<Option<String>>,
+    set_turn_started: RwSignal<bool>,
     set_sessions: RwSignal<Vec<SessionSummary>>,
     set_streaming: RwSignal<String>,
     set_streaming_sources: RwSignal<Vec<SourceReference>>,
@@ -1623,6 +1623,7 @@ pub async fn fetch_chat_stream(
                                 if let Some(sid) = event.get("session_id").and_then(|s| s.as_str())
                                 {
                                     set_session_id.set(Some(sid.to_string()));
+                                    set_turn_started.set(true);
                                     // Refresh sessions list
                                     if let Ok(list) = fetch_sessions().await {
                                         set_sessions.set(list);

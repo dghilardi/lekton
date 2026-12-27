@@ -387,17 +387,9 @@ fn strip_html_tags(text: &str) -> String {
     result.trim().to_string()
 }
 
-/// A heading of a rendered page.
-pub(crate) struct HtmlHeading {
-    /// Byte offset of its tag in the HTML.
-    pub start: usize,
-    pub level: u8,
-    pub text: String,
-    pub id: String,
-}
-
-/// The headings of rendered HTML that have an id and a text, in page order.
-pub(crate) fn html_headings(html: &str) -> impl Iterator<Item = HtmlHeading> + '_ {
+/// The headings of rendered HTML that have an id and a text, in page order,
+/// each with the byte offset of its tag.
+pub(crate) fn html_headings(html: &str) -> impl Iterator<Item = (usize, TocHeading)> + '_ {
     html.match_indices("<h").filter_map(|(start, _)| {
         let (tag, rest) = html[start + 2..].split_once('>')?;
         let level = match tag.as_bytes().first()? {
@@ -406,12 +398,12 @@ pub(crate) fn html_headings(html: &str) -> impl Iterator<Item = HtmlHeading> + '
         };
         let (id, _) = tag.split_once(" id=\"")?.1.split_once('"')?;
         let text = strip_html_tags(rest.split_once("</h")?.0);
-        (!text.is_empty()).then(|| HtmlHeading {
-            start,
-            level,
+        let heading = TocHeading {
             text: decode_html_entities(&text),
+            level,
             id: decode_html_entities(id),
-        })
+        };
+        (!text.is_empty()).then_some((start, heading))
     })
 }
 
@@ -420,12 +412,8 @@ pub(crate) fn html_headings(html: &str) -> impl Iterator<Item = HtmlHeading> + '
 /// the id its heading really has, whatever the body is written in.
 pub fn extract_headings(html: &str) -> Vec<TocHeading> {
     html_headings(html)
+        .map(|(_, heading)| heading)
         .filter(|heading| matches!(heading.level, 2 | 3))
-        .map(|heading| TocHeading {
-            text: heading.text,
-            level: heading.level,
-            id: heading.id,
-        })
         .collect()
 }
 

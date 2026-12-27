@@ -3,7 +3,7 @@
 use pulldown_cmark::{Event, Parser, Tag};
 
 use super::markdown::{
-    add_heading_ids_simple, html_headings, is_html_body, render_events, HtmlHeading,
+    add_heading_ids_simple, html_headings, is_html_body, render_events, TocHeading,
     MARKDOWN_OPTIONS,
 };
 
@@ -11,7 +11,8 @@ use super::markdown::{
 /// is also the `section_anchor` of the passages indexed for search.
 pub struct Sections {
     content: String,
-    headings: Vec<HtmlHeading>,
+    /// Each with the offset in `content` where it starts.
+    headings: Vec<(usize, TocHeading)>,
 }
 
 /// One entry of a document's outline.
@@ -44,8 +45,8 @@ impl Sections {
                 let start = range.start;
                 let source = Parser::new_ext(&body[range], MARKDOWN_OPTIONS);
                 let html = add_heading_ids_simple(&render_events(source));
-                let heading = html_headings(&html).next()?;
-                Some(HtmlHeading { start, ..heading })
+                let (_, heading) = html_headings(&html).next()?;
+                Some((start, heading))
             })
             .collect();
         Self {
@@ -58,7 +59,7 @@ impl Sections {
         self.headings
             .iter()
             .enumerate()
-            .map(|(i, heading)| OutlineEntry {
+            .map(|(i, (_, heading))| OutlineEntry {
                 level: heading.level,
                 title: heading.text.clone(),
                 section_anchor: heading.id.clone(),
@@ -79,15 +80,15 @@ impl Sections {
             let end = self
                 .headings
                 .first()
-                .map_or(self.content.len(), |h| h.start);
+                .map_or(self.content.len(), |(start, _)| *start);
             let intro = self.content[..end].trim();
             return (!intro.is_empty()).then(|| intro.to_string());
         }
         let mut found: Vec<&str> = Vec::new();
         let mut covered = 0;
-        for (i, heading) in self.headings.iter().enumerate() {
+        for (i, (start, heading)) in self.headings.iter().enumerate() {
             // A subsection of the same name is already in its parent's text.
-            if heading.id == anchor && heading.start >= covered {
+            if heading.id == anchor && *start >= covered {
                 found.push(self.text(i));
                 covered = self.end(i);
             }
@@ -96,15 +97,15 @@ impl Sections {
     }
 
     fn text(&self, index: usize) -> &str {
-        self.content[self.headings[index].start..self.end(index)].trim_end()
+        self.content[self.headings[index].0..self.end(index)].trim_end()
     }
 
     fn end(&self, index: usize) -> usize {
-        let closing_level = self.headings[index].level.max(2);
+        let closing_level = self.headings[index].1.level.max(2);
         self.headings[index + 1..]
             .iter()
-            .find(|next| next.level <= closing_level)
-            .map_or(self.content.len(), |next| next.start)
+            .find(|(_, next)| next.level <= closing_level)
+            .map_or(self.content.len(), |(start, _)| *start)
     }
 }
 

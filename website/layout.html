@@ -29,6 +29,7 @@
   <link rel="stylesheet" href="{{root}}assets/theme.css">
   <link rel="stylesheet" href="{{root}}assets/site.css">
   <script src="{{root}}assets/site.js" defer></script>
+  {{extras}}
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -49,7 +50,7 @@
     </a>
     <nav aria-label="Main">
       {{navigation}}
-      <a href="https://github.com/dghilardi/lekton/blob/main/README.md">Documentation</a>
+      <a href="{{root}}docs/">Documentation</a>
       <a class="github" href="https://github.com/dghilardi/lekton">GitHub ↗</a>
     </nav>
     <button class="theme-toggle" type="button" data-theme-toggle hidden aria-label="Switch theme"

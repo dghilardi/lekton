@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - 'website/**'
+      - 'docs/**'
+      - 'config/default.toml'
+      - 'public/favicon.svg'
       - 'style/tailwind.css'
       - 'package.json'
       - 'package-lock.json'
@@ -13,6 +16,9 @@ on:
     branches: [main]
     paths:
       - 'website/**'
+      - 'docs/**'
+      - 'config/default.toml'
+      - 'public/favicon.svg'
       - 'style/tailwind.css'
       - 'package.json'
       - 'package-lock.json'
@@ -48,7 +54,7 @@ jobs:
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Test the showcase, themes and accessibility
+      - name: Test the showcase, handbook, themes and accessibility
         run: npm run test:website:e2e
 
       - name: Build static website

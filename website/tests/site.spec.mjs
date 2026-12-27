@@ -80,3 +80,62 @@ test('narrow screens keep every view readable when storage is blocked', async ({
     }
   }
 });
+
+for (const theme of ['light', 'dark']) {
+  test(`handbook: ${theme} theme, navigation and accessible examples`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.goto('/lekton/');
+    await page.getByText('Get started →', { exact: true }).click();
+    await expect(page.locator('.topics [aria-current]')).toHaveText('Publish your first guide from Git');
+    await audit(page);
+    await page.getByRole('link', { name: '3. Write the missing policy' }).click();
+    await expect(page.locator('.example')).toBeInViewport();
+    await page.getByRole('link', { name: 'Documentation', exact: true }).click();
+    await expect(page.locator('h1')).toHaveText('Lekton handbook');
+    await audit(page);
+  });
+}
+
+test('handbook search opens a section by keyboard and recovers after failure', async ({ page }) => {
+  await page.goto('/lekton/docs/');
+  await page.route('**/search.json', route => route.abort(), { times: 1 });
+  await page.keyboard.press('Control+k');
+  await expect(page.getByRole('status')).toContainText('unavailable');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Search handbook' }).click();
+  const field = page.getByRole('searchbox');
+  await field.fill('xyz-not-in-the-handbook');
+  await expect(page.getByRole('status')).toContainText('No matches');
+  await field.fill('missing policy');
+  await expect(page.locator('.results a').first()).toContainText('Write the missing policy');
+  await field.press('Enter');
+  await expect(page).toHaveURL(/publish-from-git\/#3-write-the-missing-policy$/);
+  await expect(page.locator('.example')).toBeInViewport();
+});
+
+test('copy keeps front matter intact and selects the file if the clipboard is unavailable', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-write', 'clipboard-read']);
+  await page.goto('/lekton/docs/publish-from-git/');
+  const button = page.locator('.example button');
+  await button.click();
+  const expected = await page.locator('.example code').last().textContent();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
+  await button.click();
+  await expect(button).toContainText('manual copy');
+  expect(await page.evaluate(() => window.getSelection().toString())).toBe(expected);
+});
+
+test('narrow handbook works without scripts', async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ javaScriptEnabled: false, baseURL, viewport: { width: 320, height: 820 } });
+  const page = await context.newPage();
+  await page.goto('/lekton/docs/publish-from-git/');
+  await page.locator('.compact-outline summary').click();
+  await page.getByRole('link', { name: '3. Write the missing policy' }).click();
+  await expect(page.locator('.example')).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.locator('.compact-topics > summary').click();
+  await page.locator('.compact-topics').getByRole('link', { name: 'Run the local demo' }).click();
+  await expect(page.locator('h1')).toHaveText('Run the local demo');
+  await context.close();
+});

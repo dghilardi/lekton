@@ -11,6 +11,8 @@
     "@tailwindcss/cli": "^4.3.5",
     "@tailwindcss/typography": "^0.5.19",
     "daisyui": "^5.8",
+    "markdown-it": "^15.2.2",
+    "markdown-it-anchor": "^10.1.1",
     "mermaid": "^12.4.1"
   },
   "scripts": {

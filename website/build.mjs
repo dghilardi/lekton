@@ -1,3 +1,4 @@
+import { buildHandbook } from './handbook.mjs';
 import { readFile, writeFile, mkdir, rm, cp } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
@@ -18,10 +19,12 @@ const pages = [];
 async function page(path, title, description, navigation, body) {
   const root = '../'.repeat(path.split('/').length - 1) || './';
   const seo = createSeo(path, { title, description }, siteUrl);
-  const values = { root, title, description, ...seo, navigation, body };
+  const extras = path ? `<link rel="stylesheet" href="${root}assets/handbook.css">
+  <script src="${root}assets/handbook.js" defer></script>` : '';
+  const values = { extras, root, title, description, ...seo, navigation, body };
   const html = layout.replace(/\{\{(\w+)\}\}/g, (_, key) => {
     if (!Object.hasOwn(values, key)) throw new Error(`Missing template value: ${key}`);
-    return ['structuredData', 'navigation', 'body'].includes(key) ? values[key] : escape(values[key]);
+    return ['extras', 'structuredData', 'navigation', 'body'].includes(key) ? values[key] : escape(values[key]);
   });
   const folder = resolve(destination, path);
   await mkdir(folder, { recursive: true });
@@ -33,7 +36,7 @@ await rm(destination, { recursive: true, force: true });
 const assets = resolve(destination, 'assets');
 await mkdir(assets, { recursive: true });
 await writeFile(resolve(assets, 'theme.css'), extractTheme(await read('../style/tailwind.css')));
-for (const name of ['screens', 'site.css', 'site.js', 'theme-init.js', 'social.png', 'open-book.webp', '../public/favicon.svg']) {
+for (const name of ['screens', 'handbook.css', 'handbook.js', 'site.css', 'site.js', 'theme-init.js', 'social.png', 'open-book.webp', '../public/favicon.svg']) {
   await cp(resolve(source, name), resolve(assets, name.split('/').at(-1)), { recursive: true });
 }
 
@@ -41,6 +44,9 @@ await page('', 'Lekton — A self-hosted developer portal',
   'Bring guides, API specs and prompts from Git into one portal for your team and its AI agents. Turn missing answers into reviewed documentation.',
   '<a href="#product">Product</a><a href="#workflow" class="workflow-link">How it works</a>',
   await read('index.html'));
+
+const index = await buildHandbook(page, read);
+await writeFile(resolve(destination, 'docs/search.json'), JSON.stringify(index));
 
 // Keep bookmarks to the former Italian landing page working.
 await mkdir(resolve(destination, 'it'));

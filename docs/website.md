@@ -39,9 +39,25 @@ The current captures come from the Linux x86_64 release of Lekton 0.48.0.
 | `prompt` | `/prompts` |
 | `search` | Open search on the deployment guide and type `Docker` |
 
-Use the suffixes `-light.png` and `-dark.png`. Both locales show the actual
-English portal with localized captions. Refresh both themes together. The book illustration is shipped as a
+Use the suffixes `-light.png` and `-dark.png`. Refresh both themes together.
+The book illustration is shipped as a
 transparent WebP. Its source prompt is recorded alongside it.
+
+## Handbook
+
+The build renders the Markdown in [handbook](handbook/) and selected existing
+operator guides. Register a new page in the ordered groups in
+`website/handbook.mjs`. Its filename determines the URL. Start with one H1
+and a short introductory paragraph. H2 sections populate the local outline
+and search index. Use relative Markdown links so readers on GitHub can
+follow them too. For a side-by-side file example, follow the instructions
+with a fenced block whose info string includes a filename, such as
+`markdown docs/payment-retries.md`.
+
+HTML, navigation, section links and examples work without scripts. Search
+fetches the static index on demand. No running portal or search service is
+required. Browser tests cover both themes, keyboard search, clipboard
+fallback and small screens. The build tests check internal links and anchors.
 
 ## Verification
 

@@ -87,3 +87,29 @@ test('a custom deployment prefix updates metadata and sitemap while assets stay 
     execFileSync(process.execPath, [new URL('./build.mjs', import.meta.url).pathname]);
   }
 });
+
+test('all handbook links, sections and search results resolve within the project prefix', async () => {
+  const dist = path => readFile(new URL('./dist/' + path, import.meta.url), 'utf8');
+  const pages = new Map();
+  for (const [, url] of (await dist('sitemap.xml')).matchAll(/<loc>(.*?)<\/loc>/g)) {
+    const html = await dist(url.slice(defaultSiteUrl.length) + 'index.html');
+    assert.ok(html.includes(`rel="canonical" href="${url}"`));
+    assert.equal(html.match(/<h1[ >]/g)?.length, 1, url);
+    pages.set(url, html);
+  }
+  function check(href, base) {
+    const target = new URL(href, base);
+    if (target.origin !== new URL(defaultSiteUrl).origin) return;
+    const id = target.hash.slice(1);
+    target.hash = '';
+    const html = pages.get(target.href);
+    assert.ok(html && (!id || html.includes(`id="${id}"`)), `${base} → ${href}`);
+  }
+  for (const [url, html] of pages) {
+    for (const [, href] of html.matchAll(/<a [^>]*href="([^"]+)"/g)) check(href, url);
+  }
+  const index = JSON.parse(await dist('docs/search.json'));
+  for (const item of index) check(item.path, defaultSiteUrl + 'docs/');
+  assert.match(pages.get(defaultSiteUrl + 'docs/publish-from-git/'), /lekton-import: true/);
+  assert.ok(index.some(item => item.text.includes('lekton-sync --dry-run ./docs')));
+});

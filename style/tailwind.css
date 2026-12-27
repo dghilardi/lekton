@@ -831,22 +831,27 @@ html[data-theme] .prose pre.mermaid:has(.mermaid-expand-btn) {
 /* (e.g. `.block`, `.meta`, `.storage` are Tailwind utilities).           */
 /* Colors are --lekton-code-* tokens so public/custom.css can override.   */
 
-:root {
-    /* light-dark() follows the code block's color-scheme, set from
-     * --lekton-code-scheme, so the palette matches the code background
-     * rather than the page theme. */
-    --lekton-code-keyword:   light-dark(#cf222e, #ff7b72);
-    --lekton-code-string:    light-dark(#0a3069, #a5d6ff);
-    --lekton-code-comment:   light-dark(#6e7781, #8b949e);
-    --lekton-code-constant:  light-dark(#0550ae, #79c0ff);
-    --lekton-code-function:  light-dark(#7445c6, #d2a8ff);
-    --lekton-code-type:      light-dark(#953800, #ffa657);
-    --lekton-code-variable:  light-dark(#953800, #ffa657);
-    --lekton-code-key:       light-dark(#116329, #7ee787);
-    --lekton-code-section:   light-dark(#7445c6, #d2a8ff);
-    --lekton-code-inserted:  light-dark(#116329, #aff5b4);
-    --lekton-code-deleted:   light-dark(#82071e, #ffdcd7);
-    --lekton-code-invalid:   light-dark(#cf222e, #f85149);
+/* The build rewrites light-dark() for older browsers into colours tied to the
+ * page theme, except inside a matching @supports. Browsers without it show
+ * code in a single colour. */
+@supports (color: light-dark(#000, #fff)) {
+    :root {
+        /* light-dark() follows the code block's color-scheme, set from
+         * --lekton-code-scheme, so the palette matches the code background
+         * rather than the page theme. */
+        --lekton-code-keyword:   light-dark(#cf222e, #ff7b72);
+        --lekton-code-string:    light-dark(#0a3069, #a5d6ff);
+        --lekton-code-comment:   light-dark(#6e7781, #8b949e);
+        --lekton-code-constant:  light-dark(#0550ae, #79c0ff);
+        --lekton-code-function:  light-dark(#7445c6, #d2a8ff);
+        --lekton-code-type:      light-dark(#953800, #ffa657);
+        --lekton-code-variable:  light-dark(#953800, #ffa657);
+        --lekton-code-key:       light-dark(#116329, #7ee787);
+        --lekton-code-section:   light-dark(#7445c6, #d2a8ff);
+        --lekton-code-inserted:  light-dark(#116329, #aff5b4);
+        --lekton-code-deleted:   light-dark(#82071e, #ffdcd7);
+        --lekton-code-invalid:   light-dark(#cf222e, #f85149);
+    }
 }
 
 .prose pre code .hl-keyword,

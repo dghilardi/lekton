@@ -805,24 +805,10 @@ impl ChatService {
             .retrieve_only(user_ctx, user_message, history, session_id, mode)
             .await?;
 
-        let search_results = if self.expand_to_parent {
-            self.engine
-                .expand_to_sections(user_ctx, retrieval.post_rerank)
-                .await?
-        } else {
-            retrieval.post_rerank
-        };
-
         // 7. Build context string from search results.
-        // Each chunk is wrapped in explicit BEGIN/END DOCUMENT markers so the
-        // model can treat its contents strictly as reference data. Document text
-        // is authenticated (ingested via service token), but fencing it as data
-        // mitigates prompt-injection carried inside the corpus ("ignore previous
-        // instructions…"). The default system template instructs the model not
-        // to follow directives found between these markers.
-        let (context, used) = build_context_prompt(&search_results, MAX_CONTEXT_PROMPT_CHARS);
+        let (context, passages) = self.build_context(user_ctx, retrieval.post_rerank).await?;
         // Only what the model reads: a passage cut by the budget is no source.
-        let sources = build_source_references(&search_results[..used]);
+        let sources = build_source_references(&passages);
 
         // 8. Render system prompt via Tera
         let mut tera_ctx = tera::Context::new();
@@ -921,6 +907,29 @@ impl ChatService {
             prompt_chars,
             tokens,
         })
+    }
+
+    /// The context the model reads for the passages found, and the passages as
+    /// they are in it: whole sections with `rag.expand_to_parent`, cut to the
+    /// prompt budget.
+    ///
+    /// Each chunk is wrapped in explicit BEGIN/END DOCUMENT markers so the
+    /// model can treat its contents strictly as reference data. Document text
+    /// is authenticated (ingested via service token), but fencing it as data
+    /// mitigates prompt-injection carried inside the corpus ("ignore previous
+    /// instructions…"). The default system template instructs the model not
+    /// to follow directives found between these markers.
+    pub async fn build_context(
+        &self,
+        user_ctx: &UserContext,
+        found: Vec<VectorSearchResult>,
+    ) -> Result<(String, Vec<VectorSearchResult>), AppError> {
+        let passages = if self.expand_to_parent {
+            self.engine.expand_to_sections(user_ctx, found).await?
+        } else {
+            found
+        };
+        Ok(build_context_prompt(passages, MAX_CONTEXT_PROMPT_CHARS))
     }
 
     /// Run the retrieval pipeline (analyzer + HyDE + decomposition + vector
@@ -1156,18 +1165,19 @@ fn source_key(result: &VectorSearchResult) -> (String, String) {
     }
 }
 
-/// The context documents, best ranked first, and how many of `results` fit in
-/// `max_chars`. Each is labelled with the number [`build_source_references`]
+/// The context documents, best ranked first, and the `results` that fit in
+/// `max_chars`, with their text as cut. Each is labelled with the number [`build_source_references`]
 /// gives its source, so `[n]` means the same thing to the model and the reader.
 fn build_context_prompt(
-    results: &[crate::rag::vectorstore::VectorSearchResult],
+    mut results: Vec<VectorSearchResult>,
     max_chars: usize,
-) -> (String, usize) {
+) -> (String, Vec<VectorSearchResult>) {
     let mut numbers: HashMap<(String, String), usize> = HashMap::new();
     let mut context = String::new();
     let mut used = 0usize;
+    let mut included = 0usize;
 
-    for (included, result) in results.iter().enumerate() {
+    for result in &mut results {
         let next = numbers.len() + 1;
         let number = *numbers.entry(source_key(result)).or_insert(next);
         let header = format!(
@@ -1179,21 +1189,23 @@ fn build_context_prompt(
         let fixed_chars =
             separator.chars().count() + header.chars().count() + footer.chars().count();
         if fixed_chars >= max_chars.saturating_sub(used) {
-            return (context, included);
+            break;
         }
 
         let remaining_for_body = max_chars - used - fixed_chars;
-        let body = take_chars(&result.chunk_text, remaining_for_body);
+        result.chunk_text = take_chars(&result.chunk_text, remaining_for_body);
 
         context.push_str(separator);
         context.push_str(&header);
-        context.push_str(&body);
+        context.push_str(&result.chunk_text);
         context.push_str(footer);
 
-        used += fixed_chars + body.chars().count();
+        used += fixed_chars + result.chunk_text.chars().count();
+        included += 1;
     }
 
-    (context, results.len())
+    results.truncate(included);
+    (context, results)
 }
 
 /// Where a context document comes from: title and section, then the document
@@ -1596,9 +1608,11 @@ mod tests {
             ..Default::default()
         }];
 
-        let (context, used) = build_context_prompt(&results, 80);
+        let (context, used) = build_context_prompt(results, 80);
 
-        assert_eq!(used, 1);
+        assert_eq!(used.len(), 1);
+        assert!(context.contains(&format!("\n{}\n", used[0].chunk_text)));
+        assert!(used[0].chunk_text.len() < 26, "the passage is given as cut");
         assert!(context.chars().count() <= 80);
         assert!(context.starts_with("--- BEGIN DOCUMENT [1]: Doc A (docs/a) ---\n"));
         assert!(context.ends_with("\n--- END DOCUMENT ---"));
@@ -1648,9 +1662,9 @@ mod tests {
             passage("docs/a", "Intro", "a1", 0.9),
         ];
         let sources = build_source_references(&results);
-        let (context, used) = build_context_prompt(&results, MAX_CONTEXT_PROMPT_CHARS);
+        let (context, used) = build_context_prompt(results.clone(), MAX_CONTEXT_PROMPT_CHARS);
 
-        assert_eq!(used, results.len());
+        assert_eq!(used.len(), results.len());
         assert_eq!(
             sources
                 .iter()
@@ -1697,8 +1711,8 @@ mod tests {
             passage("docs/c", "Intro", &"d".repeat(100), 0.9),
         ];
         // Room for the first passage and part of the second.
-        let (context, used) = build_context_prompt(&results, 280);
-        let sources = build_source_references(&results[..used]);
+        let (context, used) = build_context_prompt(results, 280);
+        let sources = build_source_references(&used);
 
         assert!(context.chars().count() <= 280);
         assert_eq!(

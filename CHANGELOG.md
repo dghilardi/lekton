@@ -38,6 +38,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `rag-bench` and `rag-eval` report a third stage, the passages as the model reads them, so `expand_to_parent` is now measured, with the size of the context. `rag-bench` fills and deletes its own Meilisearch index for hybrid search, in place of the one of a running server. nDCG gives 1.0 to the best possible order also when one passage meets more than one expectation, so its values are not comparable with older reports.
+
 - `search_documents` returned attachments with an unusable `lekton://docs/` address. They now have `source_kind: "attachment"`, the file key, the page and the readable pages that link the file, in place of `doc_slug` and `resource_uri`. Pages also carry their section. Attachments no longer appear when attachment indexing is off.
 
 - With hybrid search on, chat also finds exact terms, such as part numbers and error codes, inside PDF and text attachments. Before, the keyword half of the search covered only pages. Nothing needs to be indexed again.

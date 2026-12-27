@@ -5,7 +5,7 @@ Lekton provides two CLI tools for measuring retrieval quality in the RAG pipelin
 | Binary | When to use it |
 |--------|----------------|
 | `rag-eval` | Evaluate one configuration against an already populated Qdrant collection. Fast, no ingest. |
-| `rag-bench` | Compare multiple configurations in one run. For each config, it starts from a clean collection, ingests all documents, runs the queries, and writes individual plus comparative reports. |
+| `rag-bench` | Compare multiple configurations in one run. For each config, it starts from a clean Qdrant collection (and Meilisearch index, with hybrid search), ingests all documents, runs the queries, and writes individual plus comparative reports. |
 
 This guide focuses on `rag-bench`, because it is the right tool for deciding how to tune the system. Use `rag-eval` for targeted debugging of a live configuration.
 
@@ -13,18 +13,19 @@ This guide focuses on `rag-bench`, because it is the right tool for deciding how
 
 ## 1. How Evaluation Works
 
-For each query in the evaluation set, the pipeline returns:
+Each query goes through the retrieval of a chat turn, and is scored at three stages:
 
-- **pre-rerank**: the top-k chunks from the vector store, and from RRF fusion with Meilisearch when hybrid search is enabled.
-- **post-rerank**: the same chunks after the cross-encoder pass, when a reranker is configured.
+- **pre-rerank**: the candidates from the vector store, and from RRF fusion with Meilisearch when hybrid search is enabled.
+- **post-rerank**: the passages selected for the answer, after the cross-encoder pass when a reranker is configured.
+- **context**: the passages as the model reads them, expanded to whole sections when `expand_to_parent = true` and cut to the prompt budget. Only this stage shows the effect of `expand_to_parent`. Reports also give its size in characters, because longer passages are more likely to contain a fragment and also cost more tokens.
 
-Three metrics are calculated for both result sets:
+Three metrics are calculated for each stage:
 
 | Metric | Range | Meaning |
 |--------|-------|---------|
 | **Recall@k** | `[0, 1]` | Fraction of expected documents/fragments found in the first `k` results. If you expect 2 slugs and retrieve only 1, recall is 0.5. |
 | **MRR** (Mean Reciprocal Rank) | `[0, 1]` | `1 / position of the first relevant result`. Rewards relevant results near the top. |
-| **nDCG@k** | `[0, 1]` | Normalized Discounted Cumulative Gain. Rewards retrieving more relevant results and ranking them higher. |
+| **nDCG@k** | `[0, 1]` | Normalized Discounted Cumulative Gain. Rewards meeting more expectations and meeting them earlier. |
 
 All metrics are fractions from 0 to 1. A score of 1.0 is the maximum.
 
@@ -33,6 +34,8 @@ All metrics are fractions from 0 to 1. A score of 1.0 is the maximum.
 - the chunk `document_slug` is listed in `expected_doc_slugs`;
 - the chunk `point_id` is listed in `expected_chunk_ids` (rarely recommended, because ids change on every reindex);
 - the chunk `chunk_text` contains at least one `expected_text_fragments` value using case-insensitive substring matching.
+
+**What nDCG counts.** Each expected slug, chunk id and text fragment is one expectation. A result gains one point for each expectation it is the first to meet, discounted by its rank. The total is divided by the best one possible: the retrieved chunks in their best order, then one more result for each expectation missed. So 1.0 means that no other order would do better: one chunk that meets both the slug and the fragment at rank 1, or two expected documents at ranks 1 and 2. Further chunks of a document already found gain nothing. nDCG values from reports made before this definition are not comparable.
 
 Text fragments are especially useful when you need to verify retrieval of the right paragraph, not just the right document.
 
@@ -46,7 +49,7 @@ Text fragments are especially useful when you need to verify retrieval of the ri
 - An OpenAI-compatible embedding service (Ollama, vLLM, OpenAI, etc.).
 - Optional: Meilisearch for hybrid search tests; a Jina/Infinity-compatible reranker.
 
-The development `docker compose` stack already starts Qdrant and Meilisearch.
+The development `docker compose` stack already starts Qdrant and Meilisearch. `docker compose up -d infinity` adds the reranker used by `hybrid-reranker.toml`. Without it, run the other configs with `--only`.
 
 ### Directory Layout
 
@@ -57,6 +60,7 @@ eval/
 |   |-- smaller-chunks.toml
 |   |-- larger-chunks.toml
 |   |-- hybrid-rrf.toml
+|   |-- hybrid-reranker.toml
 |   `-- expand-to-parent.toml
 |-- docs/                      # Markdown documents ingested for the benchmark
 |   |-- api-reference.md
@@ -78,9 +82,8 @@ cargo run --bin rag-bench --features rag-tools --no-default-features -- --bench-
 Primary stdout output, one row per config:
 
 ```text
-baseline             post R@10=0.917  MRR=0.875  nDCG=0.901
-smaller-chunks       post R@10=0.875  MRR=0.812  nDCG=0.847
-hybrid-rrf           post R@10=0.958  MRR=0.917  nDCG=0.940
+baseline             post R@10=0.917  MRR=0.875  nDCG=0.901   context R@10=0.917  MRR=0.875  nDCG=0.901
+hybrid-rrf           post R@10=0.958  MRR=0.917  nDCG=0.940   context R@10=0.958  MRR=0.917  nDCG=0.940
 ```
 
 Detailed outputs:
@@ -96,7 +99,7 @@ Detailed outputs:
 | `--queries FILE` | `<bench-dir>/queries.jsonl` | Reuse the same config set with a different query corpus. |
 | `--top-k N` | `10` | Stress the pipeline with fewer (`-k 3`) or more (`-k 20`) results. |
 | `--only NAME[,NAME]` | all configs | Re-run only a subset after changing one config. |
-| `--keep-collections` | `false` | Inspect Qdrant collections manually after the run. |
+| `--keep-collections` | `false` | Inspect the Qdrant collections and Meilisearch indexes manually after the run. |
 
 ---
 
@@ -188,6 +191,7 @@ At least one `expected_*` field must contain values, otherwise the benchmark rej
 - **Always compare against the baseline.** The useful question is not "is this config good?", but "is this config better than the baseline?".
 - **Read the three metrics together.** High recall with low MRR means the right documents are present but ranked too low; a reranker may help. Low nDCG with high MRR means the first result is right but the rest are noisy; try smaller chunks or reranking.
 - **Compare pre-rerank vs post-rerank.** If `pre` and `post` are roughly equal, the reranker is not adding value. Common causes are the wrong model, too small a top-k, or an eval set that is too easy.
+- **Compare post-rerank vs context.** With `expand_to_parent`, a gain in the context metrics comes with a larger context. Check the mean characters too.
 - **Change one variable at a time.** If you change `chunk_size` and enable the reranker in the same config, you cannot attribute the delta. Benchmarks are cheaper than ambiguous results.
 
 ---
@@ -275,7 +279,7 @@ cargo run --bin rag-bench --features rag-tools --no-default-features -- \
 
 - **Retrieval only, not answer quality.** The benchmark measures what the pipeline retrieves, not how good the final LLM answer is. Answer quality needs judge-based metrics such as faithfulness and answer relevance, which are out of scope for now.
 - **No document noise model.** All documents are ingested with `access_level="public"` and `is_draft=false`. This does not evaluate RBAC filtering quality.
-- **Hybrid search: only Qdrant is managed.** `rag-bench` reindexes Qdrant for every config but does not populate Meilisearch. To test hybrid mode seriously, use a Meilisearch instance already aligned with `eval/docs/`; the simplest path is a development Lekton server previously loaded through `demo/load_demo.sh`. If Meilisearch is empty or out of sync, the pipeline falls back to vector-only retrieval and emits a warning.
+- **No attachments.** Only Markdown pages are ingested, so nothing measures passages from PDF or text attachments.
 - **Manual evaluation set.** There is no automatic query generation from documents. For large corpora, tools such as [RAGAS](https://github.com/explodinggradients/ragas) can complement this workflow.
 - **Determinism depends on the backend.** Embeddings are deterministic, but if your embedding backend is behind a load balancer with slightly different model instances, results can fluctuate. Run the benchmark twice if numbers look suspicious.
 
@@ -283,7 +287,7 @@ cargo run --bin rag-bench --features rag-tools --no-default-features -- \
 
 ## 8. Code References
 
-- Retrieval pipeline: `src/rag/chat.rs` (`ChatService::retrieve_only`)
+- Retrieval pipeline: `src/rag/retrieval.rs` (`RetrievalEngine`), with the query steps and the model's context in `src/rag/chat.rs` (`ChatService::retrieve_only`, `build_context`)
 - Document splitter: `src/rag/splitter.rs`
 - Scoring types and logic: `src/rag/eval.rs`
 - `rag-eval` binary: `src/bin/rag_eval.rs`
@@ -295,7 +299,7 @@ cargo run --bin rag-bench --features rag-tools --no-default-features -- \
 merged pool before reranking. `rag.context_chunk_limit` (default 10, positive and
 no greater than the candidate budget) controls the final context and error
 fallback. Both settings also work in `rag-bench` TOML. `pre_rerank` contains the
-candidate pool; `post_rerank` contains final context. For comparable pre/post
+candidate pool; `post_rerank` contains the passages of the final context. For comparable pre/post
 metrics, use `--top-k` at or below the final-context limit, or increase that limit.
 Both evaluation CLIs warn when the requested cutoff exceeds the context budget.
 When reranking is disabled or skipped in thrifty mode, `pre_rerank` is the whole

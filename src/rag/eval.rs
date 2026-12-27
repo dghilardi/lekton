@@ -14,14 +14,14 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::models::{AuthenticatedUser, UserContext};
-use crate::config::{AppConfig, RagConfig, SearchConfig};
+use crate::config::{AppConfig, RagConfig};
 use crate::db::chat_models::{ChatMessage, ChatSession};
 use crate::db::chat_repository::ChatRepository;
 use crate::error::AppError;
 use crate::rag::chat::ChatService;
 use crate::rag::embedding::{build_embedding_service, EmbeddingService};
 use crate::rag::reranker::build_reranker;
-use crate::rag::retrieval::RetrievalEngine;
+use crate::rag::retrieval::{RetrievalEngine, RetrievalMode};
 use crate::rag::vectorstore::{QdrantVectorStore, VectorSearchResult, VectorStore};
 use crate::search::attachment_search::{AttachmentSearchService, MeilisearchAttachmentService};
 use crate::search::client::{MeilisearchService, SearchService};
@@ -70,6 +70,15 @@ pub struct ScoredCandidates {
     pub metrics: Metrics,
 }
 
+/// One thing a query expects to find.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Expectation<'a> {
+    Slug(&'a str),
+    ChunkId(&'a str),
+    /// By position in the query, in case two fragments are the same.
+    Fragment(usize),
+}
+
 // ── Scoring logic ─────────────────────────────────────────────────────────────
 
 /// Score one candidate list against the expected set.
@@ -80,10 +89,13 @@ pub struct ScoredCandidates {
 /// - its `chunk_text` contains any entry from `expected_text_fragments`
 ///   (case-insensitive substring).
 ///
-/// Recall denominator = distinct expected slugs + expected chunk ids +
-/// expected text fragments (each is treated as an independent expectation).
-/// Slug-level matching deduplicates: two chunks from the same expected doc
-/// do not double-count.
+/// Each distinct expected slug, chunk id and text fragment is one expectation,
+/// the unit of both recall and nDCG:
+/// - recall is the share of expectations met in the top k;
+/// - the gain of a chunk is the number of expectations it is the first to meet,
+///   so a second chunk of the same expected document gains nothing.
+///
+/// nDCG compares the order found with the best one ([`ideal_dcg`]).
 pub fn score(
     candidates: &[VectorSearchResult],
     query: &EvalQuery,
@@ -108,11 +120,9 @@ pub fn score(
     let topk: Vec<&VectorSearchResult> = candidates.iter().take(top_k).collect();
 
     let mut retrieved = Vec::with_capacity(topk.len());
-    let mut covered_slugs: HashSet<&str> = HashSet::new();
-    let mut covered_ids: HashSet<&str> = HashSet::new();
-    let mut covered_fragments: HashSet<usize> = HashSet::new();
     let mut first_relevant_rank: Option<usize> = None;
-    let mut dcg: f64 = 0.0;
+    // What each chunk meets: its share of slugs, ids and fragments.
+    let mut met: Vec<HashSet<Expectation>> = Vec::with_capacity(topk.len());
 
     for (i, c) in topk.iter().enumerate() {
         let rank = i + 1;
@@ -127,31 +137,13 @@ pub fn score(
             .collect();
         let relevant = id_match || slug_match || !fragment_matches.is_empty();
 
-        // A chunk contributes to DCG only when it covers an *expected item that
-        // has not been covered yet*. Without this guard, retrieving N chunks of
-        // the same expected doc would N-count it in DCG while IDCG counts each
-        // expectation at most once, pushing nDCG above 1.0.
-        let mut new_cover = false;
-
-        if relevant {
-            if first_relevant_rank.is_none() {
-                first_relevant_rank = Some(rank);
-            }
-            if id_match && covered_ids.insert(c.point_id.as_str()) {
-                new_cover = true;
-            }
-            if slug_match && covered_slugs.insert(c.document_slug.as_str()) {
-                new_cover = true;
-            }
-            for idx in fragment_matches {
-                if covered_fragments.insert(idx) {
-                    new_cover = true;
-                }
-            }
-            if new_cover {
-                dcg += 1.0 / ((rank + 1) as f64).log2();
-            }
+        if relevant && first_relevant_rank.is_none() {
+            first_relevant_rank = Some(rank);
         }
+        let id = id_match.then_some(Expectation::ChunkId(c.point_id.as_str()));
+        let slug = slug_match.then_some(Expectation::Slug(c.document_slug.as_str()));
+        let fragments = fragment_matches.into_iter().map(Expectation::Fragment);
+        met.push(id.into_iter().chain(slug).chain(fragments).collect());
 
         retrieved.push(RetrievedChunk {
             rank,
@@ -163,20 +155,20 @@ pub fn score(
         });
     }
 
-    let denom = expected_slugs.len() + expected_ids.len() + fragments_lower.len();
-    let recall = if denom == 0 {
+    let expected = expected_slugs.len() + expected_ids.len() + fragments_lower.len();
+    let all_met: HashSet<&Expectation> = met.iter().flatten().collect();
+    let missed = expected - all_met.len();
+    let recall = if expected == 0 {
         0.0
     } else {
-        (covered_slugs.len() + covered_ids.len() + covered_fragments.len()) as f64 / denom as f64
+        all_met.len() as f64 / expected as f64
     };
 
     let mrr = first_relevant_rank.map(|r| 1.0 / r as f64).unwrap_or(0.0);
 
-    let ideal_hits = denom.min(top_k);
-    let idcg: f64 = (1..=ideal_hits)
-        .map(|r| 1.0 / ((r + 1) as f64).log2())
-        .sum();
-    let ndcg = if idcg > 0.0 { dcg / idcg } else { 0.0 };
+    let dcg = dcg(&met);
+    let ideal = ideal_dcg(&met, missed, top_k).max(dcg);
+    let ndcg = if ideal > 0.0 { dcg / ideal } else { 0.0 };
 
     ScoredCandidates {
         retrieved,
@@ -186,6 +178,52 @@ pub fn score(
             ndcg_at_k: ndcg,
         },
     }
+}
+
+/// The gain of the chunks in this order, discounted by rank.
+fn dcg(met: &[HashSet<Expectation>]) -> f64 {
+    let mut covered: HashSet<&Expectation> = HashSet::new();
+    met.iter()
+        .enumerate()
+        .map(|(i, chunk)| {
+            let gain = chunk.iter().filter(|e| covered.insert(e)).count();
+            gain as f64 * discount(i + 1)
+        })
+        .sum()
+}
+
+/// The DCG of the best order: the chunks found, each time the one that meets
+/// the most of what is left, then one chunk for each expectation missed.
+///
+/// Built on the chunks found because only they tell which expectations one
+/// chunk can meet together: a page and a fragment of it take one rank, two
+/// pages take two. Always taking the largest gain is not the best order in
+/// every case, so the caller never uses less than the DCG found.
+fn ideal_dcg(met: &[HashSet<Expectation>], missed: usize, top_k: usize) -> f64 {
+    let mut left: Vec<&HashSet<Expectation>> = met.iter().collect();
+    let mut covered: HashSet<&Expectation> = HashSet::new();
+    let mut gains = Vec::new();
+    while let Some((best, gain)) = left
+        .iter()
+        .map(|chunk| chunk.iter().filter(|e| !covered.contains(e)).count())
+        .enumerate()
+        .max_by_key(|(_, gain)| *gain)
+        .filter(|(_, gain)| *gain > 0)
+    {
+        covered.extend(left.swap_remove(best));
+        gains.push(gain);
+    }
+    gains.extend(std::iter::repeat_n(1, missed));
+    gains
+        .iter()
+        .take(top_k)
+        .enumerate()
+        .map(|(i, gain)| *gain as f64 * discount(i + 1))
+        .sum()
+}
+
+fn discount(rank: usize) -> f64 {
+    1.0 / ((rank + 1) as f64).log2()
 }
 
 pub fn mean_metrics<'a>(it: impl Iterator<Item = &'a Metrics>) -> Metrics {
@@ -204,6 +242,52 @@ pub fn mean_metrics<'a>(it: impl Iterator<Item = &'a Metrics>) -> Metrics {
         recall_at_k: acc.recall_at_k / count as f64,
         mrr: acc.mrr / count as f64,
         ndcg_at_k: acc.ndcg_at_k / count as f64,
+    }
+}
+
+/// One query scored at each stage of the pipeline.
+#[derive(Debug, Serialize)]
+pub struct QueryReport {
+    pub id: String,
+    pub query: String,
+    pub expected_doc_slugs: Vec<String>,
+    pub expected_chunk_ids: Vec<String>,
+    pub expected_text_fragments: Vec<String>,
+    /// Candidates, before the reranker.
+    pub retrieved_pre: Vec<RetrievedChunk>,
+    /// Passages selected after the reranker.
+    pub retrieved_post: Vec<RetrievedChunk>,
+    /// What the model reads: whole sections with `expand_to_parent`, cut to
+    /// the prompt budget.
+    pub retrieved_context: Vec<RetrievedChunk>,
+    pub metrics_pre: Metrics,
+    pub metrics_post: Metrics,
+    pub metrics_context: Metrics,
+    /// Size of the context, the price of what the last stage gains.
+    pub context_chars: usize,
+}
+
+/// The averages over a set of queries.
+#[derive(Debug, Serialize)]
+pub struct Aggregate {
+    #[serde(rename = "aggregate_pre")]
+    pub pre: Metrics,
+    #[serde(rename = "aggregate_post")]
+    pub post: Metrics,
+    #[serde(rename = "aggregate_context")]
+    pub context: Metrics,
+    pub mean_context_chars: usize,
+}
+
+impl Aggregate {
+    pub fn of(reports: &[QueryReport]) -> Self {
+        let chars: usize = reports.iter().map(|r| r.context_chars).sum();
+        Self {
+            pre: mean_metrics(reports.iter().map(|r| &r.metrics_pre)),
+            post: mean_metrics(reports.iter().map(|r| &r.metrics_post)),
+            context: mean_metrics(reports.iter().map(|r| &r.metrics_context)),
+            mean_context_chars: chars / reports.len().max(1),
+        }
     }
 }
 
@@ -253,8 +337,8 @@ pub fn read_queries(path: &Path) -> Result<Vec<EvalQuery>, String> {
 
 // ── RagEvalContext ─────────────────────────────────────────────────────────────
 
-/// A wired-up retrieval stack ready to answer [`ChatService::retrieve_only`]
-/// calls without any chat persistence.
+/// A wired-up retrieval stack ready to [`evaluate`](Self::evaluate) queries
+/// without any chat persistence.
 pub struct RagEvalContext {
     pub chat_service: Arc<ChatService>,
     pub embedding: Arc<dyn EmbeddingService>,
@@ -264,15 +348,28 @@ pub struct RagEvalContext {
 impl RagEvalContext {
     /// Build the retrieval stack from a full application config.
     pub async fn from_config(config: &AppConfig) -> Result<Self, AppError> {
-        Self::from_rag_config(&config.rag, Some(&config.search)).await
+        let search: Option<Arc<dyn SearchService>> =
+            match MeilisearchService::from_app_config(&config.search) {
+                Ok(svc) => Some(Arc::new(svc)),
+                Err(e) => {
+                    tracing::warn!(
+                        "Meilisearch not available for eval: {e} — hybrid RRF will be skipped"
+                    );
+                    None
+                }
+            };
+        let attachments = MeilisearchAttachmentService::from_app_config(&config.search)
+            .ok()
+            .map(|service| Arc::new(service) as Arc<dyn AttachmentSearchService>);
+        Self::from_rag_config(&config.rag, search, attachments).await
     }
 
-    /// Build the retrieval stack directly from a [`RagConfig`].
-    ///
-    /// Pass `Some(search_config)` to enable hybrid RRF search; `None` disables it.
+    /// Build the retrieval stack directly from a [`RagConfig`] and the search
+    /// indexes for hybrid search, if any.
     pub async fn from_rag_config(
         rag: &RagConfig,
-        search: Option<&SearchConfig>,
+        search_service: Option<Arc<dyn SearchService>>,
+        attachment_search: Option<Arc<dyn AttachmentSearchService>>,
     ) -> Result<Self, AppError> {
         rag.validate().map_err(AppError::Internal)?;
         if !rag.is_enabled() {
@@ -284,20 +381,6 @@ impl RagEvalContext {
         let embedding: Arc<dyn EmbeddingService> = build_embedding_service(rag).await?;
 
         let vectorstore: Arc<dyn VectorStore> = Arc::new(QdrantVectorStore::from_rag_config(rag)?);
-
-        let attachment_search = search
-            .and_then(|sc| MeilisearchAttachmentService::from_app_config(sc).ok())
-            .map(|service| Arc::new(service) as Arc<dyn AttachmentSearchService>);
-        let search_service: Option<Arc<dyn SearchService>> =
-            search.and_then(|sc| match MeilisearchService::from_app_config(sc) {
-                Ok(svc) => Some(Arc::new(svc) as Arc<dyn SearchService>),
-                Err(e) => {
-                    tracing::warn!(
-                        "Meilisearch not available for eval: {e} — hybrid RRF will be skipped"
-                    );
-                    None
-                }
-            });
 
         let reranker = build_reranker(rag).await?;
 
@@ -318,6 +401,50 @@ impl RagEvalContext {
             chat_service: Arc::new(chat_service),
             embedding,
             vectorstore,
+        })
+    }
+
+    /// Run one query through the pipeline of a chat turn, up to the prompt, and
+    /// score each stage.
+    pub async fn evaluate(
+        &self,
+        id: String,
+        query: &EvalQuery,
+        top_k: usize,
+    ) -> Result<QueryReport, AppError> {
+        let user_ctx = admin_context();
+        let retrieval = self
+            .chat_service
+            .retrieve_only(
+                &user_ctx,
+                &query.query,
+                &[],
+                &format!("eval-{id}"),
+                // Evaluation measures the full pipeline, never a degraded one.
+                RetrievalMode::Full,
+            )
+            .await?;
+        let pre = score(&retrieval.pre_rerank, query, top_k);
+        let post = score(&retrieval.post_rerank, query, top_k);
+        let (context, passages) = self
+            .chat_service
+            .build_context(&user_ctx, retrieval.post_rerank)
+            .await?;
+        let read = score(&passages, query, top_k);
+
+        Ok(QueryReport {
+            id,
+            query: query.query.clone(),
+            expected_doc_slugs: query.expected_doc_slugs.clone(),
+            expected_chunk_ids: query.expected_chunk_ids.clone(),
+            expected_text_fragments: query.expected_text_fragments.clone(),
+            retrieved_pre: pre.retrieved,
+            retrieved_post: post.retrieved,
+            retrieved_context: read.retrieved,
+            metrics_pre: pre.metrics,
+            metrics_post: post.metrics,
+            metrics_context: read.metrics,
+            context_chars: context.chars().count(),
         })
     }
 }
@@ -483,6 +610,80 @@ mod tests {
         // strictly less than 1.0 and never above it.
         assert!(s.metrics.ndcg_at_k <= 1.0 + 1e-9);
         assert!(s.metrics.ndcg_at_k > 0.0);
+    }
+
+    fn ndcg(
+        candidates: &[VectorSearchResult],
+        slugs: &[&str],
+        fragments: &[&str],
+        k: usize,
+    ) -> f64 {
+        let q = EvalQuery {
+            expected_text_fragments: fragments.iter().map(|f| f.to_string()).collect(),
+            ..query(slugs)
+        };
+        let value = score(candidates, &q, k).metrics.ndcg_at_k;
+        assert!((0.0..=1.0).contains(&value), "{value}");
+        value
+    }
+
+    #[test]
+    fn one_chunk_that_meets_every_expectation_is_a_perfect_ranking() {
+        let best = [vsr("p0", "docs/a", "the token expires", 0.9)];
+        for k in [1, 2, 10] {
+            assert_eq!(ndcg(&best, &["docs/a"], &["token", "expires"], k), 1.0);
+        }
+    }
+
+    #[test]
+    fn expected_documents_at_the_first_ranks_are_a_perfect_ranking() {
+        let best = [
+            vsr("p0", "docs/a", "about tokens", 0.9),
+            vsr("p1", "docs/b", "about roles", 0.8),
+        ];
+        assert_eq!(ndcg(&best, &["docs/a", "docs/b"], &[], 10), 1.0);
+        assert_eq!(
+            ndcg(&best, &["docs/a", "docs/b"], &["tokens", "roles"], 10),
+            1.0
+        );
+        // Only one of them can be first.
+        assert_eq!(ndcg(&best, &["docs/a", "docs/b"], &[], 1), 1.0);
+    }
+
+    #[test]
+    fn the_right_paragraph_after_another_of_the_same_page_costs_rank() {
+        let introduction = vsr("p0", "docs/a", "introduction", 0.9);
+        let paragraph = vsr("p1", "docs/a", "the token expires", 0.8);
+        let expected = (&["docs/a"][..], &["token"][..]);
+        let late = [introduction.clone(), paragraph.clone()];
+        let first = [paragraph, introduction.clone()];
+        assert_eq!(ndcg(&first, expected.0, expected.1, 10), 1.0);
+        let late = ndcg(&late, expected.0, expected.1, 10);
+        let missing = ndcg(&[introduction], expected.0, expected.1, 10);
+        assert!(late < 1.0 && missing < late, "{missing} {late}");
+    }
+
+    #[test]
+    fn ndcg_never_leaves_its_range() {
+        // Every order of chunks whose expectations overlap, at every cutoff.
+        // Taking the largest gain first is not the best order for these.
+        let chunks = [
+            vsr("p0", "docs/a", "one two", 0.9),
+            vsr("p1", "docs/a", "one three", 0.8),
+            vsr("p2", "docs/b", "two four", 0.7),
+            vsr("p3", "docs/a", "one two", 0.6),
+        ];
+        let fragments = ["one", "two", "three", "four", "absent"];
+        for a in 0..4 {
+            for b in 0..4 {
+                for c in 0..4 {
+                    let order = [chunks[a].clone(), chunks[b].clone(), chunks[c].clone()];
+                    for k in 1..5 {
+                        ndcg(&order, &["docs/a", "docs/b"], &fragments, k);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -347,6 +347,19 @@ impl MeilisearchService {
         self
     }
 
+    /// Drop the whole index, if it exists.
+    pub async fn delete_index(&self) -> Result<(), AppError> {
+        let task = self
+            .index()
+            .delete()
+            .await
+            .map_err(|e| AppError::Internal(format!("Meilisearch delete index error: {e}")))?;
+        match wait_for_task(&self.client, task, "deleting the index").await {
+            Err(e) if e.to_string().contains("index_not_found") => Ok(()),
+            result => result,
+        }
+    }
+
     fn index(&self) -> meilisearch_sdk::indexes::Index {
         self.client.index(&self.index_name)
     }

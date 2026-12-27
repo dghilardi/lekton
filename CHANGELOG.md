@@ -16,6 +16,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- The MCP tool `search_documents` finds passages the way the chat does: also by exact terms, with reranking, without duplicates and without one page filling the results, when hybrid search and a reranker are configured. With a paid reranker, each search now costs one reranking request. Query embeddings are cached only with `rag.embedding_cache_query` on, as for the chat.
+
 - A chat answer can be stopped while Lekton is still searching the documentation, not only once the text appears.
 
 - The home page lists the sections each reader can open, with their first pages, in place of the three cards that described Lekton.
@@ -25,6 +27,8 @@ All notable changes to this project will be documented in this file.
 - The Auditor role can only be granted globally. Lekton refuses new Auditor grants on a source, in user roles and in PAT limits. They never gave access, because audit reads are global. Existing ones stay stored, appear as inactive in the role editor and do not block other role changes for the same user. Creating or deleting an access level no longer removes inactive grants as a side effect.
 
 ### Fixed
+
+- `search_documents` returned attachments with an unusable `lekton://docs/` address. They now have `source_kind: "attachment"`, the file key, the page and the readable pages that link the file, in place of `doc_slug` and `resource_uri`. Pages also carry their section. Attachments no longer appear when attachment indexing is off.
 
 - With hybrid search on, chat also finds exact terms, such as part numbers and error codes, inside PDF and text attachments. Before, the keyword half of the search covered only pages. Nothing needs to be indexed again.
 

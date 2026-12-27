@@ -4,6 +4,7 @@ use axum::{middleware, Router};
 use axum_test::TestServer;
 use chrono::{Duration, Utc};
 use common::TestEnv;
+use lekton::app::FeatureFlags;
 use lekton::auth::authorization::{Grant, Role, Scope};
 use lekton::auth::guard::PermissionGuard;
 use lekton::auth::token_service::TokenService;
@@ -16,11 +17,13 @@ use lekton::db::service_token_models::ServiceToken;
 use lekton::db::source_models::DocumentSource;
 use lekton::mcp::auth::{pat_auth_middleware, McpAuthState};
 use lekton::mcp::server::LektonMcpServer;
+use lekton::rag::retrieval::RetrievalEngine;
 use mongodb::bson::{doc, Document as Record};
 use rmcp::transport::streamable_http_server::{
     session::local::LocalSessionManager, tower::StreamableHttpService, StreamableHttpServerConfig,
 };
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 const LIST: &str = "list_documentation_feedback";
 const SEARCH: &str = "search_documentation_feedback";
@@ -34,9 +37,18 @@ const REOPEN: &str = "reopen_stale_documentation_claims";
 /// Exercise the HTTP transport and PAT middleware on every call, including
 /// calls made with the same token after the user's grants have changed.
 fn mcp_server(env: &TestEnv) -> TestServer {
+    mcp_server_with(env, None, env.app_state.features)
+}
+
+pub fn mcp_server_with(
+    env: &TestEnv,
+    retrieval: Option<Arc<RetrievalEngine>>,
+    features: FeatureFlags,
+) -> TestServer {
     let state = &env.app_state;
     let server = LektonMcpServer::new(
         state.document_repo.clone(),
+        state.asset_repo.clone(),
         state.schema_repo.clone(),
         state.prompt_repo.clone(),
         state.user_prompt_preference_repo.clone(),
@@ -45,8 +57,8 @@ fn mcp_server(env: &TestEnv) -> TestServer {
         state.storage_client.clone(),
         PermissionGuard::from_state(state),
         state.audit_repo.clone(),
-        None,
-        state.features,
+        retrieval,
+        features,
     );
     let service = StreamableHttpService::new(
         move || Ok(server.clone()),
@@ -68,7 +80,7 @@ fn mcp_server(env: &TestEnv) -> TestServer {
     )
 }
 
-async fn pat(env: &TestEnv, id: &str, admin: bool) -> String {
+pub async fn pat(env: &TestEnv, id: &str, admin: bool) -> String {
     env.create_test_user(id, &format!("{id}@test.com"), admin)
         .await;
     issue_pat(env, id, Some(id.into()), None, None).await
@@ -103,7 +115,12 @@ async fn issue_pat(
     raw
 }
 
-async fn call(server: &TestServer, token: &str, name: &str, args: Value) -> Result<Value, Value> {
+pub async fn call(
+    server: &TestServer,
+    token: &str,
+    name: &str,
+    args: Value,
+) -> Result<Value, Value> {
     let reply: Value = server
         .post("/mcp")
         .authorization_bearer(token)
@@ -144,7 +161,7 @@ async fn set_grants(env: &TestEnv, grants: Vec<Grant>) {
         .unwrap());
 }
 
-fn document(slug: &str, source: &str) -> Document {
+pub fn document(slug: &str, source: &str) -> Document {
     Document {
         slug: slug.into(),
         title: slug.into(),

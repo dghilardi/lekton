@@ -16,6 +16,7 @@
 //! - **`search_prompts`** — searches prompt metadata.
 //! - **`get_context_prompts`** — returns the prompt set that should be included in the caller context.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use rmcp::{
@@ -33,6 +34,7 @@ use crate::auth::guard::{
     feedback_scope, Authority, FeedbackAccess, PermissionGuard, SourceAccess,
 };
 use crate::auth::models::UserContext;
+use crate::db::asset_repository::AssetRepository;
 use crate::db::audit_repository::{AuditRepository, FeedbackAction, Outcome};
 use crate::db::documentation_feedback_models::{
     DeliveryStatus, DocumentationFeedback, DocumentationFeedbackKind, DocumentationFeedbackStatus,
@@ -41,7 +43,7 @@ use crate::db::documentation_feedback_models::{
 use crate::db::documentation_feedback_repository::{
     DocumentationFeedbackListParams, DocumentationFeedbackPage, DocumentationFeedbackRepository,
 };
-use crate::db::models::{Document, Schema, SchemaVersion};
+use crate::db::models::{Document, DocumentReference, Schema, SchemaVersion};
 use crate::db::prompt_models::{ContextCost, Prompt, PromptStatus, PromptVariable};
 use crate::db::prompt_repository::PromptRepository;
 use crate::db::repository::DocumentRepository;
@@ -51,6 +53,7 @@ use crate::db::source_repository::DocumentSourceRepository;
 use crate::db::user_prompt_preference_repository::UserPromptPreferenceRepository;
 use crate::error::AppError;
 use crate::rag::retrieval::{RetrievalEngine, RetrievalMode};
+use crate::rag::vectorstore::{SourceKind, VectorSearchResult};
 use crate::storage::client::StorageClient;
 
 // ── Tool parameter schemas ──────────────────────────────────────────────────
@@ -347,6 +350,7 @@ fn validate_feedback_limits(
 #[derive(Clone)]
 pub struct LektonMcpServer {
     document_repo: Arc<dyn DocumentRepository>,
+    asset_repo: Arc<dyn AssetRepository>,
     schema_repo: Arc<dyn SchemaRepository>,
     prompt_repo: Arc<dyn PromptRepository>,
     user_prompt_preference_repo: Arc<dyn UserPromptPreferenceRepository>,
@@ -368,6 +372,7 @@ impl LektonMcpServer {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         document_repo: Arc<dyn DocumentRepository>,
+        asset_repo: Arc<dyn AssetRepository>,
         schema_repo: Arc<dyn SchemaRepository>,
         prompt_repo: Arc<dyn PromptRepository>,
         user_prompt_preference_repo: Arc<dyn UserPromptPreferenceRepository>,
@@ -381,6 +386,7 @@ impl LektonMcpServer {
     ) -> Self {
         Self {
             document_repo,
+            asset_repo,
             schema_repo,
             prompt_repo,
             user_prompt_preference_repo,
@@ -393,6 +399,59 @@ impl LektonMcpServer {
             features,
             tool_router: Self::tool_router(),
         }
+    }
+
+    /// The `lekton://docs/` URIs of the pages the caller can read that link each
+    /// attachment among `hits`, by attachment key.
+    async fn attachment_documents(
+        &self,
+        user_ctx: &UserContext,
+        hits: &[VectorSearchResult],
+    ) -> Result<HashMap<String, Vec<String>>, AppError> {
+        let keys: Vec<String> = hits
+            .iter()
+            .filter_map(|hit| hit.attachment_key.clone())
+            .collect();
+        if keys.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let assets = self.asset_repo.find_by_keys(&keys).await?;
+        let slugs: Vec<String> = assets
+            .iter()
+            .flat_map(|asset| &asset.referenced_by)
+            .map(|reference| reference.slug.clone())
+            .collect();
+
+        // A URI opens the latest release of a page, so a link that exists only
+        // in another release does not count.
+        let mut releases: HashMap<String, Vec<Document>> = HashMap::new();
+        for doc in self.document_repo.find_by_slugs(&slugs).await? {
+            releases.entry(doc.slug.clone()).or_default().push(doc);
+        }
+        let readable: HashSet<DocumentReference> = releases
+            .into_values()
+            .filter_map(|docs| {
+                crate::db::repository::resolve_by_release(
+                    docs,
+                    &crate::versioning::ReleasePins::default(),
+                )
+            })
+            .filter(|doc| !doc.is_archived && can_read_document(user_ctx, doc))
+            .map(|doc| DocumentReference::new(doc.slug, doc.release))
+            .collect();
+
+        Ok(assets
+            .into_iter()
+            .map(|asset| {
+                let uris = asset
+                    .referenced_by
+                    .iter()
+                    .filter(|reference| readable.contains(reference))
+                    .map(|reference| document_resource_uri(&reference.slug))
+                    .collect();
+                (asset.key, uris)
+            })
+            .collect())
     }
 
     /// Whether a tool is exposed, given the active feature flags. Tools whose
@@ -489,6 +548,40 @@ fn app_err(e: AppError) -> McpError {
 
 fn document_resource_uri(slug: &str) -> String {
     format!("{DOCS_URI_SCHEME}{slug}")
+}
+
+/// One `search_documents` result. `score` is the similarity to the query and
+/// `rerank_score`, when present, the relevance the order comes from.
+fn search_hit_json(
+    hit: &VectorSearchResult,
+    linked_from: &HashMap<String, Vec<String>>,
+) -> serde_json::Value {
+    let mut json = serde_json::json!({
+        "source_kind": hit.source_kind.as_str(),
+        "doc_title": hit.document_title,
+        "score": hit.score,
+        "text": hit.chunk_text,
+    });
+    if let Some(score) = hit.rerank_score {
+        json["rerank_score"] = score.into();
+    }
+    if hit.source_kind == SourceKind::Attachment {
+        let documents = hit
+            .attachment_key
+            .as_ref()
+            .and_then(|key| linked_from.get(key));
+        json["attachment_key"] = hit.attachment_key.clone().into();
+        json["source_page"] = hit.source_page.into();
+        json["referenced_by"] = documents.cloned().unwrap_or_default().into();
+    } else {
+        let resource_uri = document_resource_uri(&hit.document_slug);
+        json["doc_slug"] = hit.document_slug.clone().into();
+        json["section_path"] = hit.section_path.clone().into();
+        json["section_anchor"] = hit.section_anchor.clone().into();
+        json["resource_hint"] = format!("Resource available at {resource_uri}").into();
+        json["resource_uri"] = resource_uri.into();
+    }
+    json
 }
 
 fn slug_from_docs_uri(uri: &str) -> Result<&str, McpError> {
@@ -1215,7 +1308,7 @@ impl LektonMcpServer {
     /// Searches the documentation with the retrieval pipeline of the chat.
     #[tool(
         name = "search_documents",
-        description = "Searches documentation using semantic similarity. Returns relevant text fragments together with the corresponding lekton://docs/ resource URI to read the full document."
+        description = "Searches the documentation and returns the most relevant passages, best first. Use natural language or exact terms such as names, paths and error codes. A `document` passage names its section and has the lekton://docs/ `resource_uri` to read the whole page. An `attachment` passage comes from a file: it has the `attachment_key`, the page and, in `referenced_by`, the lekton://docs/ URIs of the pages that link the file."
     )]
     async fn search_documents(
         &self,
@@ -1255,19 +1348,13 @@ impl LektonMcpServer {
             None => metrics::counter!("lekton_mcp_search_zero_results_total").increment(1),
         }
 
+        let linked_from = self
+            .attachment_documents(&user_ctx, &results)
+            .await
+            .map_err(app_err)?;
         let hits: Vec<serde_json::Value> = results
             .iter()
-            .map(|r| {
-                let resource_uri = document_resource_uri(&r.document_slug);
-                serde_json::json!({
-                    "doc_slug": r.document_slug,
-                    "resource_uri": resource_uri,
-                    "doc_title": r.document_title,
-                    "score": r.score,
-                    "text": r.chunk_text,
-                    "resource_hint": format!("Resource available at {}", resource_uri),
-                })
-            })
+            .map(|hit| search_hit_json(hit, &linked_from))
             .collect();
 
         let json = serde_json::to_string_pretty(&hits)
@@ -2612,7 +2699,7 @@ impl ServerHandler for LektonMcpServer {
         .with_instructions(
             "Lekton documentation server. Available tools:\n\
              - get_index: Legacy document-tree helper with lekton://docs/ URIs\n\
-             - search_documents: Semantic search across documentation fragments\n\
+             - search_documents: Search documentation passages by meaning and exact terms\n\
              - search_documentation_feedback: Search existing feedback before opening a new report\n\
              - report_missing_documentation: Report a documentation gap after verifying lekton://docs/ resources and search results\n\
              - propose_documentation_improvement: Suggest a concrete improvement to existing documentation\n\
@@ -2621,7 +2708,7 @@ impl ServerHandler for LektonMcpServer {
              - search_prompts: Search prompt metadata\n\
              - get_context_prompts: Return the prompt set selected for the current user context\n\
              Full documentation is exposed as read-only MCP resources under lekton://docs/...\n\
-             Prefer list_resources to discover available documents, read_resource to load the raw markdown, and search_documents when you need vector search to find the right lekton://docs/ URI.\n\
+             Prefer list_resources to discover available documents, read_resource to load the raw markdown, and search_documents to find the right lekton://docs/ URI.\n\
              Before creating documentation feedback, first use search_documentation_feedback to reduce duplicate reports.\n\
              Native MCP prompts are also exposed for the effective user context prompt set.\n\
              Schema registry tools:\n\

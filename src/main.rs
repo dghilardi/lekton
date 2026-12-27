@@ -425,6 +425,7 @@ fn mcp_routes(
     };
 
     let doc_repo = app_state.document_repo.clone();
+    let asset_repo = app_state.asset_repo.clone();
     let schema_repo = app_state.schema_repo.clone();
     let prompt_repo = app_state.prompt_repo.clone();
     let user_prompt_preference_repo = app_state.user_prompt_preference_repo.clone();
@@ -454,6 +455,7 @@ fn mcp_routes(
         move || {
             Ok(LektonMcpServer::new(
                 doc_repo.clone(),
+                asset_repo.clone(),
                 schema_repo.clone(),
                 prompt_repo.clone(),
                 user_prompt_preference_repo.clone(),

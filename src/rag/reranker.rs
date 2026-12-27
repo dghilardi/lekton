@@ -10,7 +10,7 @@ use crate::rag::vectorstore::VectorSearchResult;
 #[async_trait]
 pub trait Reranker: Send + Sync {
     /// Re-rank `chunks` against `query` and return at most `top_n` results,
-    /// ordered by descending relevance score.
+    /// ordered by descending relevance score, which is kept in `rerank_score`.
     async fn rerank(
         &self,
         query: &str,
@@ -135,7 +135,12 @@ impl Reranker for CrossEncoderReranker {
         }
         let top_n = top_n.min(chunks.len());
 
-        let documents: Vec<String> = chunks.iter().map(|c| c.chunk_text.clone()).collect();
+        let documents: Vec<String> = chunks
+            .iter()
+            .map(|c| {
+                super::service::contextual_text(&c.document_title, &c.section_path, &c.chunk_text)
+            })
+            .collect();
 
         let request = RerankRequest {
             query: query.to_string(),
@@ -178,7 +183,10 @@ impl Reranker for CrossEncoderReranker {
             .into_iter()
             .filter(|(i, _)| seen.insert(*i))
             .take(top_n)
-            .filter_map(|(i, _)| chunks.get(i).cloned())
+            .map(|(i, score)| VectorSearchResult {
+                rerank_score: Some(score),
+                ..chunks[i].clone()
+            })
             .collect();
 
         Ok(reranked)
@@ -266,7 +274,7 @@ mod tests {
         let app = Router::new().route("/rerank", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
             assert_eq!(headers["authorization"], "Bearer legacy-key");
             assert_eq!(headers["x-custom"], "legacy-header");
-            assert_eq!(body, json!({"query":"q","documents":["first","second"],"model":"legacy-model","top_n":1}));
+            assert_eq!(body, json!({"query":"q","documents":["Guide > Setup\n\nfirst","manual.pdf\n\nsecond"],"model":"legacy-model","top_n":1}));
             Json(json!({"results":[{"index":1,"relevance_score":0.9}]}))
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -285,11 +293,15 @@ mod tests {
                 "q",
                 vec![
                     VectorSearchResult {
+                        document_title: "Guide".into(),
+                        section_path: vec!["Setup".into()],
                         chunk_text: "first".into(),
                         ..Default::default()
                     },
                     VectorSearchResult {
+                        document_title: "manual.pdf".into(),
                         chunk_text: "second".into(),
+                        score: 0.3,
                         ..Default::default()
                     },
                 ],
@@ -297,7 +309,9 @@ mod tests {
             )
             .await;
         task.abort();
-        assert_eq!(result.unwrap()[0].chunk_text, "second");
+        let best = &result.unwrap()[0];
+        assert_eq!(best.chunk_text, "second");
+        assert_eq!((best.score, best.rerank_score), (0.3, Some(0.9)));
     }
 
     #[tokio::test]

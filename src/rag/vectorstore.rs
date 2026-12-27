@@ -93,7 +93,11 @@ pub struct VectorSearchResult {
     pub chunk_index: u32,
     pub section_path: Vec<String>,
     pub section_anchor: String,
+    /// Similarity score from the vector store. A reranker leaves it untouched.
     pub score: f32,
+    /// Relevance score from the reranker (`None` when none ranked this hit).
+    /// Its scale depends on the provider, so never compare it with `score`.
+    pub rerank_score: Option<f32>,
     /// Whether this hit comes from a document body or an attachment.
     pub source_kind: SourceKind,
     /// Asset key of the originating attachment (`None` for document hits).
@@ -380,6 +384,7 @@ impl QdrantVectorStore {
                     section_path,
                     section_anchor,
                     score: scored.score,
+                    rerank_score: None,
                     source_kind,
                     attachment_key,
                     source_page,

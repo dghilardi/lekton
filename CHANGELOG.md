@@ -24,6 +24,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Chat keeps the order chosen by the reranker: the passages it ranks first come first in the model's context and in the list of sources. Before, both went back to similarity order, so a passage it had promoted could be cut from a long context. The list no longer names sources that did not fit, and the model and the HTTP reranker now see the section each passage comes from.
+
 - `lekton-sync --dry-run` with archiving on no longer archives prompts and schemas. It only listed them as "would archive", but the server had already archived them. Update `lekton-sync` to get the fix.
 
 - Documents and prompts archived by `lekton-sync` are published again when their file comes back unchanged. Before, every sync reported success and left them archived.

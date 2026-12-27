@@ -30,7 +30,7 @@ fn CopyLinkButton(
 ) -> impl IntoView {
     let copied = RwSignal::new(false);
     view! {
-        <div class="tooltip tooltip-bottom max-sm:tooltip-left" data-tip=move || if copied.get() { "Copied!" } else { label }>
+        <div class="tooltip tooltip-bottom tooltip-end" data-tip=move || if copied.get() { "Copied!" } else { label }>
             <button
                 type="button"
                 aria-label=label
@@ -465,7 +465,7 @@ pub fn DocPage() -> impl IntoView {
                                                 let has = source_view_url.is_some();
                                                 move || has
                                             }>
-                                                <div class="tooltip tooltip-bottom max-sm:tooltip-left" data-tip="View source">
+                                                <div class="tooltip tooltip-bottom tooltip-end" data-tip="View source">
                                                     <a
                                                         href=source_view_url.clone().unwrap_or_default()
                                                         target="_blank"

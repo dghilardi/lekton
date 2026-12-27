@@ -10,6 +10,16 @@ test.describe('Schema Registry', () => {
     await expect(page.locator('text=user-api').first()).toBeVisible({ timeout: 15_000 });
   });
 
+  test('a long schema name stays inside its card', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 800 });
+    await page.goto('/schemas');
+    const overflow = await page.locator('main a[href="/schemas/user-api"] h2').evaluate(title => {
+      title.textContent = 'billing.InvoicePaymentFailedEvent';
+      return title.scrollWidth - title.clientWidth;
+    });
+    expect(overflow).toBe(0);
+  });
+
   test('schema detail page shows versions', async ({ page }) => {
     // Navigate directly to the schema detail page (avoids click-navigation
     // issues when WASM router hasn't hydrated yet in CI)

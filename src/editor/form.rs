@@ -6,6 +6,7 @@ pub const TITLE_ID: &str = "editor-title";
 pub const ACCESS_LEVEL_ID: &str = "editor-access-level";
 pub const PARENT_ID: &str = "editor-parent";
 pub const ORDER_ID: &str = "editor-order";
+pub const CONTENT_ID: &str = "lekton-editor";
 
 /// Per-field messages, shown next to the field they concern.
 #[derive(Clone, Debug, Default, PartialEq)]

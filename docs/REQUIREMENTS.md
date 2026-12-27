@@ -494,6 +494,17 @@ an archiving sync, finalize or promote a release.
 * **Technology:** **Tiptap** (via `leptos-tiptap`) or **Milkdown**.
 * **Features:** WYSIWYG editing, Markdown shortcut support, Image upload (to S3).
 * **Validation:** BEFORE saving, the backend parses the AST (Abstract Syntax Tree) to validate internal links.
+* **Page content:** a page is stored as Markdown until a change made in the
+  visual editor is saved, then as HTML. The reader, its table of contents,
+  backlinks and asset references accept both. Before a page opens, the browser
+  runs it through Tiptap and compares the result: a page Tiptap would not give
+  back whole (tables, task lists, diagrams, callouts, other HTML) opens as
+  Markdown source instead. A save that does not touch the content stores it as
+  it was.
+* **History:** a save that changes the content first archives the previous one as
+  a revision, and is refused if that fails: a hand-authored page has no other copy.
+* **Assets:** the list below the editor shows every asset with its path and the
+  pages recorded as using it, can be filtered, and asks before deleting.
 * **Who may edit:** a Super Admin or a global Content Manager (`documents.edit`
   on the global scope), checked against current grants on every call. The
   editor writes only hand-authored pages: synced and upload-form pages stay
@@ -601,9 +612,10 @@ an archiving sync, finalize or promote a release.
   uses the default. Pruning deletes Mongo metadata before S3, preserves objects
   shared by surviving revisions, and never fails ingestion. A revision is recorded
   and retention runs only after its outgoing body is successfully archived to S3;
-  archive failures are logged while ingestion continues. Administrators can
-  preview the count and confirm a sweep of existing history. Revision numbering
-  remains monotonic because the latest revision is always retained.
+  archive failures are logged while ingestion continues, and refuse a save from
+  the web editor. Administrators can preview the count and confirm a sweep of
+  existing history. Revision numbering remains monotonic because the latest
+  revision is always retained.
 
 ## 5. Data Models (MongoDB Draft)
 

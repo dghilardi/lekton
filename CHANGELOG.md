@@ -12,6 +12,8 @@ All notable changes to this project will be documented in this file.
 
 - A page with the slug `home` becomes the portal's home page for the readers who can open it. Everyone else keeps the standard welcome. Write it in the web editor or publish it with `lekton-sync`. A `home` page you already have is picked up too, and leaves the menus.
 
+- The editor's asset list shows the full path of each file and the pages that use it, and can be filtered by both.
+
 ### Changed
 
 - The home page lists the sections each reader can open, with their first pages, in place of the three cards that described Lekton.
@@ -41,6 +43,16 @@ All notable changes to this project will be documented in this file.
 - Imports that name no release are refused once their source publishes releases, as `lekton-sync` already does. Before, they put a second, unversioned copy next to the page of the release.
 
 - The Audit Log records requests for a personal or machine token that are refused because the name is empty or the limits are invalid or missing, from REST and the web UI. Events hold the actor, the channel and the kind of token, never the name or the limits.
+
+- Pages with content that the visual editor does not support, such as tables, checklists and diagrams, open as Markdown source. Before, saving them deleted that content. The visual editor also keeps the line breaks of highlighted code. Reload editor tabs left open during the upgrade: their saves are refused, and the text stays in the browser as a draft.
+
+- Saving a page in the editor keeps the replaced content in the page's history. If that fails, the page is not saved.
+
+- Changing only the title, level, parent or order of a page in the editor no longer rewrites its content or removes its summary. Highlighted code damaged by such a save displays correctly again.
+
+- **On This Page** lists the headings of pages saved in the visual editor, and its links work for headings that contain `&` or have an explicit ID.
+
+- Deleting a file from the editor's asset list asks for confirmation and names the pages that use it. A failed deletion shows an error.
 
 - `--lekton-code-scheme: dark` now switches the syntax colours in the light theme too, so a theme with dark code blocks stays readable. Browsers without `light-dark()` (before Chrome 123, Firefox 120 and Safari 17.5) show code in a single colour.
 - Long schema names wrap inside their Schema Registry card instead of covering the next one.

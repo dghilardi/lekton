@@ -106,7 +106,7 @@ fn asset_key_from_url(url: &str) -> Option<String> {
 /// [`normalize_link`] helpers so that normalization stays consistent.
 pub fn extract_internal_links_from_html(html: &str) -> Vec<String> {
     let mut links = Vec::new();
-    for segment in html.split("href=\"") {
+    for segment in html.split("href=\"").skip(1) {
         if let Some(end) = segment.find('"') {
             let url = &segment[..end];
             if is_internal_link(url) {
@@ -118,6 +118,29 @@ pub fn extract_internal_links_from_html(html: &str) -> Vec<String> {
         }
     }
     links
+}
+
+/// The internal links of a hand-authored page, whose body is the HTML of the
+/// visual editor, or Markdown, where a link can be raw HTML too.
+pub fn extract_body_links(body: &str) -> Vec<String> {
+    union(
+        extract_internal_links(body),
+        extract_internal_links_from_html(body),
+    )
+}
+
+/// The asset keys of a hand-authored page, see [`extract_body_links`].
+pub fn extract_body_asset_keys(body: &str) -> Vec<String> {
+    union(extract_asset_keys(body), extract_asset_keys_from_html(body))
+}
+
+fn union(mut all: Vec<String>, more: Vec<String>) -> Vec<String> {
+    for item in more {
+        if !all.contains(&item) {
+            all.push(item);
+        }
+    }
+    all
 }
 
 /// Determine if a link is internal (points to another Lekton document).
@@ -335,6 +358,18 @@ Also see [internal](/docs/internal-doc).
         let html = r#"<p>See <a href="/docs/getting-started">Getting Started</a> and <a href="https://example.com">External</a>.</p>"#;
         let links = extract_internal_links_from_html(html);
         assert_eq!(links, vec!["getting-started"]);
+    }
+
+    #[test]
+    fn body_targets_are_found_in_markdown_raw_html_and_editor_html() {
+        let markdown = "A \"quoted\" [guide](/docs/guide), ![a](/api/v1/assets/a.png) and\n\n\
+                        <a href=\"/docs/raw\">raw</a> <img src=\"/api/v1/assets/b.png\" width=\"9\">";
+        assert_eq!(extract_body_links(markdown), ["guide", "raw"]);
+        assert_eq!(extract_body_asset_keys(markdown), ["a.png", "b.png"]);
+        let html = "<pre><code class=\"language-sh\">x</code></pre>\
+                    <p><a href=\"/docs/guide\">g</a><img src=\"/api/v1/assets/a.png\"></p>";
+        assert_eq!(extract_body_links(html), ["guide"]);
+        assert_eq!(extract_body_asset_keys(html), ["a.png"]);
     }
 
     #[test]

@@ -16,6 +16,12 @@ use wasm_bindgen::prelude::*;
 #[cfg(feature = "hydrate")]
 #[wasm_bindgen(module = "/public/js/editor-assets.js")]
 extern "C" {
+    #[wasm_bindgen(js_name = "visualEditorKeeps")]
+    fn visual_editor_keeps(html: &str) -> bool;
+
+    #[wasm_bindgen(js_name = "insertImage")]
+    pub fn insert_image_js(editor_id: &str, src: &str, name: &str);
+
     #[wasm_bindgen(js_name = "uploadAndInsertImage")]
     fn upload_and_insert_image(editor_id: &str) -> js_sys::Promise;
 
@@ -30,12 +36,14 @@ pub const MANAGED_PAGE_MESSAGE: &str =
 /// Why a Content Manager cannot open a page: it is at a level they cannot read.
 pub const PAGE_DENIED_MESSAGE: &str = "You can't edit this page";
 
-/// Metadata + rendered body returned to the editor for an existing page.
+/// Metadata + body returned to the editor for an existing page.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct EditorDoc {
     pub title: String,
     /// Rendered HTML body, ready for the WYSIWYG editor.
     pub html: String,
+    /// The body as stored: Markdown, or HTML once saved by the WYSIWYG editor.
+    pub source: String,
     pub access_level: String,
     pub parent_slug: Option<String>,
     pub order: u32,
@@ -87,7 +95,8 @@ fn editor_error(error: crate::error::AppError) -> ServerFnError {
 pub struct EditorPageInput {
     pub slug: String,
     pub title: String,
-    pub html_content: String,
+    /// The body: HTML from the WYSIWYG editor, or Markdown.
+    pub content: String,
     pub access_level: String,
     pub parent_slug: Option<String>,
     pub order: u32,
@@ -99,7 +108,7 @@ pub struct EditorPageInput {
 pub async fn save_doc_content(
     slug: String,
     title: String,
-    html_content: String,
+    content: String,
     access_level: String,
     parent_slug: Option<String>,
     order: u32,
@@ -132,14 +141,17 @@ pub async fn save_doc_content(
         save_editor_page(
             state.document_repo.as_ref(),
             state.asset_repo.as_ref(),
+            state.document_revision_repo.as_ref(),
+            state.revision_keep_last,
             state.search_service.as_deref(),
             state.rag_service.as_deref(),
             state.attachment_search_service.as_deref(),
             state.storage_client.as_ref(),
+            &user.user_id,
             EditorPageInput {
                 slug,
                 title,
-                html_content,
+                content,
                 access_level,
                 parent_slug,
                 order,
@@ -156,8 +168,7 @@ pub async fn save_doc_content(
     })
 }
 
-/// Load a page's rendered body and editable metadata, or `None` when it does
-/// not exist. Errors when the page is managed outside the editor
+/// Load a page's body and editable metadata, or `None` when it does not exist. Errors when the page is managed outside the editor
 /// (ingest / lekton-sync / upload form), which is read-only here.
 #[cfg(feature = "ssr")]
 pub async fn load_editor_page(
@@ -166,7 +177,6 @@ pub async fn load_editor_page(
     slug: &str,
 ) -> Result<Option<EditorDoc>, crate::error::AppError> {
     use crate::error::AppError;
-    use crate::rendering::markdown::render_markdown;
 
     let Some(doc) = document_repo.find_by_slug(slug).await? else {
         return Ok(None);
@@ -182,12 +192,12 @@ pub async fn load_editor_page(
     let Some(content_bytes) = storage.get_object(&doc.s3_key).await? else {
         return Ok(None);
     };
-    let raw_markdown =
-        String::from_utf8(content_bytes).map_err(|e| AppError::Internal(e.to_string()))?;
+    let source = String::from_utf8(content_bytes).map_err(|e| AppError::Internal(e.to_string()))?;
 
     Ok(Some(EditorDoc {
         title: doc.title,
-        html: render_markdown(&raw_markdown),
+        html: crate::rendering::markdown::render_for_editor(&source),
+        source,
         access_level: doc.access_level,
         parent_slug: doc.parent_slug,
         order: doc.order,
@@ -195,18 +205,21 @@ pub async fn load_editor_page(
 }
 
 /// Create or update a hand-authored page from the editor. Validates the slug and
-/// metadata, refuses to overwrite externally-managed pages, writes the body to
-/// storage, then persists the document and reconciles search / backlinks / asset
-/// references.
+/// metadata, refuses to overwrite externally-managed pages, keeps the previous
+/// body in the page's history, writes the new one to storage, then persists the
+/// document and reconciles search / backlinks / asset references.
 #[cfg(feature = "ssr")]
 #[allow(clippy::too_many_arguments)]
 pub async fn save_editor_page(
     document_repo: &dyn crate::db::repository::DocumentRepository,
     asset_repo: &dyn crate::db::asset_repository::AssetRepository,
+    revision_repo: &dyn crate::db::document_revision_repository::DocumentRevisionRepository,
+    revision_keep_last: usize,
     search_service: Option<&dyn crate::search::client::SearchService>,
     rag_service: Option<&dyn crate::rag::service::RagService>,
     attachment_search: Option<&dyn crate::search::attachment_search::AttachmentSearchService>,
     storage: &dyn crate::storage::client::StorageClient,
+    saved_by: &str,
     input: EditorPageInput,
 ) -> Result<String, crate::error::AppError> {
     use crate::error::AppError;
@@ -223,8 +236,8 @@ pub async fn save_editor_page(
     }
     let parent_slug = crate::api::ingest::normalize_parent_slug(input.parent_slug.as_deref())?;
 
-    let html_content = input.html_content;
-    let links_out = crate::rendering::links::extract_internal_links_from_html(&html_content);
+    let content = input.content;
+    let links_out = crate::rendering::links::extract_body_links(&content);
 
     let old_doc = document_repo.find_by_slug(slug).await?;
     // Refuse to overwrite externally-managed (ingest / lekton-sync) or
@@ -232,6 +245,21 @@ pub async fn save_editor_page(
     if let Some(ref d) = old_doc {
         if d.source_id.as_deref().is_some_and(|s| !s.is_empty()) {
             return Err(AppError::BadRequest(MANAGED_PAGE_MESSAGE.into()));
+        }
+        // This is the only copy of the page: don't overwrite it unless it is kept.
+        if !crate::api::ingest::archive_revision(
+            revision_repo,
+            storage,
+            d,
+            content.as_bytes(),
+            saved_by,
+            revision_keep_last,
+        )
+        .await?
+        {
+            return Err(AppError::Storage(
+                "the page was not saved, because its previous version could not be archived".into(),
+            ));
         }
     }
     let old_links = old_doc
@@ -255,7 +283,7 @@ pub async fn save_editor_page(
     // The body lives in storage; finalize_document_save only persists metadata
     // and reconciles the derived indexes, so write the content here first.
     storage
-        .put_object(&doc.s3_key, html_content.clone().into_bytes())
+        .put_object(&doc.s3_key, content.clone().into_bytes())
         .await?;
 
     let result = finalize_document_save(
@@ -266,7 +294,7 @@ pub async fn save_editor_page(
         attachment_search,
         storage,
         doc,
-        &html_content,
+        &content,
         &old_links,
         previous_access
             .as_ref()
@@ -281,9 +309,9 @@ pub async fn save_editor_page(
 }
 
 /// Build the `Document` to persist. Metadata the form owns (title, access level,
-/// parent, order) comes from the input; fields it does not (draft state, tags,
-/// backlinks, visibility, RAG opt-out, service owner) are preserved from the existing page on
-/// edit and defaulted on creation. A hand-authored page never carries a
+/// parent, order) comes from the input; fields it does not (summary, draft state,
+/// tags, backlinks, visibility, RAG opt-out, service owner) are preserved from the
+/// existing page on edit and defaulted on creation. A hand-authored page never carries a
 /// `source_id`, so it stays editable here.
 #[cfg(feature = "ssr")]
 fn build_editor_document(
@@ -297,8 +325,9 @@ fn build_editor_document(
 ) -> crate::db::models::Document {
     use chrono::Utc;
 
-    let (is_draft, service_owner, tags, backlinks, is_hidden, skip_rag) = match &old_doc {
+    let (summary, is_draft, service_owner, tags, backlinks, is_hidden, skip_rag) = match &old_doc {
         Some(d) => (
+            d.summary.clone(),
             d.is_draft,
             d.service_owner.clone(),
             d.tags.clone(),
@@ -307,6 +336,7 @@ fn build_editor_document(
             d.skip_rag,
         ),
         None => (
+            None,
             false,
             "web-editor".to_string(),
             vec![],
@@ -319,7 +349,7 @@ fn build_editor_document(
     crate::db::models::Document {
         slug: slug.to_string(),
         title,
-        summary: None,
+        summary,
         s3_key: format!("docs/{}.md", slug.replace('/', "_")),
         access_level,
         is_draft,
@@ -361,7 +391,7 @@ async fn finalize_document_save(
     attachment_search: Option<&dyn crate::search::attachment_search::AttachmentSearchService>,
     storage: &dyn crate::storage::client::StorageClient,
     mut doc: crate::db::models::Document,
-    html_content: &str,
+    content: &str,
     old_links: &[String],
     previous_access: Option<(&str, bool)>,
 ) -> Result<String, crate::error::AppError> {
@@ -380,8 +410,7 @@ async fn finalize_document_save(
     let mut warnings = if doc.is_hidden {
         crate::indexing::remove_everywhere(targets, &slug).await
     } else {
-        crate::indexing::index_everywhere_replacing(targets, &doc, html_content, previous_access)
-            .await
+        crate::indexing::index_everywhere_replacing(targets, &doc, content, previous_access).await
     };
     for warning in &warnings {
         tracing::warn!(slug = %slug, "Failed to reconcile document indexes: {warning}");
@@ -394,7 +423,7 @@ async fn finalize_document_save(
         .await?;
 
     // Reconcile asset references so referenced assets record this document.
-    let asset_keys = crate::rendering::links::extract_asset_keys_from_html(html_content);
+    let asset_keys = crate::rendering::links::extract_body_asset_keys(content);
     match asset_repo.set_references(&slug, &asset_keys).await {
         Ok(affected) => {
             // Recompute over the full current key set (plus dropped ones) so a
@@ -443,8 +472,9 @@ async fn finalize_document_save(
 #[component]
 pub fn EditorPage() -> impl IntoView {
     let current_user = use_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
-    let editor_ready = RwSignal::new(false);
     let editor_error = RwSignal::new(false);
+    #[cfg(feature = "hydrate")]
+    let editor_ready = RwSignal::new(false);
     #[cfg(feature = "hydrate")]
     Effect::new(move || {
         leptos::task::spawn_local(async move {
@@ -492,6 +522,12 @@ pub fn EditorPage() -> impl IntoView {
     let baseline = RwSignal::new(EditorFields::default());
     let baseline_content = RwSignal::new(String::new());
     let content_edited = RwSignal::new(false);
+    // The body as stored. It is saved again as it is unless it was edited:
+    // what TipTap is given is only its rendering.
+    let source = RwSignal::new(String::new());
+    // Whether the body is edited as its source, unknown until TipTap is asked.
+    let as_source = RwSignal::new(None::<bool>);
+    let source_mode = Memo::new(move |_| as_source.get() == Some(true));
     let current_fields = move || EditorFields {
         slug: slug.get(),
         title: title.get(),
@@ -513,7 +549,7 @@ pub fn EditorPage() -> impl IntoView {
         let current_slug = route_slug();
         if let Some(Ok(maybe)) = doc_resource.get() {
             if loaded_slug.get_untracked().as_deref() != Some(current_slug.as_str()) {
-                let (fields, content) = match maybe {
+                let (fields, content, stored) = match maybe {
                     Some(doc) => (
                         EditorFields {
                             slug: current_slug.clone(),
@@ -523,6 +559,7 @@ pub fn EditorPage() -> impl IntoView {
                             order: doc.order,
                         },
                         doc.html,
+                        doc.source,
                     ),
                     // Creation mode: seed the (editable) slug from the route, if any.
                     None => (
@@ -530,6 +567,7 @@ pub fn EditorPage() -> impl IntoView {
                             slug: current_slug.clone(),
                             ..Default::default()
                         },
+                        String::new(),
                         String::new(),
                     ),
                 };
@@ -543,19 +581,41 @@ pub fn EditorPage() -> impl IntoView {
                 #[cfg(feature = "hydrate")]
                 {
                     let key = draft_key(&current_slug);
-                    match unsaved::browser::load_draft(&key) {
-                        Some(draft) if draft.differs_from(&fields, &content) => {
-                            draft_offer.set(Some(draft))
+                    if let Some(draft) = unsaved::browser::load_draft(&key) {
+                        let current = if draft.as_source { &stored } else { &content };
+                        if draft.differs_from(&fields, current) {
+                            draft_offer.set(Some(draft));
+                        } else {
+                            unsaved::browser::remove_draft(&key);
                         }
-                        Some(_) => unsaved::browser::remove_draft(&key),
-                        None => {}
                     }
                 }
+                source.set(stored);
+                as_source.set(None);
                 baseline.set(fields);
                 baseline_content.set(content);
                 set_loaded_slug.set(Some(current_slug));
             }
         }
+    });
+
+    // A page TipTap would not give back whole is edited as its source.
+    #[cfg(feature = "hydrate")]
+    Effect::new(move || {
+        if !editor_ready.get()
+            || loaded_slug.with(Option::is_none)
+            || as_source.with(Option::is_some)
+        {
+            return;
+        }
+        let keeps = visual_editor_keeps(&value.get_untracked());
+        if !keeps {
+            let stored = source.get_untracked();
+            content_edited.set(false);
+            baseline_content.set(stored.clone());
+            set_value.set(stored);
+        }
+        as_source.set(Some(!keeps));
     });
 
     // Keep a local draft while there are unsaved changes, and drop it once
@@ -573,6 +633,7 @@ pub fn EditorPage() -> impl IntoView {
             let draft = EditorDraft {
                 fields: current_fields(),
                 content: value.get(),
+                as_source: source_mode.get(),
                 saved_at: unsaved::browser::now(),
             };
             unsaved::browser::store_draft(&key, &draft);
@@ -592,6 +653,7 @@ pub fn EditorPage() -> impl IntoView {
             set_order.set(draft.fields.order);
             content_edited.set(draft.content != baseline_content.get_untracked());
             set_value.set(draft.content);
+            as_source.set(draft.as_source.then_some(true));
             editor_epoch.update(|epoch| *epoch += 1);
             draft_offer.set(None);
         }
@@ -622,6 +684,11 @@ pub fn EditorPage() -> impl IntoView {
         let current_slug = slug.get();
         let current_title = title.get();
         let current_content = value.get();
+        let body = if content_edited.get() {
+            current_content.clone()
+        } else {
+            source.get()
+        };
         let current_access_level = access_level.get();
         let current_parent = {
             let p = parent_slug.get();
@@ -642,12 +709,12 @@ pub fn EditorPage() -> impl IntoView {
         async move {
             set_saving.set(true);
             set_save_status.set(String::new());
-            let saved_content = current_content.clone();
+            let saved_body = body.clone();
             match with_auth_retry(move || {
                 save_doc_content(
                     current_slug.clone(),
                     current_title.clone(),
-                    current_content.clone(),
+                    body.clone(),
                     current_access_level.clone(),
                     current_parent.clone(),
                     current_order,
@@ -657,8 +724,9 @@ pub fn EditorPage() -> impl IntoView {
             {
                 Ok(msg) => {
                     // Edits made while saving stay unsaved.
-                    content_edited.set(value.get_untracked() != saved_content);
-                    baseline_content.set(saved_content);
+                    content_edited.set(value.get_untracked() != current_content);
+                    baseline_content.set(current_content);
+                    source.set(saved_body);
                     baseline.set(saved_fields);
                     set_save_status.set(msg);
                 }
@@ -860,57 +928,65 @@ pub fn EditorPage() -> impl IntoView {
                                     </div>
                                 </div>
 
+                                {move || source_mode.get().then(|| view! {
+                                    <div class="alert" role="status">
+                                        <span>"The visual editor would lose part of this page (such as tables, checklists or diagrams), so it opens as Markdown source."</span>
+                                    </div>
+                                })}
+
                                 // Toolbar
-                                <div class="flex flex-wrap gap-1 p-2 bg-base-200 rounded-lg" role="toolbar" aria-label="Formatting" aria-controls="lekton-editor">
-                                    <button type="button" class="btn btn-sm btn-ghost" aria-label="Bold" title="Bold"
-                                        on:click=move |_| set_msg.set(TiptapInstanceMsg::Bold)>
-                                        <strong aria-hidden="true">"B"</strong>
-                                    </button>
-                                    <button type="button" class="btn btn-sm btn-ghost" aria-label="Italic" title="Italic"
-                                        on:click=move |_| set_msg.set(TiptapInstanceMsg::Italic)>
-                                        <em aria-hidden="true">"I"</em>
-                                    </button>
-                                    <button type="button" class="btn btn-sm btn-ghost" aria-label="Strikethrough" title="Strikethrough"
-                                        on:click=move |_| set_msg.set(TiptapInstanceMsg::Strike)>
-                                        <s aria-hidden="true">"S"</s>
-                                    </button>
-                                    <div class="divider divider-horizontal mx-0" aria-hidden="true"></div>
-                                    <button type="button" class="btn btn-sm btn-ghost" aria-label="Heading 1 (H1)" title="Heading 1"
-                                        on:click=move |_| set_msg.set(TiptapInstanceMsg::H1)>
-                                        "H1"
-                                    </button>
-                                    <button type="button" class="btn btn-sm btn-ghost" aria-label="Heading 2 (H2)" title="Heading 2"
-                                        on:click=move |_| set_msg.set(TiptapInstanceMsg::H2)>
-                                        "H2"
-                                    </button>
-                                    <button type="button" class="btn btn-sm btn-ghost" aria-label="Heading 3 (H3)" title="Heading 3"
-                                        on:click=move |_| set_msg.set(TiptapInstanceMsg::H3)>
-                                        "H3"
-                                    </button>
-                                    <div class="divider divider-horizontal mx-0" aria-hidden="true"></div>
-                                    <button type="button" class="btn btn-sm btn-ghost"
-                                        on:click=move |_| set_msg.set(TiptapInstanceMsg::BulletList)>
-                                        "Bulleted list"
-                                    </button>
-                                    <button type="button" class="btn btn-sm btn-ghost"
-                                        on:click=move |_| set_msg.set(TiptapInstanceMsg::OrderedList)>
-                                        "Numbered list"
-                                    </button>
-                                    <button type="button" class="btn btn-sm btn-ghost"
-                                        on:click=move |_| set_msg.set(TiptapInstanceMsg::Blockquote)>
-                                        "Quote"
-                                    </button>
-                                    <button type="button" class="btn btn-sm btn-ghost"
-                                        on:click=move |_| set_msg.set(TiptapInstanceMsg::Highlight)>
-                                        "Highlight"
-                                    </button>
-                                    <div class="divider divider-horizontal mx-0" aria-hidden="true"></div>
+                                <div class="flex flex-wrap gap-1 p-2 bg-base-200 rounded-lg" role="toolbar" aria-label="Formatting" aria-controls=form::CONTENT_ID>
+                                    <Show when=move || !source_mode.get()>
+                                        <button type="button" class="btn btn-sm btn-ghost" aria-label="Bold" title="Bold"
+                                            on:click=move |_| set_msg.set(TiptapInstanceMsg::Bold)>
+                                            <strong aria-hidden="true">"B"</strong>
+                                        </button>
+                                        <button type="button" class="btn btn-sm btn-ghost" aria-label="Italic" title="Italic"
+                                            on:click=move |_| set_msg.set(TiptapInstanceMsg::Italic)>
+                                            <em aria-hidden="true">"I"</em>
+                                        </button>
+                                        <button type="button" class="btn btn-sm btn-ghost" aria-label="Strikethrough" title="Strikethrough"
+                                            on:click=move |_| set_msg.set(TiptapInstanceMsg::Strike)>
+                                            <s aria-hidden="true">"S"</s>
+                                        </button>
+                                        <div class="divider divider-horizontal mx-0" aria-hidden="true"></div>
+                                        <button type="button" class="btn btn-sm btn-ghost" aria-label="Heading 1 (H1)" title="Heading 1"
+                                            on:click=move |_| set_msg.set(TiptapInstanceMsg::H1)>
+                                            "H1"
+                                        </button>
+                                        <button type="button" class="btn btn-sm btn-ghost" aria-label="Heading 2 (H2)" title="Heading 2"
+                                            on:click=move |_| set_msg.set(TiptapInstanceMsg::H2)>
+                                            "H2"
+                                        </button>
+                                        <button type="button" class="btn btn-sm btn-ghost" aria-label="Heading 3 (H3)" title="Heading 3"
+                                            on:click=move |_| set_msg.set(TiptapInstanceMsg::H3)>
+                                            "H3"
+                                        </button>
+                                        <div class="divider divider-horizontal mx-0" aria-hidden="true"></div>
+                                        <button type="button" class="btn btn-sm btn-ghost"
+                                            on:click=move |_| set_msg.set(TiptapInstanceMsg::BulletList)>
+                                            "Bulleted list"
+                                        </button>
+                                        <button type="button" class="btn btn-sm btn-ghost"
+                                            on:click=move |_| set_msg.set(TiptapInstanceMsg::OrderedList)>
+                                            "Numbered list"
+                                        </button>
+                                        <button type="button" class="btn btn-sm btn-ghost"
+                                            on:click=move |_| set_msg.set(TiptapInstanceMsg::Blockquote)>
+                                            "Quote"
+                                        </button>
+                                        <button type="button" class="btn btn-sm btn-ghost"
+                                            on:click=move |_| set_msg.set(TiptapInstanceMsg::Highlight)>
+                                            "Highlight"
+                                        </button>
+                                        <div class="divider divider-horizontal mx-0" aria-hidden="true"></div>
+                                    </Show>
                                     <button type="button" class="btn btn-sm btn-ghost"
                                         on:click=move |_| {
                                             #[cfg(feature = "hydrate")]
                                             leptos::task::spawn_local(async {
                                                 let _ = wasm_bindgen_futures::JsFuture::from(
-                                                    upload_and_insert_image("lekton-editor")
+                                                    upload_and_insert_image(form::CONTENT_ID)
                                                 ).await;
                                             });
                                         }>
@@ -919,33 +995,55 @@ pub fn EditorPage() -> impl IntoView {
                                 </div>
 
                                 // Editor
-                                <div class="border border-base-300 rounded-lg min-h-[400px] p-4 bg-base-100 prose prose-lg max-w-none">
-                                    <Show when=move || editor_ready.get() fallback=move || view! {
-                                        <p role="status">{move || if editor_error.get() { "The editor could not load. Reload the page to try again." } else { "Loading editor…" }}</p>
-                                    }>
-                                    {move || {
-                                        editor_epoch.track();
-                                        view! {
-                                            <TiptapInstance
-                                                id=Signal::derive(|| "lekton-editor".to_string())
-                                                msg=msg
-                                                disabled=disabled
-                                                value=value
-                                                set_value=Callback::new(move |(v,): (TiptapContent,)| {
-                                                    content_edited.set(true);
-                                                    set_value.set(match v {
-                                                        TiptapContent::Html(content) => content,
-                                                        TiptapContent::Json(content) => content,
-                                                    });
-                                                })
-                                                on_selection_change=Callback::new(move |(state,): (TiptapSelectionState,)| {
-                                                    set_selection.set(state);
-                                                })
-                                            />
-                                        }
-                                    }}
-                                    </Show>
-                                </div>
+                                {move || if source_mode.get() {
+                                    view! {
+                                        <div class="form-control">
+                                            <label class="label" for=form::CONTENT_ID>
+                                                <span class="label-text font-semibold">"Page content (Markdown)"</span>
+                                            </label>
+                                            <textarea
+                                                id=form::CONTENT_ID
+                                                class="textarea textarea-bordered w-full min-h-[28rem] resize-y font-mono text-sm leading-7"
+                                                prop:value=value
+                                                on:input=move |ev| {
+                                                    let text = event_target_value(&ev);
+                                                    content_edited.set(baseline_content.with_untracked(|b| *b != text));
+                                                    set_value.set(text);
+                                                }
+                                            ></textarea>
+                                        </div>
+                                    }.into_any()
+                                } else {
+                                    view! {
+                                        <div class="border border-base-300 rounded-lg min-h-[400px] p-4 bg-base-100 prose prose-lg max-w-none">
+                                            <Show when=move || as_source.with(Option::is_some) fallback=move || view! {
+                                                <p role="status">{move || if editor_error.get() { "The editor could not load. Reload the page to try again." } else { "Loading editor…" }}</p>
+                                            }>
+                                            {move || {
+                                                editor_epoch.track();
+                                                view! {
+                                                    <TiptapInstance
+                                                        id=Signal::derive(|| form::CONTENT_ID.to_string())
+                                                        msg=msg
+                                                        disabled=disabled
+                                                        value=value
+                                                        set_value=Callback::new(move |(v,): (TiptapContent,)| {
+                                                            content_edited.set(true);
+                                                            set_value.set(match v {
+                                                                TiptapContent::Html(content) => content,
+                                                                TiptapContent::Json(content) => content,
+                                                            });
+                                                        })
+                                                        on_selection_change=Callback::new(move |(state,): (TiptapSelectionState,)| {
+                                                            set_selection.set(state);
+                                                        })
+                                                    />
+                                                }
+                                            }}
+                                            </Show>
+                                        </div>
+                                    }.into_any()
+                                }}
 
                                 // Save controls
                                 <div class="flex items-center gap-4">
@@ -988,7 +1086,7 @@ pub fn EditorPage() -> impl IntoView {
                                     let admin = current_user
                                         .and_then(|user| user.get())
                                         .is_some_and(|user| user.is_admin);
-                                    admin.then(|| view! { <AssetPanel set_msg=set_msg /> })
+                                    admin.then(|| view! { <AssetPanel /> })
                                 }}
                                 </fieldset>
                             </div>
@@ -1109,10 +1207,12 @@ fn flatten_nav(items: &[crate::app::NavItem], depth: usize, out: &mut Vec<(Strin
 mod tests {
     use super::*;
     use crate::db::asset_repository::{AssetRepository, ExtractionUpdate};
+    use crate::db::document_revision_repository::{DocumentRevision, DocumentRevisionRepository};
     use crate::db::models::{Asset, Document};
     use crate::db::repository::DocumentRepository;
     use crate::error::AppError;
     use crate::search::client::{SearchDocument, SearchHit, SearchService};
+    use crate::storage::client::StorageClient;
     use crate::test_utils::MockStorage;
     use async_trait::async_trait;
     use chrono::Utc;
@@ -1132,7 +1232,7 @@ mod tests {
             Ok(())
         }
         async fn find_by_slug(&self, _: &str) -> Result<Option<Document>, AppError> {
-            Ok(None)
+            Ok(self.saved.lock().unwrap().clone())
         }
         async fn find_by_slugs(&self, _: &[String]) -> Result<Vec<Document>, AppError> {
             Ok(vec![])
@@ -1282,6 +1382,80 @@ mod tests {
             needs_reindex: false,
             skip_rag: false,
         }
+    }
+
+    /// Revision repo that cannot record a revision.
+    struct FailingRevisionRepo;
+
+    #[async_trait]
+    impl DocumentRevisionRepository for FailingRevisionRepo {
+        async fn next_revision_number(&self, _: &str) -> Result<u64, AppError> {
+            Ok(1)
+        }
+        async fn create(&self, _: DocumentRevision) -> Result<(), AppError> {
+            Err(AppError::Database("simulated create failure".to_string()))
+        }
+        async fn list_slugs(&self) -> Result<Vec<String>, AppError> {
+            unreachable!()
+        }
+        async fn key_is_referenced(&self, _: &str) -> Result<bool, AppError> {
+            unreachable!()
+        }
+        async fn delete(&self, _: &str) -> Result<bool, AppError> {
+            unreachable!()
+        }
+        async fn find_latest(&self, _: &str) -> Result<Option<DocumentRevision>, AppError> {
+            unreachable!()
+        }
+        async fn list_by_slug(&self, _: &str) -> Result<Vec<DocumentRevision>, AppError> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn save_refuses_to_overwrite_a_body_it_cannot_archive() {
+        let doc_repo = CapturingDocumentRepo::default();
+        *doc_repo.saved.lock().unwrap() = Some(make_doc());
+        let storage = MockStorage::new();
+        storage
+            .put_object("docs/guide.md", b"| a |\n|---|".to_vec())
+            .await
+            .unwrap();
+        let save = |content: &str| {
+            save_editor_page(
+                &doc_repo,
+                &StubAssetRepo {
+                    fail_set_references: false,
+                },
+                &FailingRevisionRepo,
+                10,
+                None,
+                None,
+                None,
+                &storage,
+                "writer",
+                EditorPageInput {
+                    slug: "guide".into(),
+                    title: "New title".into(),
+                    content: content.into(),
+                    access_level: "public".into(),
+                    parent_slug: None,
+                    order: 0,
+                },
+            )
+        };
+
+        let error = save("<p>a</p>").await.unwrap_err();
+        assert!(error.to_string().contains("could not be archived"));
+        let body = storage.get_object("docs/guide.md").await.unwrap().unwrap();
+        assert_eq!(body, b"| a |\n|---|");
+        assert_eq!(
+            doc_repo.saved.lock().unwrap().as_ref().unwrap().title,
+            "Guide"
+        );
+
+        // The same body needs no history.
+        save("| a |\n|---|").await.unwrap();
     }
 
     #[tokio::test]

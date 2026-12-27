@@ -1,18 +1,109 @@
 /*
- * Editor asset management — JS helpers for file upload and image insertion.
- * Called from Leptos/WASM via wasm_bindgen bindings.
+ * Editor helpers — what the visual editor can keep of a page, file upload and
+ * image insertion. Called from Leptos/WASM via wasm_bindgen bindings.
  */
+import { create, destroy, getHTML } from "/js/tiptap.js";
 
 /**
- * Insert an image into the TipTap editor using the global editor registry.
+ * Whether the visual editor would give a page back whole. TipTap silently drops
+ * whatever it has no extension for (tables, task lists, diagrams, …), so the
+ * page is run through it and compared instead of checked against a list.
+ *
+ * @param {string} html - The page as rendered for the editor
+ * @returns {boolean}
  */
-function _insertImage(editorId, src, alt, title) {
+export function visualEditorKeeps(html) {
+    const host = document.createElement("div");
+    host.id = "lekton-editor-check";
+    host.hidden = true;
+    document.body.append(host);
+    try {
+        create(host.id, html, false, () => {}, () => {});
+        return _outline(getHTML(host.id)) === _outline(html);
+    } catch (e) {
+        console.error("Could not check the page against the visual editor:", e);
+        return false;
+    } finally {
+        destroy(host.id);
+        host.remove();
+    }
+}
+
+/** Elements TipTap writes under another name. */
+const _SAME = { B: "STRONG", I: "EM", DEL: "S", STRIKE: "S" };
+
+/**
+ * A page as its pieces of text, and its elements without any, each with the
+ * elements around it. Spacing, wrappers without attributes and what the server
+ * adds by itself are left out, since losing them changes nothing.
+ */
+function _outline(html) {
+    const pieces = [];
+    const add = (around, text) => {
+        const key = [...around].sort().join("|");
+        const last = pieces.at(-1);
+        if (text && last?.text && last.key === key) last.text += text;
+        else pieces.push({ key, text });
+    };
+    // Returns whether it added anything.
+    const walk = (node, around, inCode) => {
+        if (node.nodeType !== Node.ELEMENT_NODE) {
+            const text = inCode ? node.data : node.data.replace(/\s+/g, "");
+            const isComment = node.nodeType === Node.COMMENT_NODE;
+            if (text) add(isComment ? [...around, "comment"] : around, text);
+            return !!text;
+        }
+        const name = _SAME[node.nodeName] ?? node.nodeName;
+        const attributes = [...node.attributes]
+            .filter((a) => !["rel", "target"].includes(a.name))
+            .filter((a) => !(a.name === "id" && /^H\d$/.test(name) && a.value === _headingId(node)))
+            .map((a) => `${a.name}=${a.value}`)
+            .sort();
+        const skipped = !attributes.length && ["P", "DIV", "SPAN"].includes(name);
+        const inside = skipped ? around : [...around, [name, ...attributes].join(" ")];
+        let filled = false;
+        for (const child of node.childNodes) {
+            filled = walk(child, inside, inCode || name === "PRE") || filled;
+        }
+        if (!filled && !skipped) add(inside, "");
+        return filled || !skipped;
+    };
+    for (const node of new DOMParser().parseFromString(html, "text/html").body.childNodes) {
+        walk(node, [], false);
+    }
+    return JSON.stringify(pieces);
+}
+
+/** The id the server gives a heading by itself (`slugify` in markdown.rs). */
+function _headingId(heading) {
+    return heading.textContent
+        .replace(/[&<>]/g, (c) => ({ "&": "-amp-", "<": "-lt-", ">": "-gt-" })[c])
+        .toLowerCase()
+        .split(/[^\p{Alphabetic}\p{N}]+/u)
+        .filter(Boolean)
+        .join("-");
+}
+
+/**
+ * Insert an image at the cursor: as Markdown when the page is edited as source,
+ * otherwise in the TipTap editor, through the global editor registry.
+ */
+export function insertImage(editorId, src, name) {
+    const field = document.getElementById(editorId);
+    if (field instanceof HTMLTextAreaElement) {
+        const alt = name.replace(/[\\[\]]/g, "\\$&");
+        const target = /[\s()]/.test(src) ? `<${src}>` : src;
+        field.setRangeText(`![${alt}](${target})`, field.selectionStart, field.selectionEnd, "end");
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        field.focus();
+        return;
+    }
     const entry = window._leptosTiptapEditors.get(editorId);
     if (!entry || !entry.editor) {
         console.error("Editor not found:", editorId);
         return;
     }
-    entry.editor.chain().focus().setImage({ src, alt, title }).run();
+    entry.editor.chain().focus().setImage({ src, alt: name, title: name }).run();
     if (entry.onSelection) {
         const state = _getSelectionState(entry.editor);
         entry.onSelection(state);
@@ -46,9 +137,9 @@ function _getSelectionState(editor) {
 
 /**
  * Opens a file picker for images, uploads the selected file to the asset registry,
- * and inserts the image into the TipTap editor.
+ * and inserts the image into the page.
  *
- * @param {string} editorId - The TipTap editor instance ID
+ * @param {string} editorId - The id of the page's editor
  * @returns {Promise<string|null>} The asset URL, or null if cancelled
  */
 export async function uploadAndInsertImage(editorId) {
@@ -81,7 +172,7 @@ export async function uploadAndInsertImage(editorId) {
                 }
 
                 const data = await resp.json();
-                _insertImage(editorId, data.url, file.name, file.name);
+                insertImage(editorId, data.url, file.name);
                 resolve(data.url);
             } catch (e) {
                 console.error("Upload error:", e);

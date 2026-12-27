@@ -71,7 +71,7 @@ fn save(slug: &str, level: &str) -> SaveDocContent {
     SaveDocContent {
         slug: slug.into(),
         title: format!("Page {slug}"),
-        html_content: "<p>Body</p>".into(),
+        content: "<p>Body</p>".into(),
         access_level: level.into(),
         parent_slug: None,
         order: 0,

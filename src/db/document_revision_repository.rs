@@ -22,7 +22,8 @@ pub struct DocumentRevision {
     /// Format: `docs/history/{slug_escaped}/{revision}.md` — the S3 layout is
     /// unchanged by the rename, so stored objects keep resolving.
     pub s3_key: String,
-    /// Who triggered this revision (token name or "legacy").
+    /// Who triggered this revision (token name or "legacy"; the user id for a
+    /// save from the editor).
     pub updated_by: String,
     /// When this revision was created.
     #[serde(with = "crate::db::bson_datetime")]

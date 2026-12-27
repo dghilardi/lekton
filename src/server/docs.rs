@@ -152,7 +152,8 @@ pub async fn get_doc_html(
             siblings: &siblings,
         };
         let html = render_web_html(&raw, &ctx);
-        (html, extract_headings(&raw), None)
+        let headings = extract_headings(&html);
+        (html, headings, None)
     };
 
     let kind = if is_upload_doc {

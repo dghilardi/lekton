@@ -485,7 +485,10 @@ The count is a preview; concurrent edits may change it before the sweep runs.
 Pruning removes each Mongo row first and then its S3 object, preserving objects
 still referenced by other revisions (legacy escaped slug keys can collide). Failures are logged
 and never fail ingestion; S3 failures leave orphan objects visible in the report.
-Editor saves currently do not create historical revisions.
+A save from the web editor archives the body it replaces in the same way, but is
+refused when that body cannot be read or archived. The portal has no page to browse
+or restore revisions: read the old body from S3, at the `s3_key` of its row in the
+`document_revisions` collection.
 
 Before upgrading, back up MongoDB if legacy permission grants must be retained: migration
 `023` permanently drops the unused `user_permissions` collection. No application code

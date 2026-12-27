@@ -5,6 +5,28 @@ use crate::app::{doc_is_accessible, AppState};
 #[cfg(feature = "ssr")]
 use crate::server::request_document_visibility;
 
+/// Slug of the document shown on `/`. It is an ordinary page otherwise, so
+/// access levels, releases, the web editor and lekton-sync apply unchanged.
+pub const HOME_SLUG: &str = "home";
+
+/// The portal's own home page, when there is one the reader can open.
+#[server(GetHomePage, "/api")]
+pub async fn get_home_page(pins: Option<Vec<String>>) -> Result<Option<String>, ServerFnError> {
+    let state = expect_context::<AppState>();
+    let versions = state
+        .document_repo
+        .find_all_by_slug(HOME_SLUG)
+        .await
+        .map_err(|e| ServerFnError::new(e.to_string()))?;
+    // `get_doc_html` would list every page to build a section landing instead.
+    if versions.is_empty() {
+        return Ok(None);
+    }
+    Ok(get_doc_html(HOME_SLUG.to_string(), pins)
+        .await?
+        .map(|page| page.html))
+}
+
 #[server(GetDocHtml, "/api")]
 pub async fn get_doc_html(
     slug: String,

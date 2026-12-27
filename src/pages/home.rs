@@ -1,6 +1,7 @@
 use leptos::prelude::*;
 
 use crate::app::NavItem;
+use crate::components::MarkdownContent;
 
 fn first_doc_href(items: &[NavItem]) -> Option<String> {
     for item in items {
@@ -59,11 +60,63 @@ fn get_started_href(items: &[NavItem]) -> Option<String> {
         .or_else(|| first_doc_href(items))
 }
 
-/// Home page component.
+/// How many pages a section card lists.
+const MAX_SECTION_LINKS: usize = 6;
+
+/// The pages a section card lists, subsections first, and how many are left
+/// for its "+N more" link, which takes the place of the last one.
+fn section_links(children: Vec<NavItem>) -> (Vec<NavItem>, usize) {
+    let mut links = crate::components::sections_first(children);
+    let more = if links.len() > MAX_SECTION_LINKS {
+        links.split_off(MAX_SECTION_LINKS - 1).len()
+    } else {
+        0
+    };
+    (links, more)
+}
+
+/// Home page: the portal's own `home` document when the reader can open it, a
+/// standard welcome otherwise, above the sections they can browse.
 #[component]
 pub fn HomePage() -> impl IntoView {
-    // The landing page follows the URL's release pins like the rest of the
-    // shell, through the layout's shared navigation.
+    let home_page =
+        crate::components::reader_resource(crate::components::active_release_pin_values, |pins| {
+            crate::app::get_home_page(Some(pins))
+        });
+    // Follows the URL's release pins like the rest of the shell, through the
+    // layout's shared navigation.
+    let navigation = crate::components::use_navigation();
+    let auth_resolved = expect_context::<crate::app::AuthResolved>().0;
+    let loading = || {
+        view! {
+            <div class="flex justify-center py-12">
+                <span class="loading loading-spinner loading-lg"></span>
+            </div>
+        }
+    };
+
+    view! {
+        <Suspense fallback=loading>
+            {move || home_page.get().map(|page| match page {
+                Ok(Some(html)) => view! {
+                    <article class="prose prose-lg max-w-4xl">
+                        <MarkdownContent html=html />
+                    </article>
+                }.into_any(),
+                // An expired session is being renewed: a welcome shown now would
+                // be replaced by the portal's own page a moment later.
+                Err(_) if !auth_resolved.get() => loading().into_any(),
+                _ => view! { <Welcome /> }.into_any(),
+            })}
+            {move || navigation.get().and_then(Result::ok).map(|items| view! { <Sections items=items /> })}
+        </Suspense>
+    }
+}
+
+/// The standard header, for portals without a `home` document and for readers
+/// who cannot open it.
+#[component]
+fn Welcome() -> impl IntoView {
     let navigation_resource = crate::components::use_navigation();
     let current_user = expect_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
     let schema_registry_enabled = crate::app::use_feature(|f| f.schema_registry);
@@ -90,14 +143,13 @@ pub fn HomePage() -> impl IntoView {
     });
 
     view! {
-        <div class="hero py-16 md:py-24">
+        <div class="hero py-4 md:py-6">
             <div class="hero-content text-center">
                 <div class="max-w-2xl">
                     <h1 class="text-5xl font-bold text-balance">"Welcome to Lekton"</h1>
                     <p class="py-6 text-lg text-base-content/70 text-pretty">
                         "Your dynamic Internal Developer Portal. Search documentation, explore API schemas, and collaborate — all in one place."
                     </p>
-                    <Suspense fallback=|| view! { <span class="btn btn-primary btn-lg" aria-disabled="true">"Get Started"</span> }>
                     <div class="flex flex-wrap gap-4 justify-center">
                         <a href=move || get_started_action.get().0 aria-disabled=move || get_started_action.get().0.is_none().to_string() class="btn btn-primary btn-lg">
                             {move || get_started_action.get().1}
@@ -108,58 +160,63 @@ pub fn HomePage() -> impl IntoView {
                             </a>
                         </Show>
                     </div>
-                    </Suspense>
                 </div>
             </div>
-        </div>
-
-        // Feature cards
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <FeatureCard
-                title="Dynamic Docs"
-                description="CI/CD integration for live documentation updates. No rebuilds needed."
-                icon_path="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-            />
-            <FeatureCard
-                title="Granular RBAC"
-                description="Role-based access control ensures sensitive docs are only visible to authorized users."
-                icon_path="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"
-            />
-            <FeatureCard
-                title="Schema Registry"
-                description="Unified OpenAPI, AsyncAPI, and JSON Schema viewer with versioning."
-                icon_path="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"
-            />
         </div>
     }
 }
 
-/// A feature card component for the home page. Static and informational — no
-/// hover affordance, since the card is not a link.
+/// The sections the reader can open, each with its first pages.
 #[component]
-fn FeatureCard(
-    title: &'static str,
-    description: &'static str,
-    icon_path: &'static str,
-) -> impl IntoView {
+fn Sections(items: Vec<NavItem>) -> impl IntoView {
+    let sections: Vec<_> = items
+        .into_iter()
+        .filter(|item| !item.children.is_empty())
+        .collect();
+    (!sections.is_empty()).then(|| view! {
+        <section class="mt-10">
+            <h2 class="mb-4 text-xl font-semibold">"Browse by section"</h2>
+            <ul role="list" class="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
+                {sections.into_iter().map(|section| view! { <SectionCard section=section /> }).collect::<Vec<_>>()}
+            </ul>
+        </section>
+    })
+}
+
+#[component]
+fn SectionCard(section: NavItem) -> impl IntoView {
+    let doc_href = |slug: &str| crate::components::pinned_doc_href(&format!("/docs/{slug}"));
+    let href = doc_href(&section.slug);
+    let title = section.title;
+    let (links, more) = section_links(section.children);
+    let link_class = "block py-2 md:py-1 text-base-content/80 hover:text-primary transition-colors";
     view! {
-        <div class="card bg-base-100 shadow-sm border border-base-200">
-            <div class="card-body items-center text-center gap-3">
-                <div class="p-3 bg-primary/10 rounded-2xl text-primary">
-                    <svg class="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d=icon_path></path>
-                    </svg>
-                </div>
-                <h2 class="card-title">{title}</h2>
-                <p class="text-base-content/70">{description}</p>
+        <li class="card bg-base-100 shadow-sm border border-base-200">
+            <div class="card-body gap-2 p-5 wrap-anywhere">
+                <h3 class="text-lg font-semibold leading-snug">
+                    <a href=href.clone() class="hover:text-primary transition-colors">{title.clone()}</a>
+                </h3>
+                <ul role="list" class="text-sm">
+                    {links.into_iter().map(|link| view! {
+                        <li><a href=doc_href(&link.slug) class=link_class>{link.title}</a></li>
+                    }).collect::<Vec<_>>()}
+                    {(more > 0).then(|| view! {
+                        <li>
+                            <a href=href class=link_class>
+                                {format!("+{more} more")}
+                                <span class="sr-only">{format!(" in {title}")}</span>
+                            </a>
+                        </li>
+                    })}
+                </ul>
             </div>
-        </div>
+        </li>
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{first_doc_href, get_started_href};
+    use super::{first_doc_href, get_started_href, section_links};
     use crate::app::NavItem;
 
     fn item(slug: &str, title: &str, children: Vec<NavItem>) -> NavItem {
@@ -212,6 +269,23 @@ mod tests {
 
         let items = vec![item("policy", "Policy", vec![]), item("faq", "FAQ", vec![])];
         assert_eq!(get_started_href(&items).as_deref(), Some("/docs/policy"));
+    }
+
+    #[test]
+    fn a_section_card_lists_subsections_first_and_counts_the_rest() {
+        let page = |n: usize| item(&format!("api/page-{n}"), "Page", vec![]);
+        let slugs = |links: &[NavItem]| links.iter().map(|l| l.slug.clone()).collect::<Vec<_>>();
+
+        let guides = item("api/guides", "Guides", vec![page(9)]);
+        let (links, more) = section_links(vec![page(1), guides, page(2)]);
+        assert_eq!(slugs(&links), ["api/guides", "api/page-1", "api/page-2"]);
+        assert_eq!(more, 0);
+
+        // "+N more" takes a row of its own, so it never stands for one page.
+        for (total, shown, left) in [(6, 6, 0), (7, 5, 2), (30, 5, 25)] {
+            let (links, more) = section_links((0..total).map(page).collect());
+            assert_eq!((links.len(), more), (shown, left), "{total} pages");
+        }
     }
 
     #[test]

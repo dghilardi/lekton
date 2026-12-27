@@ -1,4 +1,34 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type APIRequestContext } from '@playwright/test';
+
+const SERVICE_TOKEN = process.env.LKN__AUTH__SERVICE_TOKEN || 'test-token';
+const SOURCE = 'e2e-home';
+
+async function ingest(request: APIRequestContext, slug: string, title: string, accessLevel: string) {
+  const response = await request.post('/api/v1/ingest', {
+    data: {
+      service_token: SERVICE_TOKEN,
+      slug,
+      source_path: `${slug}.md`,
+      source_id: SOURCE,
+      title,
+      content: `# ${title}\n\nStart from the [onboarding guide](/docs/getting-started).`,
+      access_level: accessLevel,
+      service_owner: 'e2e-tests',
+      tags: ['e2e'],
+      order: 0,
+      is_hidden: false,
+      parent_slug: null,
+    },
+  });
+  expect(response.ok(), await response.text()).toBeTruthy();
+}
+
+async function archivePages(request: APIRequestContext) {
+  const response = await request.post('/api/v1/sync', {
+    data: { service_token: SERVICE_TOKEN, source_id: SOURCE, documents: [], archive_missing: true },
+  });
+  expect(response.ok(), await response.text()).toBeTruthy();
+}
 
 test.describe('Home page', () => {
   test('loads and shows document list in navigation', async ({ page }) => {
@@ -28,5 +58,53 @@ test.describe('Home page', () => {
     await expect(page.locator('text=Getting Started').first()).toBeVisible();
     // Internal docs should NOT be visible (requires auth)
     await expect(page.locator('text=Internal Processes')).not.toBeVisible();
+  });
+
+  test('sections list only the pages the reader can open', async ({ page, request }) => {
+    const title = `Internal Endpoints ${Date.now()}`;
+    await ingest(request, 'api-docs/e2e-internal-endpoints', title, 'internal');
+    const card = page.locator('main li', { has: page.getByRole('heading', { name: 'API Documentation' }) });
+    try {
+      await page.goto('/');
+      await expect(card.getByRole('link', { name: 'Authentication API' })).toHaveAttribute('href', '/docs/api-docs/authentication');
+      await expect(card.getByRole('link', { name: title })).toHaveCount(0);
+
+      expect((await page.request.post('/api/auth/login', { data: { username: 'admin', password: 'admin' } })).ok()).toBeTruthy();
+      await page.goto('/');
+      await expect(card.getByRole('link', { name: title })).toBeVisible();
+    } finally {
+      await archivePages(request);
+    }
+  });
+
+  test('the `home` page takes the place of the welcome for readers who can open it', async ({ page, request }) => {
+    const title = `Team Portal ${Date.now()}`;
+    await ingest(request, 'home', title, 'loggeduser');
+    const heading = page.locator('main').getByRole('heading', { level: 1 });
+    try {
+      await page.goto('/');
+      await expect(heading).toHaveText('Welcome to Lekton');
+
+      expect((await page.request.post('/api/auth/login', { data: { username: 'demo', password: 'demo' } })).ok()).toBeTruthy();
+      await page.goto('/');
+      await expect(heading).toHaveText(title);
+      await expect(page.locator('main').getByRole('link', { name: 'onboarding guide' })).toHaveAttribute('href', '/docs/getting-started');
+      await expect(page.getByRole('heading', { name: 'Browse by section' })).toBeVisible();
+      // It is the home page, not one more entry of the menus.
+      await expect(page.locator(`nav a, header a`, { hasText: title })).toHaveCount(0);
+
+      // While an expired session is renewed, the welcome must not flash first.
+      const session = (await page.context().cookies()).find(c => c.name === 'lekton_demo_user')!;
+      await page.context().clearCookies({ name: 'lekton_demo_user' });
+      expect(await (await page.request.get('/')).text()).not.toContain('Welcome to Lekton');
+      await page.route('**/auth/refresh', async route => {
+        await page.context().addCookies([session]);
+        await route.fulfill({ status: 200, json: {} });
+      });
+      await page.goto('/');
+      await expect(heading).toHaveText(title, { timeout: 20_000 });
+    } finally {
+      await archivePages(request);
+    }
   });
 });

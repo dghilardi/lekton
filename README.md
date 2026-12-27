@@ -367,6 +367,15 @@ Common variables:
 
 Lekton is designed to be **highly customizable without recompilation**. Change colors, fonts, spacing, and more by simply editing a CSS file.
 
+### Home Page
+
+A page with the slug `home` becomes the portal's home page, above the list of sections the reader can open. Write it like any other page:
+
+- **Git:** set `lekton-import: true` and `slug: home` in the front matter and publish it with `lekton-sync` from a source without a `slug_prefix`. A scoped service token needs the `home` scope.
+- **Web editor:** open `/edit/home`. A page created there can be rewritten but not archived yet.
+
+Its `access_level` decides who sees it; other readers get the standard welcome. Link to pages as `/docs/<slug>`. Links are not filtered by access: a reader without access to the target sees the link, then "Page not found".
+
 ### Runtime Style Injection
 
 Edit `public/custom.css` to override any styles. This file is loaded after the main stylesheet, so your overrides take precedence:

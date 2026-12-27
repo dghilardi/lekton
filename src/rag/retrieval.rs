@@ -13,8 +13,9 @@ use crate::config::RagConfig;
 use crate::db::chat_models::plain_text_line;
 use crate::error::AppError;
 use crate::rag::embedding::EmbeddingService;
+use crate::rag::hybrid::LexicalSearch;
 use crate::rag::reranker::Reranker;
-use crate::rag::vectorstore::{SourceKind, VectorSearchResult, VectorStore};
+use crate::rag::vectorstore::{SearchFilter, SourceKind, VectorSearchResult, VectorStore};
 use crate::search::attachment_search::AttachmentSearchService;
 use crate::search::client::SearchService;
 
@@ -34,6 +35,10 @@ pub enum RetrievalMode {
     Full,
     /// Vector search only: no rewriter, analyzer, HyDE, lexical search or reranker.
     Thrifty,
+    /// Every configured step but lexical search.
+    Semantic,
+    /// Only passages with the exact words, in the order of the search index.
+    Lexical,
 }
 
 impl RetrievalMode {
@@ -46,12 +51,12 @@ impl RetrievalMode {
 pub struct RetrievalEngine {
     embedding: Arc<dyn EmbeddingService>,
     vectorstore: Arc<dyn VectorStore>,
-    expand_to_parent: bool,
     retrieval_candidate_limit: usize,
-    /// Optional Meilisearch service used for hybrid search (RRF). `None` when
-    /// hybrid search is disabled or Meilisearch is not configured.
+    /// Whether [`RetrievalMode::Full`] adds lexical search.
+    hybrid: bool,
+    /// Meilisearch, for hybrid and lexical search. `None` when not configured.
     search_service: Option<Arc<dyn SearchService>>,
-    /// Lexical search over attachment pages for the hybrid branch. `None` when
+    /// Lexical search over attachment pages. `None` when
     /// attachments are excluded from retrieval or not searchable.
     attachment_search: Option<Arc<dyn AttachmentSearchService>>,
     /// Optional cross-encoder reranker applied after retrieval. `None` when
@@ -82,7 +87,7 @@ impl RetrievalEngine {
         reranker: Option<Arc<dyn Reranker>>,
         include_attachments: bool,
     ) -> Self {
-        let search_service = if config.hybrid_search_enabled {
+        if config.hybrid_search_enabled {
             if search_service.is_some() {
                 tracing::info!("RAG hybrid search (RRF) enabled");
             } else {
@@ -91,10 +96,7 @@ impl RetrievalEngine {
                      falling back to vector-only retrieval"
                 );
             }
-            search_service
-        } else {
-            None
-        };
+        }
         if reranker.is_some() {
             tracing::info!("RAG cross-encoder reranker enabled");
         }
@@ -102,8 +104,8 @@ impl RetrievalEngine {
         Self {
             embedding,
             vectorstore,
-            expand_to_parent: config.expand_to_parent,
             retrieval_candidate_limit: config.retrieval_candidate_limit,
+            hybrid: config.hybrid_search_enabled,
             search_service,
             attachment_search: attachment_search.filter(|_| include_attachments),
             reranker,
@@ -123,9 +125,25 @@ impl RetrievalEngine {
         queries_to_embed: Vec<String>,
         limit: usize,
         mode: RetrievalMode,
+        filter: &SearchFilter,
     ) -> Result<SearchOutput, AppError> {
         let key = user_ctx.usage_key();
         let question = queries.first().cloned().unwrap_or_default();
+        let exact = mode == RetrievalMode::Lexical;
+        if exact && self.search_service.is_none() {
+            return Err(AppError::BadRequest(
+                "Lexical search is not available: this portal has no search index".into(),
+            ));
+        }
+        let mut filter = filter.clone();
+        if !self.include_attachments {
+            if filter.source_kind == Some(SourceKind::Attachment) {
+                return Err(AppError::BadRequest(
+                    "Attachments are not indexed on this portal".into(),
+                ));
+            }
+            filter.source_kind = Some(SourceKind::Document);
+        }
 
         // Embed all queries in a single batched call.
         let (allowed_levels, include_draft) = user_ctx.document_visibility();
@@ -161,8 +179,14 @@ impl RetrievalEngine {
             ));
         }
 
-        let reranker = self.reranker.as_deref().filter(|_| !mode.is_thrifty());
-        let hybrid = self.search_service.as_ref().filter(|_| !mode.is_thrifty());
+        let reranker = self
+            .reranker
+            .as_deref()
+            .filter(|_| !mode.is_thrifty() && !exact);
+        let hybrid = self
+            .search_service
+            .as_deref()
+            .filter(|_| self.hybrid && mode == RetrievalMode::Full);
         // MCP callers choose their own limit, which can exceed the configured pool.
         let candidate_limit = self.retrieval_candidate_limit.max(limit);
         let vector_limit = if reranker.is_some() {
@@ -192,32 +216,45 @@ impl RetrievalEngine {
         // Lexical discovery independently resolves relevant, visible passages
         // from its documents and attachment pages, even when global vector search
         // missed them.
-        let vector_searches = all_vectors.iter().cloned().map(|vector| {
+        let vectors_to_search = if exact { &[][..] } else { &all_vectors[..] };
+        let vector_searches = vectors_to_search.iter().cloned().map(|vector| {
             self.vectorstore.search(
                 vector,
                 vector_limit,
                 allowed_levels.as_deref(),
                 include_draft,
+                &filter,
             )
         });
+        let documents_only = filter.source_id.is_some()
+            || filter.slug_prefix.is_some()
+            || filter.source_kind == Some(SourceKind::Document);
+        let lexical = LexicalSearch {
+            documents: self
+                .search_service
+                .as_deref()
+                .filter(|_| filter.source_kind != Some(SourceKind::Attachment)),
+            attachments: self
+                .attachment_search
+                .as_deref()
+                .filter(|_| !documents_only),
+            store: self.vectorstore.as_ref(),
+            levels: allowed_levels.as_deref(),
+            include_draft,
+            filter: &filter,
+        };
         let lexical_search = async {
-            if let Some(search) = hybrid {
-                super::hybrid::lexical_candidates(
-                    search.as_ref(),
-                    self.attachment_search.as_deref(),
-                    self.vectorstore.as_ref(),
-                    &queries,
-                    &all_vectors,
-                    allowed_levels.as_deref(),
-                    include_draft,
-                )
-                .await
+            if exact {
+                lexical.exact(&question, &all_vectors[0]).await
+            } else if hybrid.is_some() {
+                Ok(lexical.candidates(&queries, &all_vectors).await)
             } else {
-                Vec::new()
+                Ok(Vec::new())
             }
         };
         let (vector_results_nested, lexical_chunks) =
             tokio::join!(futures::future::join_all(vector_searches), lexical_search);
+        let lexical_chunks = lexical_chunks?;
 
         // Collect per-sub-query results, preserving the list structure needed
         // for RRF-based merging with per-sub-query diversity guarantees.
@@ -278,17 +315,13 @@ impl RetrievalEngine {
         })
     }
 
-    /// Replace the passages with the whole sections they come from, when
-    /// `rag.expand_to_parent` is on.
-    pub async fn expand_to_parent(
+    /// Replace the passages with the whole sections they come from. Passages of
+    /// attachments, which have none, stay as they are.
+    pub async fn expand_to_sections(
         &self,
         user_ctx: &UserContext,
         results: Vec<VectorSearchResult>,
     ) -> Result<Vec<VectorSearchResult>, AppError> {
-        if !self.expand_to_parent || results.is_empty() {
-            return Ok(results);
-        }
-
         let (allowed_levels, include_draft) = user_ctx.document_visibility();
         let parents: HashSet<_> = results.iter().filter_map(parent_section).collect();
         tracing::debug!(

@@ -6,8 +6,10 @@ the same reranker fields in its benchmark TOML.
 
 MCP runs the same retrieval as the chat, hybrid search included, without the
 steps that call an LLM (rewriter, analyzer, HyDE): the caller is already an LLM.
-Its `limit` (default 5, max 20) replaces `rag.context_chunk_limit`, and
-`rag.expand_to_parent` does not apply. Each search makes one reranking request.
+Its `limit` (default 5, max 20) replaces `rag.context_chunk_limit`, and its
+`expand_to_section` replaces `rag.expand_to_parent`. Each search makes one
+reranking request, except with `mode: "lexical"`, which keeps the order of the
+search index.
 
 ```sh
 LKN__RAG__RERANKER_VERTEX_PROJECT_ID=my-project
@@ -125,7 +127,9 @@ branch adds at most about 10 seconds to a turn. Failures and timeouts retain the
 other retrieval results; an unavailable lexical branch falls back to vector
 retrieval. Startup creates Qdrant keyword payload indexes on `document_slug` and
 `attachment_key` (a no-op when they exist) so these searches inside one document
-or file stay complete on large collections.
+or file stay complete on large collections. The MCP filters use the same kind of
+index on `tags`, `source_id` and `source_kind`. Filtering by `slug_prefix` needs
+Qdrant 1.19 or later.
 
 Lexical document rank and within-document passage relevance form one passage
 ranking (round-robin first passages across documents before second/third).

@@ -4,6 +4,7 @@ use crate::auth::models::AuthenticatedUser;
 use crate::config::{AppConfig, LlmStepConfig};
 use crate::rag::analyzer::Complexity;
 use crate::rag::embedding::EmbeddingService;
+use crate::rag::hybrid::LexicalSearch;
 use crate::rag::reranker::Reranker;
 use crate::rag::retrieval::{chunk_identity, per_document_cap, select_candidates, select_context};
 use crate::rag::service::AttachmentPage;
@@ -96,7 +97,7 @@ impl VectorStore for TestStore {
         limit: usize,
         levels: Option<&[String]>,
         draft: bool,
-        attachments: bool,
+        filter: &SearchFilter,
     ) -> Result<Vec<VectorSearchResult>, AppError> {
         assert_eq!(limit, super::super::hybrid::PASSAGES_PER_DOCUMENT);
         let levels = levels.expect("lexical passage lookup must retain visibility");
@@ -119,7 +120,10 @@ impl VectorStore for TestStore {
             .get(slug)
             .into_iter()
             .flatten()
-            .filter(|c| attachments || c.source_kind != SourceKind::Attachment)
+            .filter(|c| {
+                filter.source_kind != Some(SourceKind::Document)
+                    || c.source_kind != SourceKind::Attachment
+            })
             .take(limit)
             .cloned()
             .collect())
@@ -131,6 +135,7 @@ impl VectorStore for TestStore {
         page: Option<u32>,
         limit: usize,
         levels: Option<&[String]>,
+        _filter: &SearchFilter,
     ) -> Result<Vec<VectorSearchResult>, AppError> {
         assert!(levels.is_some_and(|levels| levels.iter().any(|l| l == "engineering")));
         let passages = self.pages.get(&(key.into(), page)).cloned();
@@ -154,6 +159,7 @@ impl VectorStore for TestStore {
         limit: usize,
         levels: Option<&[String]>,
         draft: bool,
+        _filter: &SearchFilter,
     ) -> Result<Vec<VectorSearchResult>, AppError> {
         assert_eq!(limit, self.expected_limit);
         let levels = levels.expect("non-admin must retain its visibility filter");
@@ -917,15 +923,15 @@ async fn attachment_page_lookups_are_bounded_and_alternate_with_documents() {
             vec![page_passage(&format!("a{i}"), "manual.pdf", Some(i as u32))],
         );
     }
-    let candidates = super::super::hybrid::lexical_candidates(
-        &search,
-        Some(&attachment_search),
-        &backend,
-        &["question".into()],
-        &[vec![0.0]],
-        Some(&user().document_visibility().0.unwrap()),
-        false,
-    )
+    let candidates = LexicalSearch {
+        documents: Some(&search),
+        attachments: Some(&attachment_search),
+        store: &backend,
+        levels: Some(&user().document_visibility().0.unwrap()),
+        include_draft: false,
+        filter: &SearchFilter::default(),
+    }
+    .candidates(&["question".into()], &[vec![0.0]])
     .await;
     assert_eq!(
         ids(&candidates),
@@ -973,15 +979,15 @@ async fn lexical_queries_preserve_identifiers_and_document_passage_work_is_bound
                 .collect(),
         );
     }
-    let candidates = super::super::hybrid::lexical_candidates(
-        search.as_ref(),
-        None,
-        &backend,
-        &queries,
-        &vec![vec![0.0]; queries.len()],
-        Some(&user().document_visibility().0.unwrap()),
-        false,
-    )
+    let candidates = LexicalSearch {
+        documents: Some(search.as_ref()),
+        attachments: None,
+        store: &backend,
+        levels: Some(&user().document_visibility().0.unwrap()),
+        include_draft: false,
+        filter: &SearchFilter::default(),
+    }
+    .candidates(&queries, &vec![vec![0.0]; queries.len()])
     .await;
     assert_eq!(search.calls.load(std::sync::atomic::Ordering::SeqCst), 5);
     assert_eq!(search.queries.lock().unwrap()[0], query);

@@ -15,7 +15,7 @@ mod rag_integration {
     use lekton::error::AppError;
     use lekton::rag::embedding::EmbeddingService;
     use lekton::rag::service::{DefaultRagService, RagService};
-    use lekton::rag::vectorstore::{QdrantVectorStore, VectorStore};
+    use lekton::rag::vectorstore::{QdrantVectorStore, SearchFilter, VectorStore};
     use lekton::usage::UsageKey;
 
     const DIMENSIONS: u32 = 32;
@@ -106,7 +106,13 @@ mod rag_integration {
             .unwrap();
 
         let results = vectorstore
-            .search(query_vec, 5, Some(&["public".to_string()]), false)
+            .search(
+                query_vec,
+                5,
+                Some(&["public".to_string()]),
+                false,
+                &SearchFilter::default(),
+            )
             .await
             .expect("search failed");
 

@@ -1,7 +1,7 @@
 //! Real Qdrant coverage for the lexical-document passage boundary. No LLM/API credentials.
 #![cfg(feature = "ssr")]
 use lekton::rag::vectorstore::{
-    ChunkPayload, QdrantVectorStore, SourceKind, VectorPoint, VectorStore,
+    ChunkPayload, QdrantVectorStore, SearchFilter, SourceKind, VectorPoint, VectorStore,
 };
 use testcontainers::{
     core::{ContainerPort, Mount, WaitFor},
@@ -130,13 +130,25 @@ async fn lexical_document_passages_are_relevance_ranked_and_visibility_filtered_
     ]);
     store.upsert_chunks(points).await.unwrap();
     let public = vec!["public".into()];
+    let any = SearchFilter::default();
+    let documents = SearchFilter {
+        source_kind: Some(SourceKind::Document),
+        ..Default::default()
+    };
     let global = store
-        .search(vec![1.0, 0.0], 1, Some(&public), false)
+        .search(vec![1.0, 0.0], 1, Some(&public), false, &any)
         .await
         .unwrap();
     assert_eq!(global[0].document_slug, "global-vector");
     let passages = store
-        .search_document_chunks(vec![1.0, 0.0], "lexical", 3, Some(&public), false, false)
+        .search_document_chunks(
+            vec![1.0, 0.0],
+            "lexical",
+            3,
+            Some(&public),
+            false,
+            &documents,
+        )
         .await
         .unwrap();
     assert_eq!(passages.len(), 3);
@@ -150,22 +162,22 @@ async fn lexical_document_passages_are_relevance_ranked_and_visibility_filtered_
         && ![point_id(601), point_id(602), point_id(603)].contains(&c.point_id)));
     assert_eq!(passages[0].section_anchor, "troubleshooting");
     assert!(store
-        .search_document_chunks(vec![1.0, 0.0], "forbidden", 3, Some(&public), false, true)
+        .search_document_chunks(vec![1.0, 0.0], "forbidden", 3, Some(&public), false, &any)
         .await
         .unwrap()
         .is_empty());
     assert!(store
-        .search_document_chunks(vec![1.0, 0.0], "lexical", 3, Some(&[]), true, true)
+        .search_document_chunks(vec![1.0, 0.0], "lexical", 3, Some(&[]), true, &any)
         .await
         .unwrap()
         .is_empty());
     assert!(store
-        .search_document_chunks(vec![1.0, 0.0], "lexical\" OR true", 3, None, true, true)
+        .search_document_chunks(vec![1.0, 0.0], "lexical\" OR true", 3, None, true, &any)
         .await
         .unwrap()
         .is_empty());
     let admin = store
-        .search_document_chunks(vec![1.0, 0.0], "lexical", 3, None, true, true)
+        .search_document_chunks(vec![1.0, 0.0], "lexical", 3, None, true, &any)
         .await
         .unwrap();
     for id in [601, 602, 603] {
@@ -179,7 +191,7 @@ async fn lexical_document_passages_are_relevance_ranked_and_visibility_filtered_
     // Attachment passages are resolved by key and page under the same
     // visibility.
     let page = |page, levels| {
-        store.search_attachment_chunks(vec![1.0, 0.0], "manual.pdf", page, 3, levels)
+        store.search_attachment_chunks(vec![1.0, 0.0], "manual.pdf", page, 3, levels, &any)
     };
     for lookup in [
         page(Some(2), Some(&public[..])),

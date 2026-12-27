@@ -54,8 +54,10 @@ use crate::db::user_prompt_preference_repository::UserPromptPreferenceRepository
 use crate::error::AppError;
 use crate::rag::retrieval::{RetrievalEngine, RetrievalMode};
 use crate::rag::vectorstore::{SearchFilter, SourceKind, VectorSearchResult};
-use crate::rendering::sections::Sections;
+use crate::rendering::sections::{OutlineEntry, Sections};
 use crate::storage::client::StorageClient;
+
+use super::ranking::{method_verbs, most_relevant, QueryWords};
 
 // ── Tool parameter schemas ──────────────────────────────────────────────────
 
@@ -333,7 +335,7 @@ const MAX_INDEX_PAGE: usize = 500;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct SearchSchemasParams {
-    /// Query matched (case-insensitive) against schema name, service owner, and tags.
+    /// Words to find in schema names, tags and service owners.
     pub query: String,
     /// Maximum number of results to return (default: 10, max: 50).
     #[serde(default = "default_prompt_limit")]
@@ -356,7 +358,7 @@ pub struct GetSchemaContentParams {
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct SearchSchemaOperationsParams {
-    /// Query matched (case-insensitive) against endpoint path and summary.
+    /// Words to find in the path, summary and method of an operation.
     pub query: String,
     /// Optional: restrict search to a specific schema name.
     #[serde(default)]
@@ -431,6 +433,123 @@ fn validate_feedback_limits(
         ensure_items_len(name, *len, MAX_FEEDBACK_ITEMS)?;
     }
     Ok(())
+}
+
+// ── Tool results ────────────────────────────────────────────────────────────
+
+/// The structured form of a list (see [`json_result`]).
+#[derive(schemars::JsonSchema)]
+struct Results<T> {
+    #[allow(dead_code)]
+    results: Vec<T>,
+}
+
+fn output_schema<T: schemars::JsonSchema + 'static>() -> Arc<JsonObject> {
+    rmcp::handler::server::tool::schema_for_output::<T>().expect("tool results are JSON objects")
+}
+
+/// One `search_documents` result.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[schemars(inline)]
+struct DocumentHit {
+    /// `document` for a page, `attachment` for a file that pages link.
+    source_kind: &'static str,
+    /// Title of the page, or name of the file.
+    doc_title: String,
+    /// Similarity to the query.
+    score: f32,
+    /// Relevance to the query, where a reranker decides the order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rerank_score: Option<f32>,
+    text: String,
+    /// Pages only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    doc_slug: Option<String>,
+    /// Pages only: the `lekton://docs/` URI of the whole page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resource_uri: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resource_hint: Option<String>,
+    /// Pages only: the headings above the passage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    section_path: Option<Vec<String>>,
+    /// Pages only: the section, for `read_document_section`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    section_anchor: Option<String>,
+    /// Files only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attachment_key: Option<String>,
+    /// Files with pages only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_page: Option<u32>,
+    /// Files only: the `lekton://docs/` URIs of the pages that link the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    referenced_by: Option<Vec<String>>,
+}
+
+impl DocumentHit {
+    fn new(hit: VectorSearchResult, linked_from: &HashMap<String, Vec<String>>) -> Self {
+        let page = hit.source_kind == SourceKind::Document;
+        let resource_uri = page.then(|| document_resource_uri(&hit.document_slug));
+        let linking_pages = hit
+            .attachment_key
+            .as_ref()
+            .and_then(|key| linked_from.get(key));
+        Self {
+            source_kind: hit.source_kind.as_str(),
+            doc_title: hit.document_title,
+            score: hit.score,
+            rerank_score: hit.rerank_score,
+            text: hit.chunk_text,
+            referenced_by: (!page).then(|| linking_pages.cloned().unwrap_or_default()),
+            doc_slug: page.then_some(hit.document_slug),
+            resource_hint: resource_uri
+                .as_ref()
+                .map(|uri| format!("Resource available at {uri}")),
+            resource_uri,
+            section_path: page.then_some(hit.section_path),
+            section_anchor: page.then_some(hit.section_anchor),
+            attachment_key: hit.attachment_key.filter(|_| !page),
+            source_page: hit.source_page.filter(|_| !page),
+        }
+    }
+}
+
+/// The result of `get_document_outline`.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct DocumentOutline {
+    doc_slug: String,
+    /// Characters of the whole page.
+    chars: usize,
+    /// The headings, in page order.
+    outline: Vec<OutlineEntry>,
+}
+
+/// A schema of the registry with the versions the caller can read.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[schemars(inline)]
+struct SchemaEntry {
+    name: String,
+    schema_type: String,
+    service_owner: String,
+    tags: Vec<String>,
+    latest_version: Option<String>,
+    version_count: usize,
+}
+
+/// An API operation, or the use of an AsyncAPI channel.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[schemars(inline)]
+struct SchemaOperation {
+    schema_name: String,
+    schema_type: String,
+    service_owner: String,
+    version: String,
+    /// HTTP method, or AsyncAPI action.
+    method: String,
+    /// Path, or channel name.
+    path: String,
+    summary: Option<String>,
 }
 
 // ── MCP Server ──────────────────────────────────────────────────────────────
@@ -639,40 +758,6 @@ fn document_resource_uri(slug: &str) -> String {
     format!("{DOCS_URI_SCHEME}{slug}")
 }
 
-/// One `search_documents` result. `score` is the similarity to the query and
-/// `rerank_score`, when present, the relevance the order comes from.
-fn search_hit_json(
-    hit: &VectorSearchResult,
-    linked_from: &HashMap<String, Vec<String>>,
-) -> serde_json::Value {
-    let mut json = serde_json::json!({
-        "source_kind": hit.source_kind.as_str(),
-        "doc_title": hit.document_title,
-        "score": hit.score,
-        "text": hit.chunk_text,
-    });
-    if let Some(score) = hit.rerank_score {
-        json["rerank_score"] = score.into();
-    }
-    if hit.source_kind == SourceKind::Attachment {
-        let documents = hit
-            .attachment_key
-            .as_ref()
-            .and_then(|key| linked_from.get(key));
-        json["attachment_key"] = hit.attachment_key.clone().into();
-        json["source_page"] = hit.source_page.into();
-        json["referenced_by"] = documents.cloned().unwrap_or_default().into();
-    } else {
-        let resource_uri = document_resource_uri(&hit.document_slug);
-        json["doc_slug"] = hit.document_slug.clone().into();
-        json["section_path"] = hit.section_path.clone().into();
-        json["section_anchor"] = hit.section_anchor.clone().into();
-        json["resource_hint"] = format!("Resource available at {resource_uri}").into();
-        json["resource_uri"] = resource_uri.into();
-    }
-    json
-}
-
 fn slug_from_docs_uri(uri: &str) -> Result<&str, McpError> {
     let slug = uri.strip_prefix(DOCS_URI_SCHEME).ok_or_else(|| {
         McpError::invalid_params(format!("Unsupported resource URI '{uri}'"), None)
@@ -778,16 +863,6 @@ fn schema_version_summary(v: &SchemaVersion) -> serde_json::Value {
     })
 }
 
-fn endpoint_matches_query(endpoint: &crate::db::models::SchemaEndpoint, query: &str) -> bool {
-    let q = query.to_lowercase();
-    endpoint.path.to_lowercase().contains(&q)
-        || endpoint
-            .summary
-            .as_deref()
-            .map(|s| s.to_lowercase().contains(&q))
-            .unwrap_or(false)
-}
-
 /// A bounded slice of a larger result set plus the metadata a client needs to
 /// page through the rest.
 struct Page<T> {
@@ -812,9 +887,24 @@ fn paginate<T>(items: Vec<T>, offset: usize, limit: usize) -> Page<T> {
     }
 }
 
+/// A tool result as JSON text, which every client reads, and as structured
+/// content, which must be an object: a list becomes its `results`.
+fn json_result(value: &impl serde::Serialize) -> Result<CallToolResult, McpError> {
+    let json_error =
+        |e: serde_json::Error| McpError::internal_error(format!("JSON error: {e}"), None);
+    let text = serde_json::to_string_pretty(value).map_err(json_error)?;
+    let mut structured = serde_json::to_value(value).map_err(json_error)?;
+    if structured.is_array() {
+        structured = serde_json::json!({ "results": structured });
+    }
+    let mut result = CallToolResult::success(vec![Content::text(text)]);
+    result.structured_content = Some(structured);
+    Ok(result)
+}
+
 /// Wrap a page of JSON entries under `field` with a `pagination` object, so the
 /// caller can tell the list was truncated and how to fetch the next window.
-fn paginated_json(field: &str, page: Page<serde_json::Value>) -> serde_json::Value {
+fn paginated_json<T: serde::Serialize>(field: &str, page: Page<T>) -> serde_json::Value {
     serde_json::json!({
         field: page.items,
         "pagination": {
@@ -826,25 +916,18 @@ fn paginated_json(field: &str, page: Page<serde_json::Value>) -> serde_json::Val
     })
 }
 
-fn schema_list_entry(schema: &Schema, visible_versions: &[&SchemaVersion]) -> serde_json::Value {
+fn schema_list_entry(schema: &Schema, visible_versions: &[&SchemaVersion]) -> SchemaEntry {
     let latest =
         crate::db::models::latest_schema_version_refs(visible_versions).map(|v| v.version.clone());
 
-    serde_json::json!({
-        "name": schema.name,
-        "schema_type": schema.schema_type,
-        "service_owner": schema.service_owner,
-        "tags": schema.tags,
-        "latest_version": latest,
-        "version_count": visible_versions.len(),
-    })
-}
-
-fn schema_matches_query(schema: &Schema, query: &str) -> bool {
-    let q = query.to_lowercase();
-    schema.name.to_lowercase().contains(&q)
-        || schema.service_owner.to_lowercase().contains(&q)
-        || schema.tags.iter().any(|t| t.to_lowercase().contains(&q))
+    SchemaEntry {
+        name: schema.name.clone(),
+        schema_type: schema.schema_type.clone(),
+        service_owner: schema.service_owner.clone(),
+        tags: schema.tags.clone(),
+        latest_version: latest,
+        version_count: visible_versions.len(),
+    }
 }
 
 fn feedback_summary_entry(feedback: &DocumentationFeedback) -> serde_json::Value {
@@ -1054,6 +1137,7 @@ impl LektonMcpServer {
     /// Lists all schemas visible to the authenticated user.
     #[tool(
         name = "list_schemas",
+        annotations(read_only_hint = true, open_world_hint = false),
         description = "Returns all schema registry entries visible to the authenticated user. Each entry includes name, type, service owner, tags, available version count, and latest version (the newest stable one when there is one, so a newer beta does not replace it). Supports optional filtering by schema_type, tag, or service_owner."
     )]
     async fn list_schemas(
@@ -1065,7 +1149,7 @@ impl LektonMcpServer {
 
         let schemas = self.schema_repo.list_all().await.map_err(app_err)?;
 
-        let entries: Vec<serde_json::Value> = schemas
+        let entries: Vec<SchemaEntry> = schemas
             .iter()
             .filter_map(|schema| {
                 if let Some(ref t) = params.schema_type {
@@ -1103,16 +1187,15 @@ impl LektonMcpServer {
             .collect();
 
         let page = paginate(entries, params.offset, params.limit.clamp(1, MAX_LIST_PAGE));
-        let json = serde_json::to_string_pretty(&paginated_json("schemas", page))
-            .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
-
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        json_result(&paginated_json("schemas", page))
     }
 
     /// Searches schemas by name, service owner, or tag.
     #[tool(
         name = "search_schemas",
-        description = "Searches the schema registry by matching the query (case-insensitive) against schema name, service owner, and tags. Returns a ranked list of matching schemas visible to the authenticated user."
+        annotations(read_only_hint = true, open_world_hint = false),
+        output_schema = output_schema::<Results<SchemaEntry>>(),
+        description = "Searches the schema registry by the words of the query, in any order, in schema names, tags and service owners. Returns the schemas visible to the authenticated user, most relevant first."
     )]
     async fn search_schemas(
         &self,
@@ -1128,10 +1211,16 @@ impl LektonMcpServer {
 
         let schemas = self.schema_repo.list_all().await.map_err(app_err)?;
 
-        let entries: Vec<serde_json::Value> = schemas
+        let words = QueryWords::new(query);
+        let matches = schemas
             .iter()
-            .filter(|schema| schema_matches_query(schema, query))
             .filter_map(|schema| {
+                let tags = schema.tags.join(" ");
+                let relevance = words.relevance(&[
+                    (&schema.name, 3),
+                    (&tags, 2),
+                    (&schema.service_owner, 1),
+                ])?;
                 let visible: Vec<&SchemaVersion> = schema
                     .versions
                     .iter()
@@ -1140,20 +1229,17 @@ impl LektonMcpServer {
                 if visible.is_empty() {
                     return None;
                 }
-                Some(schema_list_entry(schema, &visible))
+                Some((relevance, schema_list_entry(schema, &visible)))
             })
-            .take(limit)
             .collect();
 
-        let json = serde_json::to_string_pretty(&entries)
-            .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
-
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        json_result(&most_relevant(matches, limit))
     }
 
     /// Returns detailed metadata for a single schema including all visible versions.
     #[tool(
         name = "get_schema_detail",
+        annotations(read_only_hint = true, open_world_hint = false),
         description = "Returns full metadata for a schema by name, including all versions visible to the authenticated user with their status and access level. Use get_schema_content to fetch the actual schema file."
     )]
     async fn get_schema_detail(
@@ -1194,15 +1280,13 @@ impl LektonMcpServer {
             "versions": visible_versions,
         });
 
-        let json = serde_json::to_string_pretty(&output)
-            .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
-
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        json_result(&output)
     }
 
     /// Returns the raw content of a specific schema version.
     #[tool(
         name = "get_schema_content",
+        annotations(read_only_hint = true, open_world_hint = false),
         description = "Fetches the raw OpenAPI/AsyncAPI/JSON Schema content for a specific schema version. Use get_schema_detail first to discover available versions."
     )]
     async fn get_schema_content(
@@ -1299,7 +1383,9 @@ impl LektonMcpServer {
     /// Searches API operations across all schemas by path or summary.
     #[tool(
         name = "search_schema_operations",
-        description = "Searches API operations (OpenAPI paths or AsyncAPI channels) across the schema registry. Matches the query against endpoint path and summary. Optionally restrict search to a specific schema. Returns schema name, version, method, path, and summary for each match."
+        annotations(read_only_hint = true, open_world_hint = false),
+        output_schema = output_schema::<Results<SchemaOperation>>(),
+        description = "Searches API operations (OpenAPI paths or AsyncAPI channels) across the schema registry by the words of the query, in any order, in path, summary and method (\"create payment\" finds POST /payments). Optionally restrict search to a specific schema. Returns schema name, version, method, path, and summary, most relevant first."
     )]
     async fn search_schema_operations(
         &self,
@@ -1315,9 +1401,9 @@ impl LektonMcpServer {
 
         let schemas = self.schema_repo.list_all().await.map_err(app_err)?;
 
-        let mut results: Vec<serde_json::Value> = vec![];
-
-        'outer: for schema in &schemas {
+        let words = QueryWords::new(query);
+        let mut matches = vec![];
+        for schema in &schemas {
             if let Some(ref name_filter) = params.schema_name {
                 if &schema.name != name_filter {
                     continue;
@@ -1329,36 +1415,37 @@ impl LektonMcpServer {
                 .iter()
                 .filter(|v| !v.is_archived && can_read_schema_version(&user_ctx, v))
             {
-                for endpoint in version
-                    .endpoints
-                    .iter()
-                    .filter(|e| endpoint_matches_query(e, query))
-                {
-                    results.push(serde_json::json!({
-                        "schema_name": schema.name,
-                        "schema_type": schema.schema_type,
-                        "service_owner": schema.service_owner,
-                        "version": version.version,
-                        "method": endpoint.method,
-                        "path": endpoint.path,
-                        "summary": endpoint.summary,
-                    }));
-                    if results.len() >= limit {
-                        break 'outer;
-                    }
+                for endpoint in &version.endpoints {
+                    let fields = [
+                        (endpoint.path.as_str(), 4),
+                        (endpoint.summary.as_deref().unwrap_or_default(), 2),
+                        (&endpoint.method, 1),
+                        (method_verbs(&endpoint.method), 1),
+                    ];
+                    let Some(relevance) = words.relevance(&fields) else {
+                        continue;
+                    };
+                    let operation = SchemaOperation {
+                        schema_name: schema.name.clone(),
+                        schema_type: schema.schema_type.clone(),
+                        service_owner: schema.service_owner.clone(),
+                        version: version.version.clone(),
+                        method: endpoint.method.clone(),
+                        path: endpoint.path.clone(),
+                        summary: endpoint.summary.clone(),
+                    };
+                    matches.push((relevance, operation));
                 }
             }
         }
 
-        let json = serde_json::to_string_pretty(&results)
-            .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
-
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        json_result(&most_relevant(matches, limit))
     }
 
     /// Returns a whole document.
     #[tool(
         name = "read_document",
+        annotations(read_only_hint = true, open_world_hint = false),
         description = "Returns the full text of a document, as reading its lekton://docs/ resource does. For a long document, get_document_outline and read_document_section use less context."
     )]
     async fn read_document(
@@ -1377,6 +1464,8 @@ impl LektonMcpServer {
     /// Returns the headings of a document.
     #[tool(
         name = "get_document_outline",
+        annotations(read_only_hint = true, open_world_hint = false),
+        output_schema = output_schema::<DocumentOutline>(),
         description = "Returns the headings of a document in page order, each with its level, title, `section_anchor` and the characters that read_document_section returns for it."
     )]
     async fn get_document_outline(
@@ -1388,20 +1477,17 @@ impl LektonMcpServer {
         let slug = slug_or_docs_uri(&params.slug)?;
         let body = self.read_visible_document(&user_ctx, slug).await?;
 
-        let output = serde_json::json!({
-            "doc_slug": slug,
-            "chars": body.chars().count(),
-            "outline": Sections::parse(body).outline(),
-        });
-        let json = serde_json::to_string_pretty(&output)
-            .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
-
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        json_result(&DocumentOutline {
+            doc_slug: slug.to_string(),
+            chars: body.chars().count(),
+            outline: Sections::parse(body).outline(),
+        })
     }
 
     /// Returns one section of a document.
     #[tool(
         name = "read_document_section",
+        annotations(read_only_hint = true, open_world_hint = false),
         description = "Returns one section of a document with its subsections, by the `section_anchor` of get_document_outline or search_documents. A level 1 heading is usually the page title: it gives only the text before the first level 2 heading. If several headings share the anchor, all their sections are returned."
     )]
     async fn read_document_section(
@@ -1429,6 +1515,7 @@ impl LektonMcpServer {
     /// Returns the document tree visible to the authenticated user.
     #[tool(
         name = "get_index",
+        annotations(read_only_hint = true, open_world_hint = false),
         description = "Legacy helper that returns the tree of available documents with their slugs, titles, hierarchy, and lekton://docs/ resource URIs. Prefer list_resources for native MCP resource discovery."
     )]
     async fn get_index(
@@ -1471,15 +1558,14 @@ impl LektonMcpServer {
             params.offset,
             params.limit.clamp(1, MAX_INDEX_PAGE),
         );
-        let json = serde_json::to_string_pretty(&paginated_json("documents", page))
-            .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
-
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        json_result(&paginated_json("documents", page))
     }
 
     /// Searches the documentation with the retrieval pipeline of the chat.
     #[tool(
         name = "search_documents",
+        annotations(read_only_hint = true, open_world_hint = false),
+        output_schema = output_schema::<Results<DocumentHit>>(),
         description = "Searches the documentation and returns the most relevant passages, best first. Use natural language or exact terms such as names, paths and error codes; `mode` \"lexical\" finds only passages with the exact words. A `document` passage names its section and has the lekton://docs/ `resource_uri` to read the whole page. An `attachment` passage comes from a file: it has the `attachment_key`, the page and, in `referenced_by`, the lekton://docs/ URIs of the pages that link the file."
     )]
     async fn search_documents(
@@ -1544,19 +1630,17 @@ impl LektonMcpServer {
             .attachment_documents(&user_ctx, &results)
             .await
             .map_err(app_err)?;
-        let hits: Vec<serde_json::Value> = results
-            .iter()
-            .map(|hit| search_hit_json(hit, &linked_from))
+        let hits: Vec<DocumentHit> = results
+            .into_iter()
+            .map(|hit| DocumentHit::new(hit, &linked_from))
             .collect();
 
-        let json = serde_json::to_string_pretty(&hits)
-            .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
-
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        json_result(&hits)
     }
 
     #[tool(
         name = "search_documentation_feedback",
+        annotations(read_only_hint = true, open_world_hint = false),
         description = "Searches the documentation feedback registry for similar open missing-info reports or improvement proposals before creating a new one. Returns your own reports plus those you may read with `feedback.read`, globally or on their target source."
     )]
     async fn search_documentation_feedback(
@@ -1634,19 +1718,21 @@ impl LektonMcpServer {
             }
         }
 
-        let json = serde_json::to_string_pretty(
+        json_result(
             &results
                 .iter()
                 .map(feedback_summary_entry)
                 .collect::<Vec<_>>(),
         )
-        .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
-
-        Ok(CallToolResult::success(vec![Content::text(json)]))
     }
 
     #[tool(
         name = "report_missing_documentation",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        ),
         description = "Creates a structured documentation-gap report when required guidance is missing after checking lekton://docs/ resources and search results."
     )]
     async fn report_missing_documentation(
@@ -1730,19 +1816,21 @@ impl LektonMcpServer {
             .await
             .map_err(app_err)?;
 
-        let json = serde_json::to_string_pretty(&serde_json::json!({
+        json_result(&serde_json::json!({
             "id": feedback.id,
             "kind": feedback.kind,
             "status": feedback.status,
             "created_at": feedback.created_at,
         }))
-        .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
-
-        Ok(CallToolResult::success(vec![Content::text(json)]))
     }
 
     #[tool(
         name = "propose_documentation_improvement",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        ),
         description = "Creates a structured proposal to improve documentation discoverability or consolidate fragmented guidance."
     )]
     async fn propose_documentation_improvement(
@@ -1825,19 +1913,17 @@ impl LektonMcpServer {
             .await
             .map_err(app_err)?;
 
-        let json = serde_json::to_string_pretty(&serde_json::json!({
+        json_result(&serde_json::json!({
             "id": feedback.id,
             "kind": feedback.kind,
             "status": feedback.status,
             "created_at": feedback.created_at,
         }))
-        .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
-
-        Ok(CallToolResult::success(vec![Content::text(json)]))
     }
 
     #[tool(
         name = "list_prompts",
+        annotations(read_only_hint = true, open_world_hint = false),
         description = "Returns the visible prompt catalog with prompt slugs, names, descriptions, owners, publication flags, and context metadata."
     )]
     async fn list_prompts(
@@ -1859,14 +1945,12 @@ impl LektonMcpServer {
             .map(prompt_catalog_entry)
             .collect();
 
-        let json = serde_json::to_string_pretty(&entries)
-            .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
-
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        json_result(&entries)
     }
 
     #[tool(
         name = "get_prompt",
+        annotations(read_only_hint = true, open_world_hint = false),
         description = "Retrieves a prompt by slug, including its body, variables, publication flags, and context metadata."
     )]
     async fn get_prompt(
@@ -1907,14 +1991,12 @@ impl LektonMcpServer {
             "prompt_body": blob.prompt_body,
         });
 
-        let json = serde_json::to_string_pretty(&output)
-            .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
-
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        json_result(&output)
     }
 
     #[tool(
         name = "search_prompts",
+        annotations(read_only_hint = true, open_world_hint = false),
         description = "Searches prompt metadata by slug, name, description, tags, or owner. Returns only prompts visible to the authenticated user."
     )]
     async fn search_prompts(
@@ -1938,14 +2020,12 @@ impl LektonMcpServer {
             .map(prompt_catalog_entry)
             .collect();
 
-        let json = serde_json::to_string_pretty(&entries)
-            .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
-
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        json_result(&entries)
     }
 
     #[tool(
         name = "get_context_prompts",
+        annotations(read_only_hint = true, open_world_hint = false),
         description = "Returns the published prompt set that should be included in the authenticated user's context, combining default primary prompts and user favorites."
     )]
     async fn get_context_prompts(
@@ -1975,14 +2055,12 @@ impl LektonMcpServer {
             "warnings": warnings,
         });
 
-        let json = serde_json::to_string_pretty(&output)
-            .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
-
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        json_result(&output)
     }
 
     #[tool(
         name = "list_sources",
+        annotations(read_only_hint = true, open_world_hint = false),
         description = "Lists the documentation import sources with their repository metadata (repo URL, mainline branch, maintainers) and per-source document counts. Requires sources.read globally or on the listed sources. Delegates see external contacts only."
     )]
     async fn list_sources(
@@ -2008,13 +2086,12 @@ impl LektonMcpServer {
         .await
         .map_err(app_err)?;
 
-        let json = serde_json::to_string_pretty(&sources)
-            .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        json_result(&sources)
     }
 
     #[tool(
         name = "list_documentation_feedback",
+        annotations(read_only_hint = true, open_world_hint = false),
         description = "Lists documentation feedback (missing-info reports and improvement proposals), by default the open queue. Each item carries resolved repository targets (repo URL, mainline branch, source file path) for the documents it references, so an agent knows exactly which repository and file to act on, plus its claimant and deliveries. Requires `feedback.read` globally or on the target source. Only authorized deliveries and visible document targets are returned."
     )]
     async fn list_documentation_feedback(
@@ -2145,13 +2222,16 @@ impl LektonMcpServer {
             "page": page.page,
             "per_page": page.per_page,
         });
-        let json = serde_json::to_string_pretty(&output)
-            .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        json_result(&output)
     }
 
     #[tool(
         name = "claim_documentation_feedback",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        ),
         description = "Take an open documentation-feedback item in charge before changing any repository: moves it to `in_progress` with you as the only claimant, so it leaves the open queue. Then call `create_documentation_delivery` once per repository you change, and `submit_documentation_feedback_for_review` when every pull request is open. Requires `feedback.claim` globally or on the source of the item's target document."
     )]
     async fn claim_documentation_feedback(
@@ -2172,6 +2252,11 @@ impl LektonMcpServer {
 
     #[tool(
         name = "create_documentation_delivery",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        ),
         description = "Plan one change of a claimed documentation-feedback item in one repository. Returns a delivery id and the `Lekton-Delivery: lkd_…` commit trailer: put it on its own line in the commit message. When `lekton-sync` uploads that commit the delivery is completed. Only the claimant can call it. Requires `feedback.claim` globally or on both the target source and `source_id`."
     )]
     async fn create_documentation_delivery(
@@ -2224,6 +2309,11 @@ impl LektonMcpServer {
 
     #[tool(
         name = "attach_delivery_pull_request",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        ),
         description = "Record the pull request URL of a pending delivery, for reviewers and audit. Only the claimant can call it."
     )]
     async fn attach_delivery_pull_request(
@@ -2249,6 +2339,11 @@ impl LektonMcpServer {
 
     #[tool(
         name = "cancel_documentation_delivery",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = false
+        ),
         description = "Cancel a pending delivery whose pull request was declined or abandoned. The claimant or an administrator can call it. An item in review is resolved when its remaining deliveries are completed, and goes back to `in_progress` when none remains."
     )]
     async fn cancel_documentation_delivery(
@@ -2272,6 +2367,11 @@ impl LektonMcpServer {
 
     #[tool(
         name = "submit_documentation_feedback_for_review",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        ),
         description = "Declare that every delivery of a claimed documentation-feedback item is planned: moves it to `in_review`. It is resolved once every delivery that is not cancelled is completed. Needs at least one delivery. Only the claimant can call it."
     )]
     async fn submit_documentation_feedback_for_review(
@@ -2292,6 +2392,11 @@ impl LektonMcpServer {
 
     #[tool(
         name = "reopen_stale_documentation_claims",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        ),
         description = "Reopen documentation-feedback items claimed (in_progress or in_review) longer than the given number of hours without being resolved — abandoned deliveries. Clears the claim and cancels pending deliveries so the item returns to the open queue. Requires `feedback.reopen` globally or on the target and every pending delivery source."
     )]
     async fn reopen_stale_documentation_claims(
@@ -2962,6 +3067,44 @@ mod tests {
         ] {
             assert_eq!(FeedbackWriteError::from(error).0, expected);
         }
+    }
+
+    #[test]
+    fn every_tool_says_whether_it_changes_anything() {
+        for tool in LektonMcpServer::tool_router().list_all() {
+            let annotations = tool.annotations.expect("annotations");
+            let writes = feedback_write_action(&tool.name).is_some()
+                || matches!(
+                    &*tool.name,
+                    "report_missing_documentation" | "propose_documentation_improvement"
+                );
+            assert_eq!(annotations.read_only_hint, Some(!writes), "{}", tool.name);
+            assert_eq!(annotations.open_world_hint, Some(false), "{}", tool.name);
+            assert_eq!(
+                annotations.destructive_hint,
+                writes.then_some(tool.name == "cancel_documentation_delivery"),
+                "{}",
+                tool.name
+            );
+        }
+    }
+
+    #[test]
+    fn json_results_are_structured_as_objects() {
+        let list = json_result(&["a", "b"]).unwrap();
+        assert_eq!(
+            list.structured_content,
+            Some(serde_json::json!({ "results": ["a", "b"] }))
+        );
+        // The text stays what it was before structured results.
+        let text = &list.content[0].as_text().unwrap().text;
+        assert_eq!(text, "[\n  \"a\",\n  \"b\"\n]");
+
+        let object = serde_json::json!({ "id": 1 });
+        assert_eq!(
+            json_result(&object).unwrap().structured_content,
+            Some(object)
+        );
     }
 
     #[test]

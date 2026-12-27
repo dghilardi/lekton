@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- MCP tools say whether they only read, so that clients can run those without asking, and return their JSON also as structured content. `search_documents`, `get_document_outline`, `search_schemas` and `search_schema_operations` declare the shape of their results. The text of the results does not change.
+
 - `search_documents` in MCP can be narrowed by tag, source, slug prefix or kind (pages or attached files). `mode: "lexical"` returns only passages with the exact words, such as an error code, and works wherever `features.search` is on. `expand_to_section` returns whole sections. Filtering by slug prefix needs Qdrant 1.19.
 
 - MCP tools to read documents: `read_document` returns a whole page, for clients that do not support resources, `get_document_outline` its headings with the size of each section, and `read_document_section` one section. They follow the same access rules as `lekton://docs/` resources.
@@ -24,6 +26,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- The MCP tools `search_schemas` and `search_schema_operations` find the words of a query in any order and return the best matches first: "create payment" finds `POST /payments`. Before, they looked for the query as one piece of text, in name order.
+
 - The MCP resource list comes in pages of 500 documents. Clients that ignore `nextCursor` see only the first page.
 
 - The MCP tool `search_documents` finds passages the way the chat does: also by exact terms, with reranking, without duplicates and without one page filling the results, when hybrid search and a reranker are configured. With a paid reranker, each search now costs one reranking request. Query embeddings are cached only with `rag.embedding_cache_query` on, as for the chat.
@@ -37,6 +41,8 @@ All notable changes to this project will be documented in this file.
 - The Auditor role can only be granted globally. Lekton refuses new Auditor grants on a source, in user roles and in PAT limits. They never gave access, because audit reads are global. Existing ones stay stored, appear as inactive in the role editor and do not block other role changes for the same user. Creating or deleting an access level no longer removes inactive grants as a side effect.
 
 ### Fixed
+
+- MCP clients that try protocol version `2026-07-28` first are sent back to a version Lekton supports, with HTTP 400. Before, they got an answer they could not use. See [MCP Protocol Versions](docs/operations.md#mcp-protocol-versions).
 
 - `search_documents` returned attachments with an unusable `lekton://docs/` address. They now have `source_kind: "attachment"`, the file key, the page and the readable pages that link the file, in place of `doc_slug` and `resource_uri`. Pages also carry their section. Attachments no longer appear when attachment indexing is off.
 

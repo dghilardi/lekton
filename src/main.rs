@@ -480,6 +480,9 @@ fn mcp_routes(
 
     Router::new()
         .nest_service("/mcp", mcp_service)
+        .layer(axum::middleware::from_fn(
+            lekton::mcp::protocol::refuse_newer_protocol,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             mcp_auth,
             pat_auth_middleware,

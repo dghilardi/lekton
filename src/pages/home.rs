@@ -269,6 +269,7 @@ mod tests {
             title: title.into(),
             parent_slug: slug.rsplit_once('/').map(|(parent, _)| parent.into()),
             order: 0,
+            has_page: true,
             children,
         }
     }
@@ -334,13 +335,7 @@ mod tests {
 
     #[test]
     fn first_doc_href_returns_first_top_level_item() {
-        let items = vec![NavItem {
-            slug: "getting-started".into(),
-            title: "Getting Started".into(),
-            parent_slug: None,
-            order: 0,
-            children: vec![],
-        }];
+        let items = vec![item("getting-started", "Getting Started", vec![])];
 
         assert_eq!(
             first_doc_href(&items).as_deref(),
@@ -350,19 +345,11 @@ mod tests {
 
     #[test]
     fn first_doc_href_descends_into_children() {
-        let items = vec![NavItem {
-            slug: String::new(),
-            title: "Section".into(),
-            parent_slug: None,
-            order: 0,
-            children: vec![NavItem {
-                slug: "guides/intro".into(),
-                title: "Intro".into(),
-                parent_slug: Some("guides".into()),
-                order: 0,
-                children: vec![],
-            }],
-        }];
+        let items = vec![item(
+            "",
+            "Section",
+            vec![item("guides/intro", "Intro", vec![])],
+        )];
 
         assert_eq!(
             first_doc_href(&items).as_deref(),

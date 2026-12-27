@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::app::get_doc_html;
 use crate::auth::refresh_client::with_auth_retry;
 use crate::components::MarkdownContent;
+use crate::rendering::markdown::TocHeading;
 use crate::server::document_upload::archive_document;
 
 const LINK_ICON: &str = "M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1";
@@ -52,12 +53,21 @@ fn CopyLinkButton(
     }
 }
 
+/// Whether the text of a page leaves its title out. Imported pages often have
+/// it only in their metadata. A first heading that repeats it is title enough.
+fn lacks_title(title: &str, html: &str, headings: &[TocHeading]) -> bool {
+    !html.contains("<h1")
+        && headings
+            .first()
+            .is_none_or(|first| !first.text.eq_ignore_ascii_case(title))
+}
+
 /// Data returned for rendering a document page.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DocPageData {
     pub title: String,
     pub html: String,
-    pub headings: Vec<crate::rendering::markdown::TocHeading>,
+    pub headings: Vec<TocHeading>,
     pub last_updated: String,
     pub tags: Vec<String>,
     /// True when the document was created through the admin upload form, so the
@@ -151,7 +161,7 @@ fn Breadcrumbs(slug: String) -> impl IntoView {
 
 /// Table of Contents component for document navigation.
 #[component]
-fn TableOfContents(headings: Vec<crate::rendering::markdown::TocHeading>) -> impl IntoView {
+fn TableOfContents(headings: Vec<TocHeading>) -> impl IntoView {
     if headings.is_empty() {
         return view! {
             <div></div>
@@ -381,8 +391,9 @@ pub fn DocPage() -> impl IntoView {
                                         }).collect::<Vec<_>>()}
                                     </div>
                                 </Show>
-                                // The markdown H1 serves as the page title — no separate h1 here
                                 <article class="prose prose-lg max-w-none">
+                                    {lacks_title(&data.title, &data.html, &data.headings)
+                                        .then(|| view! { <h1>{data.title.clone()}</h1> })}
                                     <MarkdownContent html=data.html />
                                 </article>
                             }.into_any()
@@ -567,5 +578,24 @@ pub fn DocPage() -> impl IntoView {
                 }
             }
         </Show>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_shows_its_title_unless_the_text_already_does() {
+        let heading = |text: &str| TocHeading {
+            level: 2,
+            text: text.into(),
+            id: "id".into(),
+        };
+        let setup = [heading("Setup"), heading("Linux")];
+        assert!(lacks_title("Setup", "<p>Run it.</p>", &[]));
+        assert!(lacks_title("Linux", "<h2 id=\"setup\">Setup</h2>", &setup));
+        assert!(!lacks_title("setup", "<h2 id=\"setup\">Setup</h2>", &setup));
+        assert!(!lacks_title("Guide", "<h1 id=\"setup\">Setup</h1>", &[]));
     }
 }

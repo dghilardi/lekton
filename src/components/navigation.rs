@@ -2,54 +2,113 @@ use leptos::prelude::*;
 
 use crate::app::{get_navigation, NavItem};
 
+/// Slug of the documentation page at a URL path; empty outside `/docs`.
+fn page_slug(pathname: &str) -> &str {
+    pathname.strip_prefix("/docs/").unwrap_or_default()
+}
+
+/// Whether `slug` is this entry or one beneath it.
+fn holds(item: &NavItem, slug: &str) -> bool {
+    item.slug == slug || item.children.iter().any(|child| holds(child, slug))
+}
+
+/// Index of the top-level section whose pages the sidebar lists: the one that
+/// holds the page in the tree, whatever its URL says. A page the tree leaves
+/// out, such as a hidden one, counts as part of its closest listed folder.
+/// `None` for a page with no section around it, or unknown.
+fn section_of(items: &[NavItem], mut slug: &str) -> Option<usize> {
+    let index = loop {
+        match items.iter().position(|item| holds(item, slug)) {
+            Some(index) => break index,
+            None => slug = slug.rsplit_once('/')?.0,
+        }
+    };
+    (!items[index].children.is_empty()).then_some(index)
+}
+
+/// Opens the groups around the current page's entry and brings it into view,
+/// scrolling the sidebar only.
+#[cfg(feature = "hydrate")]
+fn reveal_current_page() {
+    let Some(sidebar) = document().get_element_by_id("portal-navigation") else {
+        return;
+    };
+    let Ok(Some(entry)) = sidebar.query_selector(".lekton-sidebar-link[aria-current]") else {
+        return;
+    };
+    while let Ok(Some(group)) = entry.closest("details:not([open])") {
+        let _ = group.set_attribute("open", "");
+    }
+    let (frame, row) = (
+        sidebar.get_bounding_client_rect(),
+        entry.get_bounding_client_rect(),
+    );
+    if row.top() < frame.top() || row.bottom() > frame.bottom() {
+        let offset = row.top() - frame.top() - frame.height() / 2.0;
+        sidebar.set_scroll_top(sidebar.scroll_top() + offset as i32);
+    }
+}
+
+// The entries take `pathname` from the tree: they render when the navigation
+// resolves, and by then an aborted response may have torn the router down.
+#[component]
+fn PageLink(slug: String, title: String, pathname: Memo<String>) -> impl IntoView {
+    let path = format!("/docs/{slug}");
+    let href = path.clone();
+    let is_current = move || pathname.try_get().is_some_and(|current| current == path);
+    view! {
+        <li>
+            <a
+                href=move || crate::components::pinned_doc_href(&href)
+                aria-current=move || is_current().then_some("page")
+                class="lekton-sidebar-link transition-colors text-sm py-1.5"
+            >
+                {title}
+            </a>
+        </li>
+    }
+}
+
 /// Recursive navigation item component for rendering tree structure.
 #[component]
-pub fn NavigationItem(item: NavItem, #[prop(optional)] level: u32) -> impl IntoView {
-    let has_children = !item.children.is_empty();
-    let slug = item.slug.clone();
-    let children = item.children.clone();
-
-    if has_children {
-        if level >= 3 {
-            view! {
-                <li class="menu-title mt-2 mb-1">{item.title}</li>
-                {children.into_iter().map(|child| {
-                    view! {
-                        <NavigationItem item=child level=level + 1 />
-                    }
-                }).collect::<Vec<_>>()}
-            }
-            .into_any()
-        } else {
-            view! {
-                <li>
-                    <details open=true>
-                        <summary class="transition-colors font-medium text-sm">{item.title}</summary>
-                        <ul class="before:w-[1px] before:bg-base-300 ml-2 border-l border-base-200/50 mt-1">
-                            {children.into_iter().map(|child| {
-                                view! {
-                                    <NavigationItem item=child level=level + 1 />
-                                }
-                            }).collect::<Vec<_>>()}
-                        </ul>
-                    </details>
-                </li>
-            }.into_any()
+fn NavigationItem(
+    item: NavItem,
+    pathname: Memo<String>,
+    #[prop(optional)] level: u32,
+) -> impl IntoView {
+    if item.children.is_empty() {
+        return view! { <PageLink slug=item.slug title=item.title pathname /> }.into_any();
+    }
+    // Only the current page's branch starts open. After that the groups are
+    // the reader's to open and close.
+    let open = holds(
+        &item,
+        page_slug(&pathname.try_get_untracked().unwrap_or_default()),
+    );
+    let pages = view! {
+        // Under its own title: groups often hold another page called "Overview".
+        {item.has_page.then(|| view! {
+            <PageLink slug=item.slug title=item.title.clone() pathname />
+        })}
+        {item.children.into_iter().map(|child| view! {
+            <NavigationItem item=child pathname level=level + 1 />
+        }).collect::<Vec<_>>()}
+    };
+    if level >= 3 {
+        view! {
+            <li class="menu-title mt-2 mb-1">{item.title}</li>
+            {pages}
         }
+        .into_any()
     } else {
-        let location = leptos_router::hooks::use_location();
-        let path = format!("/docs/{}", slug);
-        let href_for_check = path.clone();
-        let is_active = move || location.pathname.get() == href_for_check;
         view! {
             <li>
-                <a
-                    href=move || crate::components::pinned_doc_href(&path)
-                    aria-current=move || if is_active() { Some("page") } else { None }
-                    class="lekton-sidebar-link transition-colors text-sm py-1.5"
-                >
-                    {item.title}
-                </a>
+                <details open=open>
+                    <summary class="transition-colors font-medium text-sm">{item.title}</summary>
+                    <ul class="before:w-[1px] before:bg-base-300 ml-2 border-l border-base-200/50 mt-1">
+                        {pages}
+                    </ul>
+                </details>
             </li>
         }
         .into_any()
@@ -89,8 +148,7 @@ pub fn use_navigation() -> Resource<Result<Vec<NavItem>, ServerFnError>> {
 #[component]
 pub fn NavigationTree() -> impl IntoView {
     let nav_resource = use_navigation();
-
-    let location = leptos_router::hooks::use_location();
+    let pathname = leptos_router::hooks::use_location().pathname;
 
     view! {
         <Suspense fallback=move || view! {
@@ -99,34 +157,30 @@ pub fn NavigationTree() -> impl IntoView {
             {move || {
                 nav_resource.try_get().flatten().map(|result| match result {
                     Ok(items) => {
-                        let path = location.pathname.get();
-                        let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-                        let current_root = if parts.len() >= 2 && parts[0] == "docs" {
-                            parts[1].to_string()
-                        } else {
-                            String::new()
-                        };
-                        // Root-level sections live in the navbar only.
-                        // The sidebar shows the *children* of the selected section.
-                        // If the current page is a leaf (no children) or unknown,
-                        // fall back to showing all top-level items.
-                        let display_items = if current_root.is_empty() {
-                            vec![]
-                        } else {
-                            match items.iter().position(|i| i.slug == current_root) {
-                                Some(idx) if !items[idx].children.is_empty() => {
-                                    items[idx].children.clone()
-                                }
-                                _ => items,
-                            }
-                        };
-                        view! {
-                            {display_items.into_iter().map(|item| {
-                                view! {
-                                    <NavigationItem item=item level=0 />
-                                }
-                            }).collect::<Vec<_>>()}
-                        }.into_any()
+                        let items = StoredValue::new(items);
+                        // Built again only when the section changes, so the
+                        // groups stay as the reader left them between pages.
+                        let section = Memo::new(move |_| {
+                            let current = pathname.try_get().unwrap_or_default();
+                            items.with_value(|items| section_of(items, page_slug(&current)))
+                        });
+                        #[cfg(feature = "hydrate")]
+                        Effect::new(move |_| {
+                            pathname.track();
+                            request_animation_frame(reveal_current_page);
+                        });
+                        // Root-level sections live in the navbar only: the
+                        // sidebar shows the *children* of the current one, or
+                        // every top-level item on a page outside of them all.
+                        (move || {
+                            let entries = items.with_value(|items| match section.get() {
+                                Some(index) => items[index].children.clone(),
+                                None => items.clone(),
+                            });
+                            entries.into_iter().map(|item| view! {
+                                <NavigationItem item pathname />
+                            }).collect::<Vec<_>>()
+                        }).into_any()
                     }
                     Err(e) if crate::auth::refresh_client::is_auth_error(&e) => {
                         let login_href = crate::components::use_login_href();
@@ -142,5 +196,45 @@ pub fn NavigationTree() -> impl IntoView {
                 })
             }}
         </Suspense>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(slug: &str, children: Vec<NavItem>) -> NavItem {
+        NavItem {
+            slug: slug.into(),
+            title: slug.into(),
+            parent_slug: None,
+            order: 0,
+            has_page: true,
+            children,
+        }
+    }
+
+    #[test]
+    fn the_sidebar_section_comes_from_the_tree_not_from_the_url() {
+        let items = [
+            item(
+                "guides",
+                vec![item(
+                    "guides/setup",
+                    vec![item("guides/setup/linux", vec![])],
+                )],
+            ),
+            item("specs", vec![item("guides/setup/protocol", vec![])]),
+            item("faq", vec![]),
+        ];
+        assert_eq!(section_of(&items, "guides"), Some(0));
+        assert_eq!(section_of(&items, "guides/setup/linux"), Some(0));
+        // Filed under Specs, with the address of a guide.
+        assert_eq!(section_of(&items, "guides/setup/protocol"), Some(1));
+        // Missing from the tree: the closest folder that is there.
+        assert_eq!(section_of(&items, "guides/setup/hidden/page"), Some(0));
+        assert_eq!(section_of(&items, "faq"), None);
+        assert_eq!(section_of(&items, "nowhere/page"), None);
+        assert_eq!(section_of(&items, ""), None);
     }
 }

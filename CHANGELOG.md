@@ -40,6 +40,10 @@ All notable changes to this project will be documented in this file.
 
 - The Auditor role can only be granted globally. Lekton refuses new Auditor grants on a source, in user roles and in PAT limits. They never gave access, because audit reads are global. Existing ones stay stored, appear as inactive in the role editor and do not block other role changes for the same user. Creating or deleting an access level no longer removes inactive grants as a side effect.
 
+- The documentation sidebar opens at the current page, with only the groups around it unfolded, and keeps the groups you open or close while you move between the pages of a section. Before, every group was open and each click built the whole list again.
+
+- A group in the documentation sidebar that has a page of its own lists it as its first entry. Before, the sidebar could not open that page.
+
 ### Fixed
 
 - MCP clients that try protocol version `2026-07-28` first are sent back to a version Lekton supports, with HTTP 400. Before, they got an answer they could not use. See [MCP Protocol Versions](docs/operations.md#mcp-protocol-versions).
@@ -87,6 +91,12 @@ All notable changes to this project will be documented in this file.
 - `--lekton-code-scheme: dark` now switches the syntax colours in the light theme too, so a theme with dark code blocks stays readable. Browsers without `light-dark()` (before Chrome 123, Firefox 120 and Safari 17.5) show code in a single colour.
 - Long schema names wrap inside their Schema Registry card instead of covering the next one.
 - Document and section pages no longer scroll sideways because of the hidden tooltips of the copy buttons.
+
+- Pages that have a title only in their metadata show it above the text. Pages that open with it as a lower heading are unchanged.
+
+- The documentation sidebar shows the section a page is filed in. Before, it read the section from the page's address, so a page filed elsewhere showed the wrong section, or the whole portal.
+
+- On small screens, the menu of a documentation page also leads to the other sections, under **Documentation**. Before, readers had to go through the home page. Groups in the menu are full 44px touch targets.
 
 ### Security
 

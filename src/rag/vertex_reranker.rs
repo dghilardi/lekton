@@ -143,6 +143,10 @@ impl Reranker for VertexReranker {
             .await
             .map_err(|_| AppError::Internal("Google reranker timed out".into()))?
     }
+
+    fn model(&self) -> &str {
+        &self.model
+    }
 }
 
 #[derive(Serialize)]
@@ -217,6 +221,7 @@ fn map_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::UsageKey;
     use axum::{
         extract::State,
         http::{HeaderMap, StatusCode},
@@ -448,8 +453,14 @@ mod tests {
             let server = server(StatusCode::OK, response, Duration::ZERO).await;
             let reranker = reranker(&server, Arc::new(FakeAuth::default()));
             assert!(reranker.rerank("q", chunks(), 2).await.is_err());
-            let fallback =
-                super::super::reranker::rerank_or_fallback(&reranker, "q", &chunks(), 2).await;
+            let fallback = super::super::reranker::rerank_or_fallback(
+                &reranker,
+                &UsageKey::System,
+                "q",
+                &chunks(),
+                2,
+            )
+            .await;
             assert_eq!(
                 fallback
                     .iter()
@@ -482,8 +493,14 @@ mod tests {
                 .to_string();
             assert!(error.contains(status.as_str()));
             assert!(!error.contains("sensitive-document-or-token"));
-            let fallback =
-                super::super::reranker::rerank_or_fallback(&reranker, "q", &chunks(), 2).await;
+            let fallback = super::super::reranker::rerank_or_fallback(
+                &reranker,
+                &UsageKey::System,
+                "q",
+                &chunks(),
+                2,
+            )
+            .await;
             assert_eq!(fallback[0].document_slug, "doc-0");
         }
     }
@@ -495,8 +512,14 @@ mod tests {
         server.task.abort();
         // Join before requesting so the listener has certainly closed.
         let _ = (&mut server.task).await;
-        let fallback =
-            super::super::reranker::rerank_or_fallback(&reranker, "q", &chunks(), 2).await;
+        let fallback = super::super::reranker::rerank_or_fallback(
+            &reranker,
+            &UsageKey::System,
+            "q",
+            &chunks(),
+            2,
+        )
+        .await;
         assert_eq!(fallback.len(), 2);
         assert_eq!(fallback[0].document_slug, "doc-0");
         assert_eq!(fallback[1].document_slug, "doc-1");

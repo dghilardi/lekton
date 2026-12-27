@@ -78,6 +78,12 @@ daily_credit_cap = 0
 # [usage.pricing."nomic-embed-text"]
 # prompt_per_1k = 0.01
 # completion_per_1k = 0.0
+#
+# A reranker is billed per request, not per token: without a per_call price its
+# requests are counted but cost nothing here. Use the model name, or "reranker"
+# when rag.reranker_model is empty.
+# [usage.pricing."semantic-ranker-default@latest"]
+# per_call = 1.0
 
 [usage.budget]
 # Per-caller spending budget, as a bucket that refills over time. Off by

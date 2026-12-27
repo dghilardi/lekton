@@ -10,7 +10,10 @@ use axum::routing::{get, post};
 use axum::Router;
 use lekton::db::chat_repository::MongoChatRepository;
 use lekton::error::AppError;
-use lekton::rag::{chat::ChatService, embedding::EmbeddingService, vectorstore::QdrantVectorStore};
+use lekton::rag::{
+    chat::ChatService, embedding::EmbeddingService, retrieval::RetrievalEngine,
+    vectorstore::QdrantVectorStore,
+};
 use lekton::usage::{guard, UsageKey};
 use serde_json::{json, Value};
 
@@ -66,9 +69,8 @@ async fn a_turn_streams_before_retrieval_ends_and_frees_its_slot_when_stopped_or
         .unwrap();
     app.rag.llm.url = "http://unused.invalid/v1".into();
     app.rag.llm.model = "unused-chat".into();
-    let chat = ChatService::from_rag_config(
+    let engine = RetrievalEngine::from_rag_config(
         &app.rag,
-        chat_repo.clone(),
         Arc::new(ScriptedEmbedding(Mutex::new(VecDeque::from([
             Ok(()),
             Err(AppError::TooManyRequests("Try again in a moment.".into())),
@@ -79,9 +81,10 @@ async fn a_turn_streams_before_retrieval_ends_and_frees_its_slot_when_stopped_or
         None,
         None,
         true,
-    )
-    .await
-    .unwrap();
+    );
+    let chat = ChatService::from_rag_config(&app.rag, chat_repo.clone(), Arc::new(engine))
+        .await
+        .unwrap();
 
     let mut state = env.app_state.clone();
     state.chat_repo = Some(chat_repo);

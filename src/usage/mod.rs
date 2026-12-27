@@ -45,6 +45,8 @@ pub enum LlmFeature {
     Vlm,
     /// Text embedding.
     Embedding,
+    /// Reranking of retrieved passages. Billed per request: it reports no tokens.
+    Reranker,
 }
 
 impl LlmFeature {
@@ -58,6 +60,7 @@ impl LlmFeature {
             Self::Learn => "learn",
             Self::Vlm => "vlm",
             Self::Embedding => "embedding",
+            Self::Reranker => "reranker",
         }
     }
 }
@@ -149,7 +152,7 @@ pub fn record(key: &UsageKey, feature: LlmFeature, model: &str, usage: TokenUsag
         created_at: chrono::Utc::now(),
     });
 
-    let credits = pricing::credits(model, usage.prompt, usage.completion);
+    let credits = pricing::credits(model, usage.prompt, usage.completion, 1);
     guard::spend(key, credits);
     // `record` is sync and called from inside the LLM services, so the debit is
     // spawned rather than awaited: accounting must not add latency to a reply.

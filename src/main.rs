@@ -407,14 +407,13 @@ fn auth_routes(demo_mode: bool) -> axum::Router<lekton::app::AppState> {
 ///
 /// Kept alongside api_routes()/auth_routes() so the whole route surface is
 /// auditable in one place. Mounted whenever the MCP feature is enabled; the
-/// embedding/vectorstore are optional and only the RAG `search_documents` tool
-/// requires them — the server hides tools whose feature is disabled.
+/// retrieval engine is optional and only the RAG `search_documents` tool
+/// requires it — the server hides tools whose feature is disabled.
 #[cfg(feature = "ssr")]
 fn mcp_routes(
     app_state: &lekton::app::AppState,
     config: &lekton::config::AppConfig,
-    emb: Option<std::sync::Arc<dyn lekton::rag::embedding::EmbeddingService>>,
-    vs: Option<std::sync::Arc<dyn lekton::rag::vectorstore::VectorStore>>,
+    retrieval: Option<std::sync::Arc<lekton::rag::retrieval::RetrievalEngine>>,
     features: lekton::app::FeatureFlags,
 ) -> axum::Router<lekton::app::AppState> {
     use axum::Router;
@@ -426,6 +425,7 @@ fn mcp_routes(
     };
 
     let doc_repo = app_state.document_repo.clone();
+    let asset_repo = app_state.asset_repo.clone();
     let schema_repo = app_state.schema_repo.clone();
     let prompt_repo = app_state.prompt_repo.clone();
     let user_prompt_preference_repo = app_state.user_prompt_preference_repo.clone();
@@ -455,6 +455,7 @@ fn mcp_routes(
         move || {
             Ok(LektonMcpServer::new(
                 doc_repo.clone(),
+                asset_repo.clone(),
                 schema_repo.clone(),
                 prompt_repo.clone(),
                 user_prompt_preference_repo.clone(),
@@ -463,8 +464,7 @@ fn mcp_routes(
                 storage.clone(),
                 permissions.clone(),
                 audit.clone(),
-                emb.clone(),
-                vs.clone(),
+                retrieval.clone(),
                 features,
             ))
         },
@@ -870,13 +870,12 @@ async fn main() {
 
     // Initialize RAG services (optional — app works without them)
     //
-    // The embedding + vectorstore arcs are also kept for the MCP server.
+    // The retrieval engine is also kept for the MCP server.
     #[allow(clippy::type_complexity)]
-    let (rag_service, chat_service, embedding_service, vector_store): (
+    let (rag_service, chat_service, retrieval_engine): (
         Option<Arc<dyn lekton::rag::service::RagService>>,
         Option<Arc<lekton::rag::chat::ChatService>>,
-        Option<Arc<dyn lekton::rag::embedding::EmbeddingService>>,
-        Option<Arc<dyn lekton::rag::vectorstore::VectorStore>>,
+        Option<Arc<lekton::rag::retrieval::RetrievalEngine>>,
     ) = if config.features.rag {
         use lekton::rag::cached_embedding::CachedEmbeddingService;
         use lekton::rag::embedding::build_embedding_service;
@@ -903,7 +902,7 @@ async fn main() {
                         raw_embedding.clone()
                     };
 
-                // For chat queries, use the cached embedding only if the config flag is set.
+                // For chat and MCP queries, use the cached embedding only if the config flag is set.
                 let query_embedding: Arc<dyn lekton::rag::embedding::EmbeddingService> =
                     if config.rag.embedding_cache_query {
                         cached_embedding.clone()
@@ -922,7 +921,7 @@ async fn main() {
                         panic!("{e}");
                     }
                     tracing::warn!("Failed to ensure Qdrant collection: {e} — RAG disabled");
-                    (None, None, None, None)
+                    (None, None, None)
                 } else {
                     let rag_svc = Arc::new(lekton::rag::service::DefaultRagService::new(
                         cached_embedding.clone(),
@@ -931,26 +930,29 @@ async fn main() {
                         config.rag.chunk_overlap_tokens as usize,
                     ));
 
-                    let chat_svc = if let Some(ref chat_repo) = chat_repo {
-                        let reranker = match lekton::rag::reranker::build_reranker(&config.rag)
-                            .await
-                        {
-                            Ok(reranker) => reranker,
-                            Err(error) => {
-                                tracing::warn!(%error, "reranker initialization failed; using retrieval order");
-                                None
-                            }
-                        };
-
-                        match lekton::rag::chat::ChatService::from_rag_config(
+                    let reranker = match lekton::rag::reranker::build_reranker(&config.rag).await {
+                        Ok(reranker) => reranker,
+                        Err(error) => {
+                            tracing::warn!(%error, "reranker initialization failed; using retrieval order");
+                            None
+                        }
+                    };
+                    let engine =
+                        Arc::new(lekton::rag::retrieval::RetrievalEngine::from_rag_config(
                             &config.rag,
-                            chat_repo.clone(),
                             query_embedding,
-                            vectorstore.clone(),
+                            vectorstore,
                             search_service.clone(),
                             attachment_search_service.clone(),
                             reranker,
                             config.features.attachment_indexing,
+                        ));
+
+                    let chat_svc = if let Some(ref chat_repo) = chat_repo {
+                        match lekton::rag::chat::ChatService::from_rag_config(
+                            &config.rag,
+                            chat_repo.clone(),
+                            engine.clone(),
                         )
                         .await
                         {
@@ -976,19 +978,18 @@ async fn main() {
                     (
                         Some(rag_svc as Arc<dyn lekton::rag::service::RagService>),
                         chat_svc,
-                        Some(cached_embedding),
-                        Some(vectorstore),
+                        Some(engine),
                     )
                 }
             }
             (Err(e), _) | (_, Err(e)) => {
                 tracing::warn!("RAG not available: {e} — RAG will be disabled");
-                (None, None, None, None)
+                (None, None, None)
             }
         }
     } else {
         tracing::info!("RAG not configured — feature disabled");
-        (None, None, None, None)
+        (None, None, None)
     };
 
     // Resolve runtime feature flags from config + actual service availability.
@@ -1265,19 +1266,18 @@ async fn main() {
     }
 
     // MCP server — mounted whenever the MCP feature is enabled. The RAG
-    // embedding/vectorstore are passed through optionally; the server hides the
+    // retrieval engine is passed through optionally; the server hides the
     // search_documents tool (and any other) whose feature is off.
     if features.mcp {
         app = app.merge(mcp_routes(
             &app_state,
             &config,
-            embedding_service.clone(),
-            vector_store.clone(),
+            retrieval_engine.clone(),
             features,
         ));
 
         tracing::info!(
-            rag_tools = features.rag && embedding_service.is_some() && vector_store.is_some(),
+            rag_tools = features.rag && retrieval_engine.is_some(),
             stateful_mode = config.mcp.stateful_mode,
             json_response = config.mcp.json_response,
             session_keep_alive_secs = ?config.mcp.session_keep_alive_secs,

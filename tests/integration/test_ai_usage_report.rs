@@ -154,7 +154,7 @@ async fn report_does_not_disclose_user_emails_to_non_admins() {
 }
 
 #[tokio::test]
-async fn report_counts_embedding_calls_separately() {
+async fn report_counts_embedding_and_reranker_calls_separately() {
     let env = common::TestEnv::start().await;
     let admin = env
         .create_test_user("admin-1", "admin@test.com", true)
@@ -163,9 +163,14 @@ async fn report_counts_embedding_calls_separately() {
     let mut embedding = event("user", Some("user-1"), "embed-model");
     embedding.feature = "embedding".into();
     embedding.completion_tokens = 0;
+    let mut reranking = event("user", Some("user-1"), "rank-model");
+    reranking.feature = "reranker".into();
+    reranking.prompt_tokens = 0;
+    reranking.completion_tokens = 0;
     repo.record_events(vec![
         embedding.clone(),
         embedding,
+        reranking,
         event("user", Some("user-1"), "chat-model"),
     ])
     .await
@@ -179,8 +184,9 @@ async fn report_counts_embedding_calls_separately() {
     response.assert_status_ok();
     let rows: Vec<ConsumerUsage> = response.json();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].calls, 3);
+    assert_eq!(rows[0].calls, 4);
     assert_eq!(rows[0].embedding_calls, 2);
+    assert_eq!(rows[0].reranker_calls, 1);
     assert_eq!(rows[0].prompt_tokens, 30);
     assert_eq!(rows[0].completion_tokens, 5);
 }

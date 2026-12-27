@@ -1,8 +1,13 @@
 # Google Ranking API reranking
 
 Google reranking is optional and disabled by default. It applies after retrieval
-in RAG chat and `rag-eval`; `rag-bench` accepts the same reranker fields in its
-benchmark TOML. MCP `search_documents` continues to search Qdrant directly.
+in RAG chat, Learn, MCP `search_documents` and `rag-eval`; `rag-bench` accepts
+the same reranker fields in its benchmark TOML.
+
+MCP runs the same retrieval as the chat, hybrid search included, without the
+steps that call an LLM (rewriter, analyzer, HyDE): the caller is already an LLM.
+Its `limit` (default 5, max 20) replaces `rag.context_chunk_limit`, and
+`rag.expand_to_parent` does not apply. Each search makes one reranking request.
 
 ```sh
 LKN__RAG__RERANKER_VERTEX_PROJECT_ID=my-project
@@ -49,19 +54,33 @@ It does not inherit a regional Vertex endpoint, enable APIs, or change IAM.
 Use a project ID or project number; for legacy domain-scoped IDs such as
 `example.com:project`, configure the project number.
 
+## Cost
+
+Google bills each request, up to 100 passages, so every chat question and every
+MCP search counts as one. Lekton records them as `reranker` in the AI usage
+report and in `lekton_llm_requests_total`. Set the price to include them in the
+report's credits, the daily ceiling and the per-user budget:
+
+```toml
+[usage.pricing."semantic-ranker-default@latest"]
+per_call = 1.0 # with a credit worth a thousandth of a dollar
+```
+
+Failed requests are not recorded.
+
 ## Limits and fallback
 
 All reranker providers use separate retrieval and final-context budgets:
 
 ```sh
 LKN__RAG__RETRIEVAL_CANDIDATE_LIMIT=50
-LKN__RAG__CONTEXT_CHUNK_LIMIT=5
+LKN__RAG__CONTEXT_CHUNK_LIMIT=10
 ```
 
 These map to `rag.retrieval_candidate_limit` and `rag.context_chunk_limit`.
 Both are positive; the final context limit must not exceed the candidate limit,
 and the candidate limit must not exceed **100**. Defaults are 50 candidates and
-5 final chunks. The same fields work in `rag-bench` TOML. For CPU-hosted
+10 final chunks. The same fields work in `rag-bench` TOML. For CPU-hosted
 cross-encoders, lower `LKN__RAG__RETRIEVAL_CANDIDATE_LIMIT` if scoring 50 passages
 approaches the 30-second timeout. Query fan-out is deduplicated and capped at
 five variants: the standalone original plus at most four analyzer subqueries
@@ -88,6 +107,11 @@ rewriter prompts request verbatim product names, API paths and error identifiers
 HyDE affects embedding inputs only; hypothetical answer text is never a lexical
 query or context passage.
 
+When attachments are included, the attachment index is queried too. Up to four
+matching pages are added to the documents below, never in their place, and up to
+three passages come from each page, through
+`VectorStore::search_attachment_chunks` and its access-level filter.
+
 Meilisearch document ranks are fused across query variants. At most eight unique
 documents are then resolved through `VectorStore::search_document_chunks`, using
 the strongest matching query's embedding to select at most three relevant
@@ -99,9 +123,9 @@ document and attachment filters; a Meilisearch hit alone grants no access.
 Discovery and passage lookup each have a 5-second deadline, so the lexical
 branch adds at most about 10 seconds to a turn. Failures and timeouts retain the
 other retrieval results; an unavailable lexical branch falls back to vector
-retrieval. Startup creates a Qdrant keyword payload index on `document_slug`
-(a no-op when it exists) so these single-document searches stay complete on
-large collections.
+retrieval. Startup creates Qdrant keyword payload indexes on `document_slug` and
+`attachment_key` (a no-op when they exist) so these searches inside one document
+or file stay complete on large collections.
 
 Lexical document rank and within-document passage relevance form one passage
 ranking (round-robin first passages across documents before second/third).
@@ -153,7 +177,8 @@ text and document title without its own token truncation.
 Empty candidate lists or `top_n = 0` perform no auth or HTTP work. Otherwise,
 `topN` is clamped to the candidate count. Per-request opaque IDs map results back
 to the original chunks, preserving source metadata and retrieval scores, as the
-URL provider does. The returned scores determine order only. Unknown, malformed,
+URL provider does. The returned scores determine order only; MCP also returns
+them as `rerank_score`. Unknown, malformed,
 or duplicate IDs, invalid scores, missing records, HTTP/auth failures, and
 30-second timeouts all return an error to chat's retrieval-order fallback. A
 missing scalar score is treated as zero per protobuf JSON defaults. The timeout

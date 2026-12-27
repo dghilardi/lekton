@@ -25,6 +25,8 @@ pub mod reindex;
 #[cfg(feature = "ssr")]
 pub mod reranker;
 #[cfg(feature = "ssr")]
+pub mod retrieval;
+#[cfg(feature = "ssr")]
 pub mod service;
 #[cfg(feature = "ssr")]
 pub mod splitter;

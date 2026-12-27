@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::RagConfig;
 use crate::error::AppError;
 use crate::rag::vectorstore::VectorSearchResult;
+use crate::usage::{self, UsageKey};
 
 // ── Trait ─────────────────────────────────────────────────────────────────────
 
@@ -17,6 +18,9 @@ pub trait Reranker: Send + Sync {
         chunks: Vec<VectorSearchResult>,
         top_n: usize,
     ) -> Result<Vec<VectorSearchResult>, AppError>;
+
+    /// The model name its calls are recorded and priced under.
+    fn model(&self) -> &str;
 }
 
 /// Select Google only when explicitly configured; legacy URL configuration is unchanged.
@@ -32,15 +36,28 @@ pub async fn build_reranker(
         .map(|r| std::sync::Arc::new(r) as std::sync::Arc<dyn Reranker>))
 }
 
-/// Preserve the retrieval order on any provider failure.
+/// Preserve the retrieval order on any provider failure. A request that
+/// succeeded is recorded as `key`'s: providers bill per request.
 pub(crate) async fn rerank_or_fallback(
     reranker: &dyn Reranker,
+    key: &UsageKey,
     query: &str,
     chunks: &[VectorSearchResult],
     top_n: usize,
 ) -> Vec<VectorSearchResult> {
     match reranker.rerank(query, chunks.to_vec(), top_n).await {
-        Ok(results) => results.into_iter().take(top_n).collect(),
+        Ok(results) => {
+            // Without passages to rank, no request is sent.
+            if !chunks.is_empty() {
+                usage::record(
+                    key,
+                    usage::LlmFeature::Reranker,
+                    reranker.model(),
+                    usage::TokenUsage::default(),
+                );
+            }
+            results.into_iter().take(top_n).collect()
+        }
         Err(error) => {
             tracing::warn!(%error, "reranker failed, falling back to retrieval order");
             chunks.iter().take(top_n).cloned().collect()
@@ -190,6 +207,15 @@ impl Reranker for CrossEncoderReranker {
             .collect();
 
         Ok(reranked)
+    }
+
+    fn model(&self) -> &str {
+        // Servers with a single model, such as TEI, are configured without one.
+        if self.model.is_empty() {
+            "reranker"
+        } else {
+            &self.model
+        }
     }
 }
 
@@ -370,6 +396,45 @@ mod tests {
         assert!(provider.rerank("q", chunks, 0).await.unwrap().is_empty());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn only_answered_requests_are_recorded_as_usage() {
+        use axum::{http::StatusCode, routing::post, Json, Router};
+        let app = Router::new()
+            .route(
+                "/ok",
+                post(|| async {
+                    Json(serde_json::json!({"results":[{"index":0,"relevance_score":0.9}]}))
+                }),
+            )
+            .route("/down", post(|| async { StatusCode::BAD_GATEWAY }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+
+        let chunk = [VectorSearchResult::default()];
+        for (path, chunks) in [("ok", &chunk[..]), ("ok", &[]), ("down", &chunk[..])] {
+            let mut config = make_config(&format!("{base}/{path}"));
+            config.reranker_model = "rank-model".into();
+            let reranker = build_reranker(&config).await.unwrap().unwrap();
+            let key = UsageKey::User("u1".into());
+            let results = rerank_or_fallback(reranker.as_ref(), &key, "q", chunks, 1).await;
+            assert_eq!(results.len(), chunks.len());
+        }
+        task.abort();
+
+        let metrics = recorder.handle().render();
+        let requests: Vec<_> = metrics
+            .lines()
+            .filter(|line| line.starts_with("lekton_llm_requests_total{"))
+            .collect();
+        assert_eq!(requests.len(), 1, "{metrics}");
+        assert!(requests[0].contains(r#"feature="reranker""#), "{metrics}");
+        assert!(requests[0].contains(r#"model="rank-model""#), "{metrics}");
+        assert!(requests[0].ends_with(" 1"), "{metrics}");
     }
 
     #[test]

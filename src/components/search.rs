@@ -61,7 +61,10 @@ fn highlighted(text: &str, matches: &[[usize; 2]]) -> impl IntoView {
 
 /// Where a page sits: the titles of the sections above it, from the
 /// navigation when it lists them, else from the slug.
-fn hit_path(slug: &str, titles: &std::collections::HashMap<String, String>) -> Vec<String> {
+pub(crate) fn hit_path(
+    slug: &str,
+    titles: &std::collections::HashMap<String, String>,
+) -> Vec<String> {
     let segments: Vec<&str> = slug.split('/').collect();
     (1..segments.len())
         .map(|depth| {
@@ -82,7 +85,7 @@ fn hit_path(slug: &str, titles: &std::collections::HashMap<String, String>) -> V
         .collect()
 }
 
-fn nav_titles(
+pub(crate) fn nav_titles(
     items: &[crate::app::NavItem],
     titles: &mut std::collections::HashMap<String, String>,
 ) {

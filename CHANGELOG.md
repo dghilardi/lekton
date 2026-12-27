@@ -14,6 +14,8 @@ All notable changes to this project will be documented in this file.
 
 - A page with the slug `home` becomes the portal's home page for the readers who can open it. Everyone else keeps the standard welcome. Write it in the web editor or publish it with `lekton-sync`. A `home` page you already have is picked up too, and leaves the menus.
 
+- The home page shows what changed last in the pages each reader can open. Every source takes one row, so a large import or a new release does not hide the other updates. Pages written or uploaded in the portal share one row per section.
+
 - The editor's asset list shows the full path of each file and the pages that use it, and can be filtered by both.
 
 ### Changed

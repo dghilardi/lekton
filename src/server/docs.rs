@@ -1,4 +1,5 @@
 use leptos::prelude::*;
+use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "ssr")]
 use crate::app::{doc_is_accessible, AppState};
@@ -25,6 +26,97 @@ pub async fn get_home_page(pins: Option<Vec<String>>) -> Result<Option<String>, 
     Ok(get_doc_html(HOME_SLUG.to_string(), pins)
         .await?
         .map(|page| page.html))
+}
+
+/// One row of "Recently updated" on the home page: what a source changed on the
+/// last day it changed anything.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecentUpdate {
+    /// The first pages of that day, as `(slug, title)`.
+    pub pages: Vec<(String, String)>,
+    /// How many more changed with them.
+    pub more: usize,
+    /// The slug prefix they all share, such as `platform/networking/`.
+    pub section: String,
+    pub date: String,
+}
+
+/// The latest changes among the pages the reader can open, newest first.
+#[server(GetRecentUpdates, "/api")]
+pub async fn get_recent_updates(
+    pins: Option<Vec<String>>,
+) -> Result<Vec<RecentUpdate>, ServerFnError> {
+    let state = expect_context::<AppState>();
+    let (allowed_levels, include_draft) = request_document_visibility(&state).await?;
+    let pins = crate::server::resolve_release_pins(&state, &pins.unwrap_or_default()).await?;
+    let docs = state
+        .document_repo
+        .list_by_access_levels(allowed_levels.as_deref(), include_draft, &pins)
+        .await
+        .map_err(|e| ServerFnError::new(e.to_string()))?;
+    Ok(recent_updates(docs))
+}
+
+/// One row per source, because a first import or a new release re-dates every
+/// page of its source and would fill a plain list on its own.
+#[cfg(feature = "ssr")]
+fn recent_updates(mut docs: Vec<crate::db::models::Document>) -> Vec<RecentUpdate> {
+    use crate::db::models::Document;
+
+    const MAX_ROWS: usize = 5;
+    const MAX_PAGES: usize = 3;
+
+    /// `platform/networking/dns` and `platform/networking/dns/` alike give
+    /// `platform/networking/`.
+    fn parent(slug: &str) -> &str {
+        let end = slug.trim_end_matches('/').rfind('/').map_or(0, |i| i + 1);
+        &slug[..end]
+    }
+
+    docs.retain(|doc| doc.slug != HOME_SLUG);
+    docs.sort_by_key(|doc| std::cmp::Reverse(doc.last_updated));
+    let day = |doc: &Document| doc.last_updated.date_naive();
+    let mut rows: Vec<(String, Vec<Document>)> = Vec::new();
+    for doc in docs {
+        // Pages written or uploaded in the portal go by their top-level section.
+        let source = doc
+            .source_id
+            .as_deref()
+            .filter(|id| !["", "document-upload"].contains(id))
+            .or(doc.slug.split('/').next())
+            .unwrap_or_default()
+            .to_string();
+        match rows.iter().position(|(row, _)| *row == source) {
+            None if rows.len() < MAX_ROWS => rows.push((source, vec![doc])),
+            Some(i) if day(&rows[i].1[0]) == day(&doc) => rows[i].1.push(doc),
+            _ => {}
+        }
+    }
+
+    rows.into_iter()
+        .map(|(_, mut pages)| {
+            let date = pages[0].last_updated.format("%B %d, %Y").to_string();
+            // An overview says more about a large import than any page below it.
+            pages.sort_by_key(|page| page.slug.matches('/').count());
+            let mut section = parent(&pages[0].slug);
+            while !pages.iter().all(|page| page.slug.starts_with(section)) {
+                section = parent(section);
+            }
+            let section = section.to_string();
+            // "+N more" takes the place of the last page, so it never stands for one.
+            let more = if pages.len() > MAX_PAGES {
+                pages.split_off(MAX_PAGES - 1).len()
+            } else {
+                0
+            };
+            RecentUpdate {
+                pages: pages.into_iter().map(|p| (p.slug, p.title)).collect(),
+                more,
+                section,
+                date,
+            }
+        })
+        .collect()
 }
 
 #[server(GetDocHtml, "/api")]
@@ -407,6 +499,74 @@ mod tests {
         let first_at = page.html.find("First").unwrap();
         assert!(first_at < page.html.find("Second").unwrap());
         assert!(page.html.contains("2 pages in this section."));
+    }
+
+    #[test]
+    fn recent_updates_take_one_row_per_source() {
+        use chrono::TimeZone;
+        let page = |source: Option<&str>, slug: &str, day: u32| {
+            let mut page = doc(slug, slug);
+            page.source_id = source.map(Into::into);
+            page.last_updated = chrono::Utc
+                .with_ymd_and_hms(2026, 12, day, 9, 0, 0)
+                .unwrap();
+            page
+        };
+        let rows = recent_updates(vec![
+            page(None, HOME_SLUG, 25),
+            page(Some("oldest"), "old/page", 1),
+            // A new release re-dates every page.
+            page(Some("platform"), "docs/platform/network/dns", 24),
+            page(Some("platform"), "docs/platform/tools", 24),
+            page(Some("platform"), "docs/platform", 24),
+            page(Some("platform"), "docs/platform/network/vpn", 24),
+            // An earlier change of the same source stays out.
+            page(Some("payments"), "payments/refunds", 23),
+            page(Some("payments"), "payments/checkout", 20),
+            page(Some("mixed"), "guides/start", 22),
+            page(Some("mixed"), "runbooks/restart", 22),
+            // Uploads and pages written in the portal share their section's row.
+            page(Some("document-upload"), "policies/privacy", 21),
+            page(None, "policies/leave", 21),
+            page(Some("faq"), "faq", 20),
+        ]);
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                let slugs: Vec<_> = row.pages.iter().map(|(slug, _)| slug.as_str()).collect();
+                (slugs, row.more, row.section.as_str(), row.date.as_str())
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    vec!["docs/platform", "docs/platform/tools"],
+                    2,
+                    "docs/",
+                    "December 24, 2026"
+                ),
+                (
+                    vec!["payments/refunds"],
+                    0,
+                    "payments/",
+                    "December 23, 2026"
+                ),
+                (
+                    vec!["guides/start", "runbooks/restart"],
+                    0,
+                    "",
+                    "December 22, 2026"
+                ),
+                (
+                    vec!["policies/privacy", "policies/leave"],
+                    0,
+                    "policies/",
+                    "December 21, 2026"
+                ),
+                (vec!["faq"], 0, "", "December 20, 2026"),
+            ]
+        );
     }
 
     #[test]

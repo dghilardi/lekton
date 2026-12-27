@@ -369,7 +369,7 @@ Lekton is designed to be **highly customizable without recompilation**. Change c
 
 ### Home Page
 
-A page with the slug `home` becomes the portal's home page, above the list of sections the reader can open. Write it like any other page:
+A page with the slug `home` becomes the portal's home page, above the sections the reader can open and their latest updates. Write it like any other page:
 
 - **Git:** set `lekton-import: true` and `slug: home` in the front matter and publish it with `lekton-sync` from a source without a `slug_prefix`. A scoped service token needs the `home` scope.
 - **Web editor:** open `/edit/home`. A page created there can be rewritten but not archived yet.

@@ -115,20 +115,25 @@ async fn issue_pat(
     raw
 }
 
+/// One JSON-RPC request and its reply.
+pub async fn rpc(server: &TestServer, token: &str, method: &str, params: Value) -> Value {
+    server
+        .post("/mcp")
+        .authorization_bearer(token)
+        .add_header("accept", "application/json, text/event-stream")
+        .json(&json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params}))
+        .await
+        .json()
+}
+
 pub async fn call(
     server: &TestServer,
     token: &str,
     name: &str,
     args: Value,
 ) -> Result<Value, Value> {
-    let reply: Value = server
-        .post("/mcp")
-        .authorization_bearer(token)
-        .add_header("accept", "application/json, text/event-stream")
-        .json(&json!({"jsonrpc":"2.0", "id":1, "method":"tools/call",
-            "params":{"name":name, "arguments":args}}))
-        .await
-        .json();
+    let params = json!({"name":name, "arguments":args});
+    let reply = rpc(server, token, "tools/call", params).await;
     if let Some(error) = reply.get("error") {
         return Err(error.clone());
     }

@@ -54,6 +54,7 @@ use crate::db::user_prompt_preference_repository::UserPromptPreferenceRepository
 use crate::error::AppError;
 use crate::rag::retrieval::{RetrievalEngine, RetrievalMode};
 use crate::rag::vectorstore::{SourceKind, VectorSearchResult};
+use crate::rendering::sections::Sections;
 use crate::storage::client::StorageClient;
 
 // ── Tool parameter schemas ──────────────────────────────────────────────────
@@ -69,6 +70,21 @@ pub struct SearchDocsParams {
 
 fn default_limit() -> usize {
     5
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct ReadDocumentParams {
+    /// The document slug (e.g. "guides/deploy") or its lekton://docs/ URI.
+    pub slug: String,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct ReadDocumentSectionParams {
+    /// The document slug (e.g. "guides/deploy") or its lekton://docs/ URI.
+    pub slug: String,
+    /// The `section_anchor` from get_document_outline or search_documents.
+    /// Empty for the text before the first heading.
+    pub section_anchor: String,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -597,6 +613,19 @@ fn slug_from_docs_uri(uri: &str) -> Result<&str, McpError> {
     }
 
     Ok(slug)
+}
+
+/// The slug in a tool argument that may also be a `lekton://docs/` URI, such as
+/// the ones document links are rewritten to, whose fragment is dropped.
+fn slug_or_docs_uri(value: &str) -> Result<&str, McpError> {
+    let value = value.split('#').next().unwrap_or_default().trim();
+    if value.starts_with(DOCS_URI_SCHEME) {
+        return slug_from_docs_uri(value);
+    }
+    if value.is_empty() {
+        return Err(McpError::invalid_params("slug must not be empty", None));
+    }
+    Ok(value)
 }
 
 fn can_read_document(user_ctx: &UserContext, doc: &Document) -> bool {
@@ -1252,6 +1281,76 @@ impl LektonMcpServer {
             .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
 
         Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    /// Returns a whole document.
+    #[tool(
+        name = "read_document",
+        description = "Returns the full text of a document, as reading its lekton://docs/ resource does. For a long document, get_document_outline and read_document_section use less context."
+    )]
+    async fn read_document(
+        &self,
+        Parameters(params): Parameters<ReadDocumentParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        let user_ctx = user_context(&ctx)?;
+        let text = self
+            .read_visible_document(&user_ctx, slug_or_docs_uri(&params.slug)?)
+            .await?;
+
+        Ok(CallToolResult::success(vec![Content::text(text)]))
+    }
+
+    /// Returns the headings of a document.
+    #[tool(
+        name = "get_document_outline",
+        description = "Returns the headings of a document in page order, each with its level, title, `section_anchor` and the characters that read_document_section returns for it."
+    )]
+    async fn get_document_outline(
+        &self,
+        Parameters(params): Parameters<ReadDocumentParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        let user_ctx = user_context(&ctx)?;
+        let slug = slug_or_docs_uri(&params.slug)?;
+        let body = self.read_visible_document(&user_ctx, slug).await?;
+
+        let output = serde_json::json!({
+            "doc_slug": slug,
+            "chars": body.chars().count(),
+            "outline": Sections::parse(body).outline(),
+        });
+        let json = serde_json::to_string_pretty(&output)
+            .map_err(|e| McpError::internal_error(format!("JSON error: {e}"), None))?;
+
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    /// Returns one section of a document.
+    #[tool(
+        name = "read_document_section",
+        description = "Returns one section of a document with its subsections, by the `section_anchor` of get_document_outline or search_documents. A level 1 heading is usually the page title: it gives only the text before the first level 2 heading. If several headings share the anchor, all their sections are returned."
+    )]
+    async fn read_document_section(
+        &self,
+        Parameters(params): Parameters<ReadDocumentSectionParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        let user_ctx = user_context(&ctx)?;
+        let slug = slug_or_docs_uri(&params.slug)?;
+        let body = self.read_visible_document(&user_ctx, slug).await?;
+        let anchor = params.section_anchor.trim_start_matches('#');
+        let section = Sections::parse(body).section(anchor).ok_or_else(|| {
+            McpError::invalid_params(
+                format!(
+                    "Section '{anchor}' not found in '{slug}'. \
+                     get_document_outline lists its sections."
+                ),
+                None,
+            )
+        })?;
+
+        Ok(CallToolResult::success(vec![Content::text(section)]))
     }
 
     /// Returns the document tree visible to the authenticated user.
@@ -2303,6 +2402,62 @@ impl LektonMcpServer {
         finish_feedback_write(audit, result).await
     }
 
+    /// The body of a document the caller can read, with its links rewritten to
+    /// `lekton://docs/` URIs. One they cannot read is reported as not found.
+    async fn read_visible_document(
+        &self,
+        user_ctx: &UserContext,
+        slug: &str,
+    ) -> Result<String, McpError> {
+        let not_found = || {
+            McpError::invalid_params(
+                format!(
+                    "Document resource '{}' not found",
+                    document_resource_uri(slug)
+                ),
+                None,
+            )
+        };
+        // MCP reads follow `latest`; a release-scoped parameter is the natural
+        // extension once version-aware retrieval lands.
+        let doc = crate::db::repository::resolve_by_release(
+            self.document_repo
+                .find_all_by_slug(slug)
+                .await
+                .map_err(app_err)?,
+            &crate::versioning::ReleasePins::default(),
+        )
+        .ok_or_else(not_found)?;
+
+        if doc.is_archived || !can_read_document(user_ctx, &doc) {
+            return Err(not_found());
+        }
+
+        let raw_markdown = self.load_document_markdown(&doc).await?;
+
+        let Some(ref source_id) = doc.source_id else {
+            return Ok(raw_markdown);
+        };
+        use crate::rendering::link_transform::{
+            build_siblings_map, rewrite_links_in_markdown, LinkContext, TransformTarget,
+        };
+        let siblings_docs = self
+            .document_repo
+            .find_all_by_source_id(source_id)
+            .await
+            .map_err(app_err)?;
+        let siblings = build_siblings_map(&siblings_docs);
+        let ctx = LinkContext {
+            source_path: doc.source_path.as_deref(),
+            siblings: &siblings,
+        };
+        Ok(rewrite_links_in_markdown(
+            &raw_markdown,
+            &ctx,
+            TransformTarget::Mcp,
+        ))
+    }
+
     async fn load_document_markdown(&self, doc: &Document) -> Result<String, McpError> {
         let content_bytes = self
             .storage_client
@@ -2556,10 +2711,17 @@ impl ServerHandler for LektonMcpServer {
 
     async fn list_resources(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, McpError> {
         let user_ctx = user_context(&context)?;
+        // The cursor is the offset of the next page: the list has a fixed order.
+        let offset = match request.and_then(|request| request.cursor) {
+            None => 0,
+            Some(cursor) => cursor
+                .parse()
+                .map_err(|_| McpError::invalid_params("Invalid cursor", None))?,
+        };
         let (levels, include_draft) = user_ctx.document_visibility();
 
         let docs = self
@@ -2572,9 +2734,14 @@ impl ServerHandler for LektonMcpServer {
             .await
             .map_err(app_err)?;
 
-        let resources = docs
+        let docs = docs.into_iter().filter(|doc| !doc.is_archived).collect();
+        let page = paginate(docs, offset, MAX_INDEX_PAGE);
+        let next_cursor = page
+            .has_more
+            .then(|| (offset + page.items.len()).to_string());
+        let resources = page
+            .items
             .into_iter()
-            .filter(|doc| !doc.is_archived)
             .map(|doc| {
                 let description = doc.summary.clone().unwrap_or_else(|| {
                     format!(
@@ -2599,7 +2766,7 @@ impl ServerHandler for LektonMcpServer {
         Ok(ListResourcesResult {
             resources,
             meta: None,
-            next_cursor: None,
+            next_cursor,
         })
     }
 
@@ -2632,49 +2799,7 @@ impl ServerHandler for LektonMcpServer {
         let user_ctx = user_context(&context)?;
         let slug = slug_from_docs_uri(&request.uri)?;
 
-        // MCP reads follow `latest`; a release-scoped parameter is the natural
-        // extension once version-aware retrieval lands.
-        let doc = crate::db::repository::resolve_by_release(
-            self.document_repo
-                .find_all_by_slug(slug)
-                .await
-                .map_err(app_err)?,
-            &crate::versioning::ReleasePins::default(),
-        )
-        .ok_or_else(|| {
-            McpError::invalid_params(
-                format!("Document resource '{}' not found", request.uri),
-                None,
-            )
-        })?;
-
-        if doc.is_archived || !can_read_document(&user_ctx, &doc) {
-            return Err(McpError::invalid_params(
-                format!("Document resource '{}' not found", request.uri),
-                None,
-            ));
-        }
-
-        let raw_markdown = self.load_document_markdown(&doc).await?;
-
-        let markdown = if let Some(ref source_id) = doc.source_id {
-            use crate::rendering::link_transform::{
-                build_siblings_map, rewrite_links_in_markdown, LinkContext, TransformTarget,
-            };
-            let siblings_docs = self
-                .document_repo
-                .find_all_by_source_id(source_id)
-                .await
-                .map_err(app_err)?;
-            let siblings = build_siblings_map(&siblings_docs);
-            let ctx = LinkContext {
-                source_path: doc.source_path.as_deref(),
-                siblings: &siblings,
-            };
-            rewrite_links_in_markdown(&raw_markdown, &ctx, TransformTarget::Mcp)
-        } else {
-            raw_markdown
-        };
+        let markdown = self.read_visible_document(&user_ctx, slug).await?;
 
         metrics::counter!("lekton_mcp_resource_reads_total").increment(1);
         metrics::histogram!("lekton_mcp_resource_response_bytes").record(markdown.len() as f64);
@@ -2700,6 +2825,9 @@ impl ServerHandler for LektonMcpServer {
             "Lekton documentation server. Available tools:\n\
              - get_index: Legacy document-tree helper with lekton://docs/ URIs\n\
              - search_documents: Search documentation passages by meaning and exact terms\n\
+             - get_document_outline: List the headings of a document\n\
+             - read_document_section: Read one section of a document\n\
+             - read_document: Read a whole document\n\
              - search_documentation_feedback: Search existing feedback before opening a new report\n\
              - report_missing_documentation: Report a documentation gap after verifying lekton://docs/ resources and search results\n\
              - propose_documentation_improvement: Suggest a concrete improvement to existing documentation\n\
@@ -2708,7 +2836,7 @@ impl ServerHandler for LektonMcpServer {
              - search_prompts: Search prompt metadata\n\
              - get_context_prompts: Return the prompt set selected for the current user context\n\
              Full documentation is exposed as read-only MCP resources under lekton://docs/...\n\
-             Prefer list_resources to discover available documents, read_resource to load the raw markdown, and search_documents to find the right lekton://docs/ URI.\n\
+             Prefer list_resources to discover available documents, read_resource (or read_document) to load the raw markdown, and search_documents to find the right lekton://docs/ URI.\n\
              Before creating documentation feedback, first use search_documentation_feedback to reduce duplicate reports.\n\
              Native MCP prompts are also exposed for the effective user context prompt set.\n\
              Schema registry tools:\n\

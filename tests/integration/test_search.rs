@@ -376,7 +376,7 @@ async fn search_finds_body_only_terms_with_a_bounded_snippet_and_no_body() {
     let question = format!("what should I do when the device reports {keyword}");
     let hits = env
         .search
-        .discover(&question, Some(&levels), false)
+        .discover(&question, Some(&levels), false, &Default::default())
         .await
         .unwrap();
     assert!(hits.iter().any(|h| h.slug == public_slug), "{hits:?}");

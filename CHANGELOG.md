@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `search_documents` in MCP can be narrowed by tag, source, slug prefix or kind (pages or attached files). `mode: "lexical"` returns only passages with the exact words, such as an error code, and works wherever `features.search` is on. `expand_to_section` returns whole sections. Filtering by slug prefix needs Qdrant 1.19.
+
 - MCP tools to read documents: `read_document` returns a whole page, for clients that do not support resources, `get_document_outline` its headings with the size of each section, and `read_document_section` one section. They follow the same access rules as `lekton://docs/` resources.
 
 - Reranking requests are counted in the AI usage report and in the metrics, with the user who made them. Set `per_call` under `[usage.pricing."<reranker model>"]` to include their cost in the credits, the daily ceiling and the budgets. Without it they cost nothing there, as before.

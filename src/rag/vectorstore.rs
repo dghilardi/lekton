@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use qdrant_client::qdrant::{
     Condition, CreateCollectionBuilder, CreateFieldIndexCollectionBuilder, DeletePointsBuilder,
-    Distance, FieldType, Filter, PointStruct, ScrollPointsBuilder, SearchPointsBuilder,
-    SetPayloadPointsBuilder, UpsertPointsBuilder, VectorParamsBuilder,
+    Distance, FieldType, Filter, KeywordIndexParamsBuilder, PointStruct, ScrollPointsBuilder,
+    SearchPointsBuilder, SetPayloadPointsBuilder, UpsertPointsBuilder, VectorParamsBuilder,
 };
 use qdrant_client::{Payload, Qdrant};
 
@@ -106,6 +106,42 @@ pub struct VectorSearchResult {
     pub source_page: Option<u32>,
 }
 
+/// Narrows a search on top of the caller's visibility, which always applies.
+/// `source_id` and `slug_prefix` are properties of documents: with either one,
+/// no attachment matches.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchFilter {
+    /// At least one of these tags. Empty for any.
+    pub tags: Vec<String>,
+    pub source_id: Option<String>,
+    pub slug_prefix: Option<String>,
+    pub source_kind: Option<SourceKind>,
+}
+
+impl SearchFilter {
+    fn add_to(&self, filter: &mut Filter) {
+        if !self.tags.is_empty() {
+            let any_tag = Condition::matches("tags", self.tags.clone());
+            filter.must.push(any_tag);
+        }
+        if let Some(source_id) = &self.source_id {
+            let source = Condition::matches("source_id", source_id.clone());
+            filter.must.push(source);
+        }
+        if let Some(prefix) = &self.slug_prefix {
+            let slug = Condition::matches_prefix("document_slug", prefix.clone());
+            filter.must.push(slug);
+        }
+        let attachment = || Condition::matches("source_kind", "attachment".to_string());
+        match self.source_kind {
+            Some(SourceKind::Attachment) => filter.must.push(attachment()),
+            // Points written before `source_kind` existed are documents.
+            Some(SourceKind::Document) => filter.must_not.push(attachment()),
+            None => {}
+        }
+    }
+}
+
 // ── Trait ─────────────────────────────────────────────────────────────────────
 
 #[async_trait]
@@ -156,6 +192,7 @@ pub trait VectorStore: Send + Sync {
         limit: usize,
         access_levels: Option<&[String]>,
         include_draft: bool,
+        filter: &SearchFilter,
     ) -> Result<Vec<VectorSearchResult>, AppError>;
 
     /// Select relevant passages from a lexically discovered document, ranked
@@ -168,7 +205,7 @@ pub trait VectorStore: Send + Sync {
         limit: usize,
         access_levels: Option<&[String]>,
         include_draft: bool,
-        include_attachments: bool,
+        filter: &SearchFilter,
     ) -> Result<Vec<VectorSearchResult>, AppError>;
 
     /// Select relevant passages from a lexically discovered attachment, ranked
@@ -184,6 +221,7 @@ pub trait VectorStore: Send + Sync {
         _page: Option<u32>,
         _limit: usize,
         _access_levels: Option<&[String]>,
+        _filter: &SearchFilter,
     ) -> Result<Vec<VectorSearchResult>, AppError> {
         Ok(Vec::new())
     }
@@ -284,25 +322,6 @@ impl QdrantVectorStore {
         }
 
         Ok(conditions)
-    }
-
-    fn document_search_filter(
-        slug: &str,
-        access_levels: Option<&[String]>,
-        include_draft: bool,
-        include_attachments: bool,
-    ) -> Result<Filter, AppError> {
-        let mut must = Self::visibility_conditions(access_levels, include_draft)?;
-        must.push(Condition::matches("document_slug", slug.to_string()));
-        Ok(Filter {
-            must,
-            must_not: if include_attachments {
-                vec![]
-            } else {
-                vec![Condition::matches("source_kind", "attachment".to_string())]
-            },
-            ..Default::default()
-        })
     }
 
     async fn search_filtered(
@@ -486,17 +505,28 @@ impl VectorStore for QdrantVectorStore {
             )));
         }
 
-        // Hybrid passage lookups search inside a single document or attachment.
-        // Without a payload index, such a selective filter can make HNSW return
-        // fewer passages than exist. Creating an existing index is a no-op.
-        for field in ["document_slug", "attachment_key"] {
+        // Hybrid passage lookups search inside a single document or attachment,
+        // and MCP callers can filter by the other fields. Without a payload
+        // index, such a selective filter can make HNSW return fewer passages
+        // than exist. Creating an existing index is a no-op.
+        for (field, prefix) in [
+            ("document_slug", true),
+            ("attachment_key", false),
+            ("tags", false),
+            ("source_id", false),
+            ("source_kind", false),
+        ] {
+            let params = KeywordIndexParamsBuilder::default().prefix(prefix);
             if let Err(e) = self
                 .client
-                .create_field_index(CreateFieldIndexCollectionBuilder::new(
-                    &self.collection,
-                    field,
-                    FieldType::Keyword,
-                ))
+                .create_field_index(
+                    CreateFieldIndexCollectionBuilder::new(
+                        &self.collection,
+                        field,
+                        FieldType::Keyword,
+                    )
+                    .field_index_params(params),
+                )
                 .await
             {
                 tracing::warn!(
@@ -722,14 +752,16 @@ impl VectorStore for QdrantVectorStore {
         limit: usize,
         access_levels: Option<&[String]>,
         include_draft: bool,
+        filter: &SearchFilter,
     ) -> Result<Vec<VectorSearchResult>, AppError> {
         let conditions = match Self::visibility_conditions(access_levels, include_draft) {
             Ok(conditions) => conditions,
             Err(_) => return Ok(Vec::new()),
         };
+        let mut qdrant_filter = Filter::must(conditions);
+        filter.add_to(&mut qdrant_filter);
 
-        self.search_filtered(vector, limit, Filter::must(conditions))
-            .await
+        self.search_filtered(vector, limit, qdrant_filter).await
     }
 
     async fn search_document_chunks(
@@ -739,21 +771,21 @@ impl VectorStore for QdrantVectorStore {
         limit: usize,
         access_levels: Option<&[String]>,
         include_draft: bool,
-        include_attachments: bool,
+        filter: &SearchFilter,
     ) -> Result<Vec<VectorSearchResult>, AppError> {
         if document_slug.is_empty() || limit == 0 || vector.is_empty() {
             return Ok(Vec::new());
         }
-        let filter = match Self::document_search_filter(
-            document_slug,
-            access_levels,
-            include_draft,
-            include_attachments,
-        ) {
-            Ok(filter) => filter,
-            Err(_) => return Ok(Vec::new()),
+        let Ok(mut must) = Self::visibility_conditions(access_levels, include_draft) else {
+            return Ok(Vec::new());
         };
-        self.search_filtered(vector, limit, filter).await
+        must.push(Condition::matches(
+            "document_slug",
+            document_slug.to_string(),
+        ));
+        let mut qdrant_filter = Filter::must(must);
+        filter.add_to(&mut qdrant_filter);
+        self.search_filtered(vector, limit, qdrant_filter).await
     }
 
     async fn search_attachment_chunks(
@@ -763,6 +795,7 @@ impl VectorStore for QdrantVectorStore {
         page: Option<u32>,
         limit: usize,
         access_levels: Option<&[String]>,
+        filter: &SearchFilter,
     ) -> Result<Vec<VectorSearchResult>, AppError> {
         // Attachment chunks are never drafts.
         let Ok(mut must) = Self::visibility_conditions(access_levels, false) else {
@@ -775,8 +808,9 @@ impl VectorStore for QdrantVectorStore {
         if let Some(page) = page {
             must.push(Condition::matches("source_page", i64::from(page)));
         }
-        self.search_filtered(vector, limit, Filter::must(must))
-            .await
+        let mut qdrant_filter = Filter::must(must);
+        filter.add_to(&mut qdrant_filter);
+        self.search_filtered(vector, limit, qdrant_filter).await
     }
 
     async fn get_section_chunks(
@@ -1027,8 +1061,17 @@ mod tests {
 
         let store =
             QdrantVectorStore::from_rag_config(&make_config("http://localhost:6334")).unwrap();
-        let result =
-            rt.block_on(async { store.search(vec![0.0; 768], 10, Some(&[]), false).await });
+        let result = rt.block_on(async {
+            store
+                .search(
+                    vec![0.0; 768],
+                    10,
+                    Some(&[]),
+                    false,
+                    &SearchFilter::default(),
+                )
+                .await
+        });
         assert!(result.unwrap().is_empty());
     }
 }

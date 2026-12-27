@@ -26,7 +26,7 @@ use crate::rag::hyde::HydeService;
 use crate::rag::provider::LlmProvider;
 use crate::rag::query_rewriter::QueryRewriter;
 use crate::rag::retrieval::{preview_text, RetrievalEngine, RetrievalMode};
-use crate::rag::vectorstore::{SourceKind, VectorSearchResult};
+use crate::rag::vectorstore::{SearchFilter, SourceKind, VectorSearchResult};
 use crate::usage;
 use crate::usage::UsageKey;
 
@@ -89,6 +89,7 @@ fn build_chat_request(
 /// Orchestrates RAG chat: retrieval, prompt building, and LLM streaming.
 pub struct ChatService {
     engine: Arc<RetrievalEngine>,
+    expand_to_parent: bool,
     context_chunk_limit: usize,
     /// Optional query analyzer for complexity classification and decomposition.
     /// `None` when `analyzer_model` is empty.
@@ -278,6 +279,7 @@ impl ChatService {
 
         Ok(Self {
             engine,
+            expand_to_parent: config.expand_to_parent,
             context_chunk_limit: config.context_chunk_limit,
             analyzer,
             hyde,
@@ -803,10 +805,13 @@ impl ChatService {
             .retrieve_only(user_ctx, user_message, history, session_id, mode)
             .await?;
 
-        let search_results = self
-            .engine
-            .expand_to_parent(user_ctx, retrieval.post_rerank)
-            .await?;
+        let search_results = if self.expand_to_parent {
+            self.engine
+                .expand_to_sections(user_ctx, retrieval.post_rerank)
+                .await?
+        } else {
+            retrieval.post_rerank
+        };
 
         // 7. Build context string from search results.
         // Each chunk is wrapped in explicit BEGIN/END DOCUMENT markers so the
@@ -1026,6 +1031,7 @@ impl ChatService {
                 queries_to_embed,
                 self.context_chunk_limit,
                 mode,
+                &SearchFilter::default(),
             )
             .await?;
 

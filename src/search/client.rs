@@ -151,12 +151,16 @@ pub trait SearchService: Send + Sync {
 
     /// Slugs of documents matching a natural-language `query`, with the same
     /// visibility as [`search`](Self::search), for retrieval discovery. Hits
-    /// carry only the slug: no highlights or snippets are computed.
+    /// carry only the slug: no highlights or snippets are computed. Double
+    /// quotes in `query` mark words that must match exactly. The default
+    /// ignores `filter`: the passages are filtered again when they are read.
+    #[cfg(feature = "ssr")]
     async fn discover(
         &self,
         query: &str,
         allowed_levels: Option<&[String]>,
         include_draft: bool,
+        _filter: &crate::rag::vectorstore::SearchFilter,
     ) -> Result<Vec<SearchHit>, AppError> {
         self.search(query, allowed_levels, include_draft).await
     }
@@ -367,6 +371,24 @@ impl MeilisearchService {
 
         Some(filters.join(" AND "))
     }
+
+    /// The Meilisearch conditions of a retrieval filter. Its values come from
+    /// the caller: as JSON strings, they cannot end the quotes.
+    fn retrieval_conditions(filter: &crate::rag::vectorstore::SearchFilter) -> Vec<String> {
+        let quoted = |value: &str| serde_json::Value::from(value).to_string();
+        let mut conditions = Vec::new();
+        if !filter.tags.is_empty() {
+            let tags: Vec<String> = filter.tags.iter().map(|tag| quoted(tag)).collect();
+            conditions.push(format!("tags IN [{}]", tags.join(", ")));
+        }
+        if let Some(source_id) = &filter.source_id {
+            conditions.push(format!("source_id = {}", quoted(source_id)));
+        }
+        if let Some(prefix) = &filter.slug_prefix {
+            conditions.push(format!("slug STARTS WITH {}", quoted(prefix)));
+        }
+        conditions
+    }
 }
 
 #[cfg(feature = "ssr")]
@@ -470,15 +492,21 @@ impl SearchService for MeilisearchService {
         query: &str,
         allowed_levels: Option<&[String]>,
         include_draft: bool,
+        filter: &crate::rag::vectorstore::SearchFilter,
     ) -> Result<Vec<SearchHit>, AppError> {
         #[derive(Deserialize)]
         struct Slug {
             slug: String,
         }
 
-        let Some(filter) = Self::visibility_filter(allowed_levels, include_draft) else {
+        let Some(visibility) = Self::visibility_filter(allowed_levels, include_draft) else {
             return Ok(vec![]);
         };
+        let mut conditions = Self::retrieval_conditions(filter);
+        if !visibility.is_empty() {
+            conditions.push(visibility);
+        }
+        let filter = conditions.join(" AND ");
         let index = self.index();
         let mut search_query = index.search();
         search_query
@@ -508,6 +536,7 @@ impl SearchService for MeilisearchService {
     async fn configure_index(&self) -> Result<(), AppError> {
         let settings = meilisearch_sdk::settings::Settings::new()
             .with_filterable_attributes([
+                "slug",
                 "access_level",
                 "is_draft",
                 "service_owner",

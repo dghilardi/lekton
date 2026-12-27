@@ -53,7 +53,7 @@ use crate::db::source_repository::DocumentSourceRepository;
 use crate::db::user_prompt_preference_repository::UserPromptPreferenceRepository;
 use crate::error::AppError;
 use crate::rag::retrieval::{RetrievalEngine, RetrievalMode};
-use crate::rag::vectorstore::{SourceKind, VectorSearchResult};
+use crate::rag::vectorstore::{SearchFilter, SourceKind, VectorSearchResult};
 use crate::rendering::sections::Sections;
 use crate::storage::client::StorageClient;
 
@@ -61,11 +61,84 @@ use crate::storage::client::StorageClient;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct SearchDocsParams {
-    /// The natural-language query to search for.
+    /// What to look for: a question in natural language, or exact terms.
     pub query: String,
     /// Maximum number of results to return (default: 5, max: 20).
     #[serde(default = "default_limit")]
     pub limit: usize,
+    /// How to search (default: hybrid).
+    #[serde(default)]
+    pub mode: SearchMode,
+    /// Only results with at least one of these tags.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Only pages imported from this source. Leaves attachments out.
+    #[serde(default)]
+    pub source_id: Option<String>,
+    /// Only pages whose slug starts with this text (e.g. "guides/"). Leaves
+    /// attachments out.
+    #[serde(default)]
+    pub slug_prefix: Option<String>,
+    /// Only passages of pages or of attached files.
+    #[serde(default)]
+    pub source_kind: Option<SourceKindFilter>,
+    /// Return the whole section of each passage from a page instead of the
+    /// passage (default: false). Uses more context.
+    #[serde(default)]
+    pub expand_to_section: bool,
+}
+
+/// How `search_documents` searches.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[schemars(inline)]
+pub enum SearchMode {
+    /// By meaning and by words, where the portal has a search index.
+    #[default]
+    Hybrid,
+    /// By meaning only.
+    Semantic,
+    /// Only passages with the exact words of the query, such as an error code.
+    /// Double quotes keep words together.
+    Lexical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[schemars(inline)]
+pub enum SourceKindFilter {
+    Document,
+    Attachment,
+}
+
+impl SearchDocsParams {
+    /// The retrieval filter. Empty values, which some clients send for the
+    /// parameters they leave out, do not filter.
+    fn filter(&self) -> Result<SearchFilter, McpError> {
+        let given = |value: &str| {
+            let value = value.trim();
+            (!value.is_empty()).then(|| value.to_string())
+        };
+        let filter = SearchFilter {
+            tags: self.tags.iter().filter_map(|tag| given(tag)).collect(),
+            source_id: self.source_id.as_deref().and_then(given),
+            slug_prefix: self.slug_prefix.as_deref().and_then(given),
+            source_kind: self.source_kind.map(|kind| match kind {
+                SourceKindFilter::Document => SourceKind::Document,
+                SourceKindFilter::Attachment => SourceKind::Attachment,
+            }),
+        };
+        if filter.source_kind == Some(SourceKind::Attachment)
+            && (filter.source_id.is_some() || filter.slug_prefix.is_some())
+        {
+            return Err(McpError::invalid_params(
+                "source_id and slug_prefix select pages: they cannot be combined with \
+                 source_kind \"attachment\"",
+                None,
+            ));
+        }
+        Ok(filter)
+    }
 }
 
 fn default_limit() -> usize {
@@ -1407,7 +1480,7 @@ impl LektonMcpServer {
     /// Searches the documentation with the retrieval pipeline of the chat.
     #[tool(
         name = "search_documents",
-        description = "Searches the documentation and returns the most relevant passages, best first. Use natural language or exact terms such as names, paths and error codes. A `document` passage names its section and has the lekton://docs/ `resource_uri` to read the whole page. An `attachment` passage comes from a file: it has the `attachment_key`, the page and, in `referenced_by`, the lekton://docs/ URIs of the pages that link the file."
+        description = "Searches the documentation and returns the most relevant passages, best first. Use natural language or exact terms such as names, paths and error codes; `mode` \"lexical\" finds only passages with the exact words. A `document` passage names its section and has the lekton://docs/ `resource_uri` to read the whole page. An `attachment` passage comes from a file: it has the `attachment_key`, the page and, in `referenced_by`, the lekton://docs/ URIs of the pages that link the file."
     )]
     async fn search_documents(
         &self,
@@ -1426,25 +1499,45 @@ impl LektonMcpServer {
             return Err(McpError::invalid_params("query must not be empty", None));
         }
 
+        let filter = params.filter()?;
+        let mode = match params.mode {
+            SearchMode::Hybrid => RetrievalMode::Full,
+            SearchMode::Semantic => RetrievalMode::Semantic,
+            SearchMode::Lexical => RetrievalMode::Lexical,
+        };
+
         // No rewriting, analysis or HyDE: the caller is already an LLM that
         // can rephrase and split its own questions.
-        let results = retrieval
+        let mut results = retrieval
             .search(
                 &user_ctx,
                 vec![query.clone()],
                 vec![query],
                 params.limit.clamp(1, 20),
-                RetrievalMode::Full,
+                mode,
+                &filter,
             )
             .await
-            .map_err(app_err)?
+            .map_err(|error| match error {
+                AppError::BadRequest(message) => McpError::invalid_params(message, None),
+                other => app_err(other),
+            })?
             .post_rerank;
+        if params.expand_to_section {
+            results = retrieval
+                .expand_to_sections(&user_ctx, results)
+                .await
+                .map_err(app_err)?;
+        }
 
         // Vector search returns top-k even for off-topic queries, so a low
         // best score (not an empty list) is the signal for a documentation gap.
-        match results.iter().map(|r| r.score).reduce(f32::max) {
-            Some(top) => metrics::histogram!("lekton_mcp_search_top_score").record(top as f64),
-            None => metrics::counter!("lekton_mcp_search_zero_results_total").increment(1),
+        // A narrowed search says nothing about the documentation as a whole.
+        if mode != RetrievalMode::Lexical && filter == SearchFilter::default() {
+            match results.iter().map(|r| r.score).reduce(f32::max) {
+                Some(top) => metrics::histogram!("lekton_mcp_search_top_score").record(top as f64),
+                None => metrics::counter!("lekton_mcp_search_zero_results_total").increment(1),
+            }
         }
 
         let linked_from = self

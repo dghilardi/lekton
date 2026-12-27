@@ -500,7 +500,7 @@ impl RagService for DefaultRagService {
 mod tests {
     use super::*;
     use crate::config::{ChatStepConfig, LlmConfig};
-    use crate::rag::vectorstore::VectorSearchResult;
+    use crate::rag::vectorstore::{SearchFilter, VectorSearchResult};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
 
@@ -571,6 +571,7 @@ mod tests {
             _: usize,
             _: Option<&[String]>,
             _: bool,
+            _: &SearchFilter,
         ) -> Result<Vec<VectorSearchResult>, AppError> {
             Ok(vec![])
         }
@@ -581,7 +582,7 @@ mod tests {
             _: usize,
             _: Option<&[String]>,
             _: bool,
-            _: bool,
+            _: &SearchFilter,
         ) -> Result<Vec<VectorSearchResult>, AppError> {
             Ok(vec![])
         }
@@ -788,6 +789,7 @@ mod tests {
             _: usize,
             _: Option<&[String]>,
             _: bool,
+            _: &SearchFilter,
         ) -> Result<Vec<VectorSearchResult>, AppError> {
             Ok(vec![])
         }
@@ -807,7 +809,7 @@ mod tests {
             _: usize,
             _: Option<&[String]>,
             _: bool,
-            _: bool,
+            _: &SearchFilter,
         ) -> Result<Vec<VectorSearchResult>, AppError> {
             Ok(vec![])
         }

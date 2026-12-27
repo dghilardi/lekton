@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.48.0] 2026-12-27
+
 ### Added
 
 - MCP tools say whether they only read, so that clients can run those without asking, and return their JSON also as structured content. `search_documents`, `get_document_outline`, `search_schemas` and `search_schema_operations` declare the shape of their results. The text of the results does not change.

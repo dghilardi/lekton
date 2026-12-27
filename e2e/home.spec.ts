@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext } from '@playwright/test';
+import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
 
 const SERVICE_TOKEN = process.env.LKN__AUTH__SERVICE_TOKEN || 'test-token';
 const SOURCE = 'e2e-home';
@@ -30,7 +30,14 @@ async function archivePages(request: APIRequestContext) {
   expect(response.ok(), await response.text()).toBeTruthy();
 }
 
+const recentUpdates = (page: Page) =>
+  page.locator('main section', { has: page.getByRole('heading', { name: 'Recently updated' }) });
+
 test.describe('Home page', () => {
+  // One worker: these tests share an import source, and archiving it would
+  // remove the pages of another one still running.
+  test.describe.configure({ mode: 'default' });
+
   test('loads and shows document list in navigation', async ({ page }) => {
     await page.goto('/');
     await page.waitForLoadState('networkidle');
@@ -60,18 +67,37 @@ test.describe('Home page', () => {
     await expect(page.locator('text=Internal Processes')).not.toBeVisible();
   });
 
-  test('sections list only the pages the reader can open', async ({ page, request }) => {
+  test('sections and recent updates list only the pages the reader can open', async ({ page, request }) => {
     const title = `Internal Endpoints ${Date.now()}`;
     await ingest(request, 'api-docs/e2e-internal-endpoints', title, 'internal');
     const card = page.locator('main li', { has: page.getByRole('heading', { name: 'API Documentation' }) });
     try {
       await page.goto('/');
       await expect(card.getByRole('link', { name: 'Authentication API' })).toHaveAttribute('href', '/docs/api-docs/authentication');
-      await expect(card.getByRole('link', { name: title })).toHaveCount(0);
+      await expect(recentUpdates(page)).toBeVisible();
+      await expect(page.locator('main').getByRole('link', { name: title })).toHaveCount(0);
 
       expect((await page.request.post('/api/auth/login', { data: { username: 'admin', password: 'admin' } })).ok()).toBeTruthy();
       await page.goto('/');
       await expect(card.getByRole('link', { name: title })).toBeVisible();
+      await expect(recentUpdates(page).getByRole('link', { name: title })).toBeVisible();
+    } finally {
+      await archivePages(request);
+    }
+  });
+
+  test('a large import takes one row of the recent updates', async ({ page, request }) => {
+    for (const name of ['', '/one', '/two', '/three', '/four']) {
+      await ingest(request, `e2e-import/guide${name}`, `Imported guide${name}`, 'public');
+    }
+    try {
+      await page.goto('/');
+      const row = recentUpdates(page).getByRole('listitem').filter({ hasText: 'Imported guide' });
+      await expect(row).toHaveCount(1);
+      await expect(row.getByRole('link')).toHaveCount(2);
+      await expect(row.getByRole('link').first()).toHaveAttribute('href', '/docs/e2e-import/guide');
+      await expect(row).toContainText('+3 more');
+      await expect(row).toContainText('· E2e Import');
     } finally {
       await archivePages(request);
     }

@@ -538,7 +538,10 @@ an archiving sync, finalize or promote a release.
   archiving, release pins), and a standard welcome to everyone else. Below it,
   the top-level sections of the reader's navigation tree, each with up to six of
   its pages, subsections first. The `home` document is left out of the
-  navigation tree.
+  navigation tree. Beside the sections, the five sources with the most recent
+  changes among the pages the reader can open: one row per source, with the
+  pages written on its last day of changes as up to three links and a count.
+  Pages without an import source are grouped by top-level section.
 
 ### 4.3.1. Documentation Release Versioning
 

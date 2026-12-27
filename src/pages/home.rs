@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-use crate::app::NavItem;
+use crate::app::{NavItem, RecentUpdate};
 use crate::components::MarkdownContent;
 
 fn first_doc_href(items: &[NavItem]) -> Option<String> {
@@ -60,6 +60,10 @@ fn get_started_href(items: &[NavItem]) -> Option<String> {
         .or_else(|| first_doc_href(items))
 }
 
+fn doc_href(slug: &str) -> String {
+    crate::components::pinned_doc_href(&format!("/docs/{slug}"))
+}
+
 /// How many pages a section card lists.
 const MAX_SECTION_LINKS: usize = 6;
 
@@ -76,12 +80,17 @@ fn section_links(children: Vec<NavItem>) -> (Vec<NavItem>, usize) {
 }
 
 /// Home page: the portal's own `home` document when the reader can open it, a
-/// standard welcome otherwise, above the sections they can browse.
+/// standard welcome otherwise, above the sections they can browse and what
+/// changed in them.
 #[component]
 pub fn HomePage() -> impl IntoView {
     let home_page =
         crate::components::reader_resource(crate::components::active_release_pin_values, |pins| {
             crate::app::get_home_page(Some(pins))
+        });
+    let recent_updates =
+        crate::components::reader_resource(crate::components::active_release_pin_values, |pins| {
+            crate::app::get_recent_updates(Some(pins))
         });
     // Follows the URL's release pins like the rest of the shell, through the
     // layout's shared navigation.
@@ -108,7 +117,13 @@ pub fn HomePage() -> impl IntoView {
                 Err(_) if !auth_resolved.get() => loading().into_any(),
                 _ => view! { <Welcome /> }.into_any(),
             })}
-            {move || navigation.get().and_then(Result::ok).map(|items| view! { <Sections items=items /> })}
+            <div class="mt-10 grid grid-cols-1 gap-10 lg:grid-cols-3 lg:gap-6">
+                {move || navigation.get().and_then(Result::ok).map(|items| view! { <Sections items=items /> })}
+                {move || recent_updates.get().and_then(Result::ok).map(|updates| {
+                    let items = navigation.get().and_then(Result::ok).unwrap_or_default();
+                    view! { <RecentUpdates updates=updates items=items /> }
+                })}
+            </div>
         </Suspense>
     }
 }
@@ -174,9 +189,9 @@ fn Sections(items: Vec<NavItem>) -> impl IntoView {
         .filter(|item| !item.children.is_empty())
         .collect();
     (!sections.is_empty()).then(|| view! {
-        <section class="mt-10">
+        <section class="lg:col-span-2">
             <h2 class="mb-4 text-xl font-semibold">"Browse by section"</h2>
-            <ul role="list" class="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
+            <ul role="list" class="grid grid-cols-1 gap-6 md:grid-cols-2">
                 {sections.into_iter().map(|section| view! { <SectionCard section=section /> }).collect::<Vec<_>>()}
             </ul>
         </section>
@@ -185,7 +200,6 @@ fn Sections(items: Vec<NavItem>) -> impl IntoView {
 
 #[component]
 fn SectionCard(section: NavItem) -> impl IntoView {
-    let doc_href = |slug: &str| crate::components::pinned_doc_href(&format!("/docs/{slug}"));
     let href = doc_href(&section.slug);
     let title = section.title;
     let (links, more) = section_links(section.children);
@@ -212,6 +226,36 @@ fn SectionCard(section: NavItem) -> impl IntoView {
             </div>
         </li>
     }
+}
+
+/// The latest changes among the pages the reader can open, a row per source.
+/// Beside the sections on wide screens, above their long list on small ones.
+#[component]
+fn RecentUpdates(updates: Vec<RecentUpdate>, items: Vec<NavItem>) -> impl IntoView {
+    let mut titles = std::collections::HashMap::new();
+    crate::components::nav_titles(&items, &mut titles);
+    let row = move |update: RecentUpdate| {
+        let place = crate::components::hit_path(&update.section, &titles).join(" \u{203a} ");
+        view! {
+            <li class="py-3 first:pt-0 text-base-content/70">
+                {update.pages.into_iter().map(|(slug, title)| view! {
+                    <a href=doc_href(&slug) class="block py-2 md:py-1 font-medium text-base-content hover:text-primary transition-colors">{title}</a>
+                }).collect::<Vec<_>>()}
+                {(update.more > 0).then(|| view! { <p class="py-1">{format!("+{} more", update.more)}</p> })}
+                <p>{update.date}{(!place.is_empty()).then(|| format!(" · {place}"))}</p>
+            </li>
+        }
+    };
+    (!updates.is_empty()).then(|| {
+        view! {
+            <section class="max-lg:order-first">
+                <h2 class="mb-4 text-xl font-semibold">"Recently updated"</h2>
+                <ul role="list" class="divide-y divide-base-300 text-sm wrap-anywhere">
+                    {updates.into_iter().map(row).collect::<Vec<_>>()}
+                </ul>
+            </section>
+        }
+    })
 }
 
 #[cfg(test)]

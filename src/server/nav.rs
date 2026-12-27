@@ -40,6 +40,8 @@ pub async fn get_navigation(pins: Option<Vec<String>>) -> Result<Vec<NavItem>, S
 
     let all_items: Vec<NavItem> = docs
         .into_iter()
+        // Already reachable as the portal's home page.
+        .filter(|doc| doc.slug != crate::server::docs::HOME_SLUG)
         .map(|doc| {
             let parent_slug = doc.parent_slug.or_else(|| {
                 if let Some((parent, _)) = doc.slug.rsplit_once('/') {

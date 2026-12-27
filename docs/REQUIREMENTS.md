@@ -513,6 +513,12 @@ an archiving sync, finalize or promote a release.
 * **Format:** Support for GitHub Flavored Markdown (GFM) and MDX-lite (custom Rust components injected into the stream).
 * **Performance:** Time to First Byte (TTFB) < 50ms.
 * **Navigation:** Dynamic sidebar generation based on the user's role and the MongoDB hierarchy tree.
+* **Home page:** `/` shows the document with the slug `home` to the readers who
+  can open it, under the same rules as any other page (access level, drafts,
+  archiving, release pins), and a standard welcome to everyone else. Below it,
+  the top-level sections of the reader's navigation tree, each with up to six of
+  its pages, subsections first. The `home` document is left out of the
+  navigation tree.
 
 ### 4.3.1. Documentation Release Versioning
 

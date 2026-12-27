@@ -8,7 +8,11 @@ All notable changes to this project will be documented in this file.
 
 - The **CI publications** audit filter now includes release finalization and promotion by source ID and release, schema ingest by name and version, and prompt ingest by slug. Schema and prompt outcomes show whether content was saved or unchanged.
 
+- A page with the slug `home` becomes the portal's home page for the readers who can open it. Everyone else keeps the standard welcome. Write it in the web editor or publish it with `lekton-sync`. A `home` page you already have is picked up too, and leaves the menus.
+
 ### Changed
+
+- The home page lists the sections each reader can open, with their first pages, in place of the three cards that described Lekton.
 
 - Integration tests now start MongoDB, MinIO and Meilisearch once per process. Each test keeps its own database, bucket and search indexes.
 

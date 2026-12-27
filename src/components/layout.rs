@@ -319,10 +319,10 @@ pub fn TopNavbarLinks() -> impl IntoView {
     }
 }
 
-/// Top-level entries with pages beneath them come before single documents,
-/// each keeping the navigation order, so the header's limited slots go to
-/// sections instead of burying them under "More".
-fn sections_first(items: Vec<NavItem>) -> Vec<NavItem> {
+/// Entries with pages beneath them come before single documents, each keeping
+/// the navigation order, so limited slots (the header's, a home page card's) go
+/// to sections instead of burying them under "More".
+pub(crate) fn sections_first(items: Vec<NavItem>) -> Vec<NavItem> {
     let (mut sections, leaves): (Vec<_>, Vec<_>) = items
         .into_iter()
         .partition(|item| !item.children.is_empty());

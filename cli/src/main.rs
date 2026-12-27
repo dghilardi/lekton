@@ -272,7 +272,8 @@ async fn main() -> Result<()> {
         let sync_request = PromptSyncRequest {
             service_token: token.clone(),
             prompts: sync_entries,
-            archive_missing,
+            // This endpoint has no dry run, and lists the candidates anyway.
+            archive_missing: archive_missing && !args.dry_run,
         };
         let sync_resp = send_with_retry(|| client.post(&sync_url).json(&sync_request))
             .await
@@ -323,7 +324,7 @@ async fn main() -> Result<()> {
         let sync_request = SchemaSyncRequest {
             service_token: token.clone(),
             schemas: sync_entries,
-            archive_missing: archive_missing_schemas,
+            archive_missing: archive_missing_schemas && !args.dry_run,
         };
         let sync_resp = send_with_retry(|| client.post(&sync_url).json(&sync_request))
             .await

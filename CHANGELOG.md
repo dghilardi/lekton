@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- The **CI publications** audit filter now includes release finalization and promotion by source ID and release, schema ingest by name and version, and prompt ingest by slug. Schema and prompt outcomes show whether content was saved or unchanged.
+
 ### Changed
 
 - Integration tests now start MongoDB, MinIO and Meilisearch once per process. Each test keeps its own database, bucket and search indexes.

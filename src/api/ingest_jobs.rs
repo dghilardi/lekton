@@ -166,12 +166,17 @@ pub async fn ensure_source_idle(
         token,
     )
     .await?;
+    check_source_idle(state, source_id).await?;
+    Ok(token)
+}
+
+pub(crate) async fn check_source_idle(state: &AppState, source_id: &str) -> Result<(), AppError> {
     if let Some(queue) = &state.ingest_queue {
         if queue.repository.has_active_source(source_id).await? {
             return Err(AppError::BadRequest("This source has pending imports; wait for their completion before archiving, finalizing or promoting".into()));
         }
     }
-    Ok(token)
+    Ok(())
 }
 
 #[cfg(test)]

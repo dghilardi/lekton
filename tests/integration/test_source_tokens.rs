@@ -106,7 +106,7 @@ async fn a_source_belongs_to_the_first_token_that_publishes_it() {
     let bindings = state.source_token_repo.clone();
     let app = server(state);
     let (first, first_raw) = token(&env, "first", &["team/*"]).await;
-    let (_, second_raw) = token(&env, "second", &["team/*"]).await;
+    let (second, second_raw) = token(&env, "second", &["team/*"]).await;
 
     // Neither a sync that only plans uploads nor a failed import binds.
     app.post("/api/v1/sync")
@@ -167,8 +167,20 @@ async fn a_source_belongs_to_the_first_token_that_publishes_it() {
     assert_eq!(docs[0].outcome, Outcome::Applied);
     assert_eq!(docs[0].actor_id, first);
     let denied = events(&env, AuditKind::Publication).await;
-    let denied = denied.iter().filter(|e| e.outcome == Outcome::Denied);
-    assert_eq!(denied.count(), 4, "one import and one sync per token");
+    let denied: Vec<_> = denied
+        .iter()
+        .filter(|e| e.outcome == Outcome::Denied)
+        .collect();
+    assert_eq!(denied.len(), 8);
+    use lekton::db::audit_repository::PublicationOperation::*;
+    for actor in [second.as_str(), "legacy"] {
+        for operation in [Ingest, Sync, FinalizeRelease, PromoteRelease] {
+            assert!(denied.iter().any(|e| e.actor_id == actor && matches!(
+                &e.details, AuditDetails::Publication { publication }
+                if publication.operation == operation && publication.source_id.as_deref() == Some("docs")
+            )));
+        }
+    }
 }
 
 #[tokio::test]

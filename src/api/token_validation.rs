@@ -1,3 +1,4 @@
+use crate::db::service_token_models::ServiceToken;
 use crate::db::service_token_repository::ServiceTokenRepository;
 use crate::error::AppError;
 
@@ -66,6 +67,54 @@ pub async fn resolve_service_token(
         can_write: token.can_write,
         name: token.name,
     })
+}
+
+/// Keep the existing schema and prompt token rules separate from document
+/// publishing. The caller needs the authenticated ID even on a scope refusal.
+/// None denotes the configured legacy token.
+pub(crate) async fn authenticate_artifact_token(
+    repo: &dyn ServiceTokenRepository,
+    legacy: Option<&str>,
+    raw: &str,
+) -> Result<Option<ServiceToken>, AppError> {
+    if !raw.is_empty() && legacy == Some(raw) {
+        return Ok(None);
+    }
+    let hash = crate::auth::token_service::TokenService::hash_token(raw);
+    let token = repo
+        .find_by_hash(&hash)
+        .await?
+        .ok_or_else(|| AppError::Auth("Invalid service token".into()))?;
+    if !token.is_active {
+        return Err(AppError::Auth("Service token is deactivated".into()));
+    }
+    Ok(Some(token))
+}
+
+pub(crate) async fn authorize_artifact(
+    repo: &dyn ServiceTokenRepository,
+    token: Option<&ServiceToken>,
+    target: &str,
+    kind: &str,
+) -> Result<(), AppError> {
+    let Some(token) = token else { return Ok(()) };
+    if !token.can_write {
+        return Err(AppError::Forbidden(
+            "Token does not have write permission".into(),
+        ));
+    }
+    if !token.matches_slug(target) {
+        return Err(AppError::Forbidden(format!(
+            "Token does not have access to this {kind} scope"
+        )));
+    }
+    if let Err(err) = repo.touch_last_used(&token.id).await {
+        tracing::warn!(
+            "Failed to update last_used_at for token {}: {err}",
+            token.id
+        );
+    }
+    Ok(())
 }
 
 /// Validate a raw service token (legacy or active DB token) without any scope

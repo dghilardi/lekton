@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- The English project homepage now showcases the portal and follows a documentation question through review and publication. Existing Italian links lead to the English site.
+
 ## [0.48.0] 2026-12-27
 
 ### Added

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="{{description}}">
+  <meta name="color-scheme" content="light dark">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="{{title}}">
+  <meta property="og:description" content="{{description}}">
+  <meta property="og:site_name" content="Lekton">
+  <meta property="og:url" content="{{canonicalUrl}}">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:image" content="{{shareImageUrl}}">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Lekton — Many repos. One portal.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{title}}">
+  <meta name="twitter:description" content="{{description}}">
+  <meta name="twitter:image" content="{{shareImageUrl}}">
+  <meta name="twitter:image:alt" content="Lekton — Many repos. One portal.">
+  <title>{{title}}</title>
+  <link rel="canonical" href="{{canonicalUrl}}">
+  <link rel="icon" href="{{root}}assets/favicon.svg" type="image/svg+xml">
+  <script type="application/ld+json">{{structuredData}}</script>
+  <script src="{{root}}assets/theme-init.js"></script>
+  <link rel="stylesheet" href="{{root}}assets/theme.css">
+  <link rel="stylesheet" href="{{root}}assets/site.css">
+  <script src="{{root}}assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="icon-logo" viewBox="0 0 100 100"><path d="M12 19 34 8v62h57L79 91H12z M43 22 64 12 51 61h-8z M60 61l12-30 20-7-21 37z"/></symbol>
+    <symbol id="icon-doc" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z M14 2v6h6 M8 13h8 M8 17h6"/></symbol>
+    <symbol id="icon-code" viewBox="0 0 24 24"><path d="m8 5-7 7 7 7 M16 5l7 7-7 7"/></symbol>
+    <symbol id="icon-prompt" viewBox="0 0 24 24"><path d="M21 11a8 8 0 0 1-8 8H6l-5 3V11a10 10 0 0 1 20 0Z M7 10h10 M7 14h6"/></symbol>
+    <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M3 12h18 m-6-6 6 6-6 6"/></symbol>
+    <symbol id="icon-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 1v2 m0 18v2 M1 12h2 m18 0h2 M4 4l2 2 m12 12 2 2 M4 20l2-2 M18 6l2-2"/></symbol>
+    <symbol id="icon-moon" viewBox="0 0 24 24"><path d="M21 14a9 9 0 0 1-11-11 9 9 0 1 0 11 11Z"/></symbol>
+    <symbol id="icon-system" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8 m-4-4v4"/></symbol>
+  </svg>
+  <header class="container header-inner">
+    <a class="brand" href="{{root}}" aria-label="Lekton home">
+      <svg class="icon brand-mark" aria-hidden="true"><use href="#icon-logo"/></svg>Lekton
+    </a>
+    <nav aria-label="Main">
+      {{navigation}}
+      <a href="https://github.com/dghilardi/lekton/blob/main/README.md">Documentation</a>
+      <a class="github" href="https://github.com/dghilardi/lekton">GitHub ↗</a>
+    </nav>
+    <button class="theme-toggle" type="button" data-theme-toggle hidden aria-label="Switch theme"
+      data-system-label="System theme. Switch to light" data-light-label="Light theme. Switch to dark" data-dark-label="Dark theme. Follow system">
+      <svg class="icon theme-system" aria-hidden="true"><use href="#icon-system"/></svg>
+      <svg class="icon theme-light" aria-hidden="true"><use href="#icon-sun"/></svg>
+      <svg class="icon theme-dark" aria-hidden="true"><use href="#icon-moon"/></svg>
+    </button>
+  </header>
+  <main class="container" id="main">
+    {{body}}
+  </main>
+  <footer class="container">
+    <span>Built in Rust · <a href="https://github.com/dghilardi/lekton/blob/main/LICENSE">AGPL-3.0</a></span>
+    <a href="https://github.com/dghilardi/lekton/releases">Releases</a>
+    <a href="https://github.com/dghilardi/lekton">GitHub ↗</a>
+  </footer>
+</body>
+</html>

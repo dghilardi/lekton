@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { extractTheme } from './theme.mjs';
-import { content } from './content.mjs';
 import { createSeo, normalizeSiteUrl, defaultSiteUrl } from './seo.mjs';
 
 const stylesheet = await readFile(new URL('../style/tailwind.css', import.meta.url), 'utf8');
@@ -23,43 +22,30 @@ test('missing theme tokens fail the build instead of publishing an unrelated fal
   assert.throws(() => extractTheme(stylesheet.replaceAll('[data-theme="dark"]', '[data-theme="removed"]')), /missing the dark variant/);
 });
 
-test('each locale produces complete static HTML with project-relative assets and locale links', async () => {
+test('the English showcase is static, theme-aware and discoverable under the project prefix', async () => {
   execFileSync(process.execPath, [new URL('./build.mjs', import.meta.url).pathname]);
-  for (const lang of ['en', 'it']) {
-    const html = await readFile(new URL(lang === 'en' ? './dist/index.html' : './dist/it/index.html', import.meta.url), 'utf8');
-    assert.match(html, new RegExp(`<html lang="${lang}">`));
-    assert.ok(html.includes(content[lang].headingFirst));
-    assert.ok(html.includes(content[lang].requirementsTitle));
-    for (const screen of ['doc', 'api', 'prompt', 'search']) {
-      for (const theme of ['light', 'dark']) {
-        const path = `assets/screens/${screen}-${theme}.png`;
-        assert.ok(html.includes((lang === 'en' ? './' : '../') + path));
-        const capture = await readFile(new URL('./dist/' + path, import.meta.url));
-        assert.equal(capture.readUInt32BE(16), 1100);
-        assert.equal(capture.readUInt32BE(20), 710);
-      }
+  const html = await readFile(new URL('./dist/index.html', import.meta.url), 'utf8');
+  assert.match(html, /Many repos/);
+  assert.match(html, /Illustrative demo/);
+  assert.doesNotMatch(html, /\{\{\w+\}\}|hreflang="it"/);
+  assert.ok(html.includes(`<link rel="canonical" href="${defaultSiteUrl}">`));
+  assert.ok(html.includes(`<meta property="og:url" content="${defaultSiteUrl}">`));
+  const graph = JSON.parse(html.match(/<script type="application\/ld\+json">(.*?)<\/script>/)[1])['@graph'];
+  assert.equal(graph[1].inLanguage, 'en');
+  assert.equal(graph[1].url, defaultSiteUrl);
+  for (const screen of ['doc', 'api', 'prompt', 'search']) {
+    for (const mode of ['light', 'dark']) {
+      const path = `assets/screens/${screen}-${mode}.png`;
+      assert.ok(html.includes('./' + path));
+      const capture = await readFile(new URL('./dist/' + path, import.meta.url));
+      assert.equal(capture.readUInt32BE(16), 1100);
+      assert.equal(capture.readUInt32BE(20), 710);
     }
-    assert.doesNotMatch(html, /\{\{\w+\}\}/);
-    assert.doesNotMatch(html, /(?:src|href)="\/assets\//);
-    assert.match(html, lang === 'en' ? /href="\.\/it\/"/ : /href="\.\.\/"/);
-    assert.match(html, /docker compose up --build/);
-    assert.match(html, /docker compose up --build lekton demo-loader/);
-    const canonical = lang === 'en' ? defaultSiteUrl : `${defaultSiteUrl}it/`;
-    assert.ok(html.includes(`<link rel="canonical" href="${canonical}">`));
-    assert.ok(html.includes(`<link rel="alternate" hreflang="en" href="${defaultSiteUrl}">`));
-    assert.ok(html.includes(`<link rel="alternate" hreflang="it" href="${defaultSiteUrl}it/">`));
-    assert.ok(html.includes(`<link rel="alternate" hreflang="x-default" href="${defaultSiteUrl}">`));
-    const structuredData = JSON.parse(html.match(/<script type="application\/ld\+json">(.*?)<\/script>/s)[1]);
-    const page = structuredData['@graph'].find(entry => entry['@type'] === 'WebPage');
-    assert.equal(page.url, canonical);
-    assert.equal(page.inLanguage, lang);
-    assert.equal(page.description, content[lang].description);
-    assert.ok(html.includes(`<meta property="og:url" content="${canonical}">`));
-    assert.ok(html.includes(`<meta property="og:image" content="${defaultSiteUrl}assets/social.png">`));
   }
   assert.equal(await readFile(new URL('./dist/.nojekyll', import.meta.url), 'utf8'), '');
   const sitemap = await readFile(new URL('./dist/sitemap.xml', import.meta.url), 'utf8');
-  assert.deepEqual([...sitemap.matchAll(/<loc>(.*?)<\/loc>/g)].map(match => match[1]), [defaultSiteUrl, `${defaultSiteUrl}it/`]);
+  assert.ok(sitemap.includes(`<loc>${defaultSiteUrl}</loc>`));
+  assert.ok(!sitemap.includes(`${defaultSiteUrl}it/`));
   assert.doesNotMatch(sitemap, /lastmod|localhost/);
   const favicon = await readFile(new URL('./dist/assets/favicon.svg', import.meta.url), 'utf8');
   const mark = favicon.match(/<path d="([^"]+)"/)[1];
@@ -80,9 +66,9 @@ test('deployment URL validation prevents ambiguous canonical and sitemap URLs', 
   }
 });
 
-test('translated JSON-LD stays valid without allowing embedded script termination', () => {
+test('JSON-LD stays valid without allowing embedded script termination', () => {
   const title = 'Lekton </script><script>alert("example")</script>';
-  const { structuredData } = createSeo('en', { ...content.en, title }, defaultSiteUrl);
+  const { structuredData } = createSeo('', { title }, defaultSiteUrl);
   assert.doesNotMatch(structuredData, /<script|<\/script/);
   assert.equal(JSON.parse(structuredData)['@graph'][1].name, title);
 });
@@ -90,12 +76,12 @@ test('translated JSON-LD stays valid without allowing embedded script terminatio
 test('a custom deployment prefix updates metadata and sitemap while assets stay relative', async () => {
   try {
     execFileSync(process.execPath, [new URL('./build.mjs', import.meta.url).pathname, '--site-url', 'https://example.com/portal']);
-    const html = await readFile(new URL('./dist/it/index.html', import.meta.url), 'utf8');
-    assert.match(html, /rel="canonical" href="https:\/\/example.com\/portal\/it\/"/);
+    const html = await readFile(new URL('./dist/index.html', import.meta.url), 'utf8');
+    assert.match(html, /rel="canonical" href="https:\/\/example.com\/portal\/"/);
     assert.match(html, /property="og:image" content="https:\/\/example.com\/portal\/assets\/social.png"/);
-    assert.match(html, /href="\.\.\/assets\/site.css"/);
+    assert.match(html, /href="\.\/assets\/site.css"/);
     const sitemap = await readFile(new URL('./dist/sitemap.xml', import.meta.url), 'utf8');
-    assert.ok(sitemap.includes('<loc>https://example.com/portal/it/</loc>'));
+    assert.ok(sitemap.includes('<loc>https://example.com/portal/</loc>'));
     assert.ok(!sitemap.includes(defaultSiteUrl));
   } finally {
     execFileSync(process.execPath, [new URL('./build.mjs', import.meta.url).pathname]);

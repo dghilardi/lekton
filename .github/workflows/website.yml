@@ -48,7 +48,7 @@ jobs:
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Test both languages, themes and accessibility
+      - name: Test the showcase, themes and accessibility
         run: npm run test:website:e2e
 
       - name: Build static website

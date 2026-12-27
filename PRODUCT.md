@@ -24,7 +24,7 @@ Document ingestion, access controls, Markdown and visual editing, OpenAPI/AsyncA
 
 ## Brand Commitments
 
-Preserve the Lekton name. The public website is available in English and Italian. The user requests a minimal, modern presentation with concrete capabilities and usage instructions, without inflated marketing claims. The website and application must share a recognizable visual identity. The existing default light and dark themes are the starting point; any proposed theme changes must be shown together with the landing page before implementation.
+Preserve the Lekton name. The public website is in English. Preserve the old Italian landing URL as a redirect. The user requests a minimal, modern presentation with concrete capabilities and usage instructions, without inflated marketing claims. The website and application must share a recognizable visual identity. The existing default light and dark themes are the starting point; any proposed theme changes must be shown together with the landing page before implementation.
 
 ## Evidence on Hand
 

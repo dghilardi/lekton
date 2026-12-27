@@ -30,6 +30,7 @@ mod test_ingest_jobs;
 mod test_ingest_long_poll_e2e;
 mod test_learn_repository;
 mod test_manual_page;
+mod test_mcp_protocol;
 mod test_mcp_read;
 mod test_mcp_search;
 mod test_migrations;

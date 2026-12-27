@@ -190,6 +190,28 @@ scrape_configs:
 
 ---
 
+## MCP Protocol Versions
+
+The `/mcp` endpoint speaks the versions of the MCP specification up to
+`2025-11-25`, which begin with an `initialize` request.
+
+- With `mcp.stateful_mode = true` (the default), the server answers `initialize`
+  with the version the client asks for and keeps a session in memory. Several
+  replicas need sticky sessions.
+- With `mcp.stateful_mode = false` there are no sessions, and `initialize` always
+  answers `2025-03-26`. Tools work the same.
+
+Version `2026-07-28` removes `initialize` and sessions, and is not supported yet:
+it needs `rmcp` 3. A request in that version gets HTTP 400 with a plain text
+body, on which clients that also know an older version start again with
+`initialize`. Clients that know only `2026-07-28` cannot connect.
+
+Tools that return JSON do so twice: as text, and as `structuredContent` for
+clients on `2025-06-18` or later, where a list is in `results`. Read-only tools
+are marked with `readOnlyHint`, so that clients can run them without asking.
+
+---
+
 ## MongoDB
 
 ### AI usage report identities

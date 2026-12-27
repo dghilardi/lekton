@@ -365,13 +365,13 @@ fn use_navbar_groups() -> Resource<Result<Vec<NavGroup>, ServerFnError>> {
 }
 
 /// The drawer's global destinations on small screens: the portal areas first,
-/// so Registry, Chat and Learn are one tap away, then the documentation entries
-/// unless the page's own sidebar already lists them.
+/// so Registry, Chat and Learn are one tap away, then the documentation
+/// sections. Those start folded on documentation pages, above the page's tree.
 #[component]
 fn SectionMenuItems(
     items: Vec<NavItem>,
     groups: Vec<NavGroup>,
-    #[prop(default = true)] include_docs: bool,
+    fold_sections: bool,
 ) -> impl IntoView {
     let current_user = use_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
     let navigation = use_context::<crate::app::DelegatedNavigation>();
@@ -386,27 +386,47 @@ fn SectionMenuItems(
             .cloned()
             .collect(),
     );
-    let docs = include_docs.then(|| {
+    let sections = view! {
+        {standalone.into_iter().map(|item| view! {
+            <li><a href=crate::components::pinned_doc_href(&format!("/docs/{}", item.slug))>{item.title}</a></li>
+        }).collect::<Vec<_>>()}
+        {groups.into_iter().flat_map(|group| {
+            let gis: Vec<_> = items.iter()
+                .filter(|i| group.items.contains(&i.slug))
+                .cloned()
+                .collect();
+            let mut all = vec![
+                view! { <li class="menu-title">{group.title}</li> }.into_any()
+            ];
+            all.extend(gis.into_iter().map(|i| view! {
+                <li><a href=crate::components::pinned_doc_href(&format!("/docs/{}", i.slug))>{i.title}</a></li>
+            }.into_any()));
+            all
+        }).collect::<Vec<_>>()}
+    };
+    let docs = if fold_sections {
+        // A signal rather than the browser's own toggle, so that the list is
+        // folded again on the next page.
+        let open = RwSignal::new(false);
+        view! {
+            <li>
+                <details open=open>
+                    <summary class="text-inherit!" on:click=move |ev| {
+                        ev.prevent_default();
+                        open.update(|open| *open = !*open);
+                    }>"Documentation"</summary>
+                    <ul>{sections}</ul>
+                </details>
+            </li>
+        }
+        .into_any()
+    } else {
         view! {
             <li class="menu-title">"Documentation"</li>
-            {standalone.into_iter().map(|item| view! {
-                <li><a href=crate::components::pinned_doc_href(&format!("/docs/{}", item.slug))>{item.title}</a></li>
-            }).collect::<Vec<_>>()}
-            {groups.into_iter().flat_map(|group| {
-                let gis: Vec<_> = items.iter()
-                    .filter(|i| group.items.contains(&i.slug))
-                    .cloned()
-                    .collect();
-                let mut all = vec![
-                    view! { <li class="menu-title">{group.title}</li> }.into_any()
-                ];
-                all.extend(gis.into_iter().map(|i| view! {
-                    <li><a href=crate::components::pinned_doc_href(&format!("/docs/{}", i.slug))>{i.title}</a></li>
-                }.into_any()));
-                all
-            }).collect::<Vec<_>>()}
+            {sections}
         }
-    });
+        .into_any()
+    };
 
     view! {
         <li><a href="/">"Home"</a></li>
@@ -687,28 +707,19 @@ pub fn Layout(children: Children) -> impl IntoView {
                                 {move || {
                                     let items = use_navigation().get()?.ok()?;
                                     let groups = use_navbar_groups().get()?.ok()?;
-                                    let include_docs = !path.get().starts_with("/docs");
-                                    Some(view! { <SectionMenuItems items=items groups=groups include_docs=include_docs /> })
+                                    let fold_sections = path.get().starts_with("/docs");
+                                    Some(view! { <SectionMenuItems items groups fold_sections /> })
                                 }}
                             </Suspense>
                         </ul>
                         <Show when=move || has_context_sidebar.get()>
                             <div class="divider my-2 lg:hidden"></div>
-                            {move || {
-                                let path = path.get();
-
-                                if path.starts_with("/docs") {
-                                    view! { <DocsSidebar /> }.into_any()
-                                } else if path.starts_with("/schemas") {
-                                    view! { <RegistrySidebar /> }.into_any()
-                                } else if path.starts_with("/chat") {
-                                    view! { <ChatSidebar /> }.into_any()
-                                } else if path.starts_with("/admin") {
-                                    view! { <AdminSidebar /> }.into_any()
-                                } else {
-                                    view! { <span></span> }.into_any()
-                                }
-                            }}
+                            // `Show` keeps each sidebar, and the groups open in
+                            // it, while the path changes within its area.
+                            <Show when=move || path.get().starts_with("/docs")><DocsSidebar /></Show>
+                            <Show when=move || path.get().starts_with("/schemas")><RegistrySidebar /></Show>
+                            <Show when=move || path.get().starts_with("/chat")><ChatSidebar /></Show>
+                            <Show when=move || path.get().starts_with("/admin")><AdminSidebar /></Show>
                         </Show>
                     </nav>
                 </div>
@@ -727,14 +738,9 @@ mod tests {
             title: slug.into(),
             parent_slug: None,
             order: 0,
+            has_page: true,
             children: (0..children)
-                .map(|i| NavItem {
-                    slug: format!("{slug}/{i}"),
-                    title: format!("{i}"),
-                    parent_slug: Some(slug.into()),
-                    order: 0,
-                    children: vec![],
-                })
+                .map(|i| item(&format!("{slug}/{i}"), 0))
                 .collect(),
         }
     }

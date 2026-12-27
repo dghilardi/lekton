@@ -533,6 +533,14 @@ an archiving sync, finalize or promote a release.
 * **Format:** Support for GitHub Flavored Markdown (GFM) and MDX-lite (custom Rust components injected into the stream).
 * **Performance:** Time to First Byte (TTFB) < 50ms.
 * **Navigation:** Dynamic sidebar generation based on the user's role and the MongoDB hierarchy tree.
+  The sidebar lists the top-level section that holds the page in that tree,
+  whatever the page's URL says. It opens at the current page with only the
+  groups around it unfolded, then leaves them as the reader sets them until the
+  section changes. A group with a document of its own lists it as its first
+  entry. On small screens the drawer also lists the other sections, folded on
+  documentation pages.
+* **Page title:** A page whose text has no H1 shows the document's title above
+  it, unless its first heading already repeats the title.
 * **Home page:** `/` shows the document with the slug `home` to the readers who
   can open it, under the same rules as any other page (access level, drafts,
   archiving, release pins), and a standard welcome to everyone else. Below it,

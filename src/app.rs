@@ -274,6 +274,8 @@ pub struct NavItem {
     pub title: String,
     pub parent_slug: Option<String>,
     pub order: u32,
+    /// False for a folder of the tree that has pages in it but none of its own.
+    pub has_page: bool,
     pub children: Vec<NavItem>,
 }
 

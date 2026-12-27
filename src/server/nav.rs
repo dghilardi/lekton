@@ -55,6 +55,7 @@ pub async fn get_navigation(pins: Option<Vec<String>>) -> Result<Vec<NavItem>, S
                 title: doc.title,
                 parent_slug,
                 order: doc.order,
+                has_page: true,
                 children: vec![],
             }
         })
@@ -94,6 +95,7 @@ pub async fn get_navigation(pins: Option<Vec<String>>) -> Result<Vec<NavItem>, S
                     title,
                     parent_slug: next_parent.clone(),
                     order: 0,
+                    has_page: false,
                     children: vec![],
                 };
 

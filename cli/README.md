@@ -105,7 +105,7 @@ Supported document fields:
 
 | Field | Required | Description |
 |---|---|---|
-| `title` | No | Human-readable title. Defaults to a humanized slug segment. |
+| `title` | No | Human-readable title. Defaults to a humanized slug segment. Shown above the text when the body has no H1. |
 | `summary` | No | Short summary used for MCP resource discovery. Recommended length: 50-200 characters. |
 | `slug` | No | Explicit document slug. Defaults to title-derived slug, then path-derived slug. |
 | `access_level` | No | Falls back to `default_access_level`, then `public`. |

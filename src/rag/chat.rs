@@ -7,8 +7,9 @@ use async_openai::types::chat::{
     ChatCompletionRequestAssistantMessage, ChatCompletionRequestAssistantMessageContent,
     ChatCompletionRequestMessage, ChatCompletionRequestSystemMessage,
     ChatCompletionRequestSystemMessageContent, ChatCompletionRequestUserMessage,
-    ChatCompletionRequestUserMessageContent, ChatCompletionStreamOptions, CompletionUsage,
-    CreateChatCompletionRequest, CreateChatCompletionStreamResponse, FinishReason,
+    ChatCompletionRequestUserMessageContent, ChatCompletionResponseStream,
+    ChatCompletionStreamOptions, CompletionUsage, CreateChatCompletionRequest,
+    CreateChatCompletionStreamResponse, FinishReason,
 };
 use chrono::Utc;
 use futures::StreamExt;
@@ -23,13 +24,14 @@ use crate::db::chat_models::{
 use crate::db::chat_repository::ChatRepository;
 use crate::error::AppError;
 use crate::rag::analyzer::{QueryAnalyzer, QueryPlan};
-use crate::rag::client::format_llm_error;
+use crate::rag::client::{bounded_step, format_llm_error};
 use crate::rag::embedding::EmbeddingService;
 use crate::rag::hyde::HydeService;
 use crate::rag::provider::LlmProvider;
 use crate::rag::query_rewriter::QueryRewriter;
 use crate::rag::reranker::Reranker;
 use crate::rag::vectorstore::{SourceKind, VectorSearchResult, VectorStore};
+use crate::search::attachment_search::AttachmentSearchService;
 use crate::search::client::SearchService;
 use crate::usage;
 use crate::usage::UsageKey;
@@ -103,6 +105,9 @@ pub struct ChatService {
     /// Optional Meilisearch service used for hybrid search (RRF). `None` when
     /// hybrid search is disabled or Meilisearch is not configured.
     search_service: Option<Arc<dyn SearchService>>,
+    /// Lexical search over attachment pages for the hybrid branch. `None` when
+    /// attachments are excluded from retrieval or not searchable.
+    attachment_search: Option<Arc<dyn AttachmentSearchService>>,
     /// Optional cross-encoder reranker applied after retrieval. `None` when
     /// both URL and Google project are empty.
     reranker: Option<Arc<dyn Reranker>>,
@@ -258,6 +263,7 @@ impl ChatService {
         embedding: Arc<dyn EmbeddingService>,
         vectorstore: Arc<dyn VectorStore>,
         search_service: Option<Arc<dyn SearchService>>,
+        attachment_search: Option<Arc<dyn AttachmentSearchService>>,
         reranker: Option<Arc<dyn Reranker>>,
         include_attachments: bool,
     ) -> Result<Self, AppError> {
@@ -345,6 +351,7 @@ impl ChatService {
             retrieval_candidate_limit: config.retrieval_candidate_limit,
             context_chunk_limit: config.context_chunk_limit,
             search_service: hybrid_search_service,
+            attachment_search: attachment_search.filter(|_| include_attachments),
             reranker,
             analyzer,
             hyde,
@@ -564,7 +571,7 @@ impl ChatService {
     /// Returns a stream that the caller can forward as SSE.
     #[tracing::instrument(skip(self, user_ctx, user_message), fields(session_id = ?session_id))]
     pub async fn stream_response(
-        &self,
+        self: &Arc<Self>,
         user_ctx: &UserContext,
         session_id: Option<String>,
         user_message: String,
@@ -580,7 +587,7 @@ impl ChatService {
     /// it is still the last message of the session.
     #[tracing::instrument(skip(self, user_ctx), fields(session_id = %session_id))]
     pub async fn regenerate_response(
-        &self,
+        self: &Arc<Self>,
         user_ctx: &UserContext,
         session_id: String,
         message_id: String,
@@ -605,7 +612,7 @@ impl ChatService {
     }
 
     async fn stream_turn(
-        &self,
+        self: &Arc<Self>,
         user_ctx: &UserContext,
         session_id: Option<String>,
         turn: ChatTurn,
@@ -696,183 +703,92 @@ impl ChatService {
         // stray "Il" back as context derails the next turn.
         let history = prompt_history(history);
 
-        // 4-7. Pure retrieval (analyzer + HyDE + decomposition + vector search +
-        //      hybrid RRF + reranker). Side-effect-free w.r.t. chat persistence.
-        let retrieval = self
-            .retrieve_only(user_ctx, &user_message, &history, &session_id, mode)
-            .await?;
-
-        let search_results = self
-            .expand_results_to_parent(user_ctx, retrieval.post_rerank, &session_id)
-            .await?;
-        let source_references = build_source_references(&search_results);
-
-        // 7. Build context string from search results.
-        // Each chunk is wrapped in explicit BEGIN/END DOCUMENT markers so the
-        // model can treat its contents strictly as reference data. Document text
-        // is authenticated (ingested via service token), but fencing it as data
-        // mitigates prompt-injection carried inside the corpus ("ignore previous
-        // instructions…"). The default system template instructs the model not
-        // to follow directives found between these markers.
-        let context = build_context_prompt(
-            &search_results,
-            &source_references,
-            MAX_CONTEXT_PROMPT_CHARS,
-        );
-
-        // 8. Render system prompt via Tera
-        let mut tera_ctx = tera::Context::new();
-        tera_ctx.insert("context", &context);
-        tera_ctx.insert("question", &user_message);
-        let mut system_prompt = self
-            .tera
-            .render(&self.system_template_name, &tera_ctx)
-            .map_err(|e| AppError::Internal(format!("tera render failed: {e}")))?;
-        system_prompt.push_str(CITATION_INSTRUCTIONS);
-
-        // 9. Build message array: system prompt + history + current user message
-        let mut messages: Vec<ChatCompletionRequestMessage> = Vec::new();
-        messages.push(ChatCompletionRequestMessage::System(
-            ChatCompletionRequestSystemMessage {
-                content: ChatCompletionRequestSystemMessageContent::Text(system_prompt),
-                name: None,
-            },
-        ));
-
-        // history was fetched before the current user message was saved, so it
-        // contains only prior turns — include all of it.
-        for msg in select_history_for_prompt(&history, MAX_HISTORY_PROMPT_CHARS) {
-            match msg.role.as_str() {
-                "user" => {
-                    messages.push(ChatCompletionRequestMessage::User(
-                        ChatCompletionRequestUserMessage {
-                            content: ChatCompletionRequestUserMessageContent::Text(
-                                msg.content.clone(),
-                            ),
-                            name: None,
-                        },
-                    ));
-                }
-                "assistant" => {
-                    messages.push(ChatCompletionRequestMessage::Assistant(
-                        ChatCompletionRequestAssistantMessage {
-                            content: Some(ChatCompletionRequestAssistantMessageContent::Text(
-                                msg.content.clone(),
-                            )),
-                            name: None,
-                            tool_calls: None,
-                            refusal: None,
-                            audio: None,
-                            ..Default::default()
-                        },
-                    ));
-                }
-                _ => {}
-            }
-        }
-
-        // Add current user message
-        messages.push(ChatCompletionRequestMessage::User(
-            ChatCompletionRequestUserMessage {
-                content: ChatCompletionRequestUserMessageContent::Text(user_message),
-                name: None,
-            },
-        ));
-
-        let llm_messages = summarize_messages(&messages);
-        let chat_model = self.chat_model.clone();
-        tracing::debug!(
-            session_id = %session_id,
-            model = %chat_model,
-            messages = ?llm_messages,
-            "RAG: sending chat request to LLM"
-        );
-
-        // 10. Create streaming LLM request
-        let prompt_chars = usage::prompt_chars(&messages);
-        let request = build_chat_request(&chat_model, messages, true, self.chat_max_output_tokens);
-
-        let llm_client = self
-            .llm_provider
-            .get_client_with_headers(&self.chat_headers)
-            .await?;
-
-        let mut stream = llm_client
-            .chat()
-            .create_stream(request)
-            .await
-            .map_err(|e| {
-                AppError::Internal(format!(
-                    "LLM stream creation failed: {}",
-                    format_llm_error(&e)
-                ))
-            })?;
-
-        // 11. Build SSE event stream
-        let chat_repo = self.chat_repo.clone();
-        let sid = session_id.clone();
-        let sources = source_references.clone();
-        let usage_key = user_ctx.usage_key();
-        let in_flight = self.in_flight.clone();
-        let stop = in_flight.register(&session_id);
+        // Retrieval runs inside the stream: the response headers and the
+        // session leave at once, so a proxy does not time out on a slow
+        // retrieval and the reader can already stop the turn.
+        let service = Arc::clone(self);
+        let user_ctx = user_ctx.clone();
+        let sid = session_id;
+        let stop = self.in_flight.register(&sid);
 
         let event_stream = async_stream::stream! {
             // Held for the life of the stream, not just of this function: the
             // generation is in flight until the last token.
             let _admission = admission;
+            let chat_model = &service.chat_model;
             // First event: session ID
             yield ChatEvent::Session { session_id: sid.clone() };
-            yield ChatEvent::Sources {
-                sources: sources.clone(),
-            };
 
             let mut answer = AnswerAccumulator::default();
+            let mut sources = Vec::new();
             let mut failed = false;
             let mut stopped = false;
 
-            loop {
-                let chunk_result = tokio::select! {
-                    biased;
-                    _ = stop.notified() => {
-                        // Dropping the provider stream ends the generation.
-                        stopped = true;
-                        break;
-                    }
-                    next = stream.next() => match next {
-                        Some(chunk_result) => chunk_result,
-                        None => break,
-                    },
-                };
-                match chunk_result {
-                    Ok(chunk) => {
-                        for content in answer.push(&chunk) {
-                            yield ChatEvent::Delta { content };
+            let prepared = tokio::select! {
+                biased;
+                _ = stop.notified() => None,
+                prepared = service.prepare_answer(&user_ctx, &user_message, &history, &sid, mode) => {
+                    Some(prepared)
+                }
+            };
+            match prepared {
+                None => stopped = true,
+                Some(Err(e)) => {
+                    tracing::error!(session_id = %sid, error = %e, "RAG: could not prepare the answer");
+                    yield ChatEvent::Error { message: preparation_error_message(e) };
+                    failed = true;
+                }
+                Some(Ok(PreparedAnswer { sources: found, prompt_chars, mut tokens })) => {
+                    sources = found;
+                    yield ChatEvent::Sources {
+                        sources: sources.clone(),
+                    };
+
+                    loop {
+                        let chunk_result = tokio::select! {
+                            biased;
+                            _ = stop.notified() => {
+                                // Dropping the provider stream ends the generation.
+                                stopped = true;
+                                break;
+                            }
+                            next = tokens.next() => match next {
+                                Some(chunk_result) => chunk_result,
+                                None => break,
+                            },
+                        };
+                        match chunk_result {
+                            Ok(chunk) => {
+                                for content in answer.push(&chunk) {
+                                    yield ChatEvent::Delta { content };
+                                }
+                            }
+                            Err(e) => {
+                                let error_message = format_llm_error(&e);
+                                tracing::error!("LLM stream error: {error_message}");
+                                yield ChatEvent::Error {
+                                    message: format!("LLM error: {error_message}"),
+                                };
+                                failed = true;
+                                break;
+                            }
                         }
                     }
-                    Err(e) => {
-                        let error_message = format_llm_error(&e);
-                        tracing::error!("LLM stream error: {error_message}");
-                        yield ChatEvent::Error {
-                            message: format!("LLM error: {error_message}"),
-                        };
-                        failed = true;
-                        break;
-                    }
+
+                    // A stream that dies partway still burned whatever the provider
+                    // generated before it broke.
+                    usage::record_chat(
+                        &user_ctx.usage_key(),
+                        usage::LlmFeature::Chat,
+                        chat_model,
+                        answer.usage.as_ref(),
+                        prompt_chars,
+                        answer.content.len(),
+                    );
                 }
             }
 
-            // A stream that dies partway still burned whatever the provider
-            // generated before it broke.
-            usage::record_chat(
-                &usage_key,
-                usage::LlmFeature::Chat,
-                &chat_model,
-                answer.usage.as_ref(),
-                prompt_chars,
-                answer.content.len(),
-            );
-
-            in_flight.finish(&sid, &stop);
+            service.in_flight.finish(&sid, &stop);
             let status = if failed {
                 ChatMessageStatus::Error
             } else if stopped && !answer.finished {
@@ -928,10 +844,10 @@ impl ChatService {
                     cited_sources: Some(cited_sources.clone()),
                     created_at: Utc::now(),
                 };
-                if let Err(e) = chat_repo.add_message(msg).await {
+                if let Err(e) = service.chat_repo.add_message(msg).await {
                     tracing::error!("Failed to save assistant message: {e}");
                 }
-                if let Err(e) = chat_repo.touch_session(&sid).await {
+                if let Err(e) = service.chat_repo.touch_session(&sid).await {
                     tracing::error!("Failed to touch session: {e}");
                 }
                 Some(msg_id)
@@ -945,6 +861,136 @@ impl ChatService {
         Ok(Box::pin(event_stream))
     }
 
+    /// Retrieve the context for a question and send it to the model, up to the
+    /// point where the answer starts arriving.
+    async fn prepare_answer(
+        &self,
+        user_ctx: &UserContext,
+        user_message: &str,
+        history: &[ChatMessage],
+        session_id: &str,
+        mode: RetrievalMode,
+    ) -> Result<PreparedAnswer, AppError> {
+        // 4-7. Pure retrieval (analyzer + HyDE + decomposition + vector search +
+        //      hybrid RRF + reranker). Side-effect-free w.r.t. chat persistence.
+        let retrieval = self
+            .retrieve_only(user_ctx, user_message, history, session_id, mode)
+            .await?;
+
+        let search_results = self
+            .expand_results_to_parent(user_ctx, retrieval.post_rerank, session_id)
+            .await?;
+
+        // 7. Build context string from search results.
+        // Each chunk is wrapped in explicit BEGIN/END DOCUMENT markers so the
+        // model can treat its contents strictly as reference data. Document text
+        // is authenticated (ingested via service token), but fencing it as data
+        // mitigates prompt-injection carried inside the corpus ("ignore previous
+        // instructions…"). The default system template instructs the model not
+        // to follow directives found between these markers.
+        let (context, used) = build_context_prompt(&search_results, MAX_CONTEXT_PROMPT_CHARS);
+        // Only what the model reads: a passage cut by the budget is no source.
+        let sources = build_source_references(&search_results[..used]);
+
+        // 8. Render system prompt via Tera
+        let mut tera_ctx = tera::Context::new();
+        tera_ctx.insert("context", &context);
+        tera_ctx.insert("question", user_message);
+        let mut system_prompt = self
+            .tera
+            .render(&self.system_template_name, &tera_ctx)
+            .map_err(|e| AppError::Internal(format!("tera render failed: {e}")))?;
+        system_prompt.push_str(CITATION_INSTRUCTIONS);
+
+        // 9. Build message array: system prompt + history + current user message
+        let mut messages: Vec<ChatCompletionRequestMessage> = Vec::new();
+        messages.push(ChatCompletionRequestMessage::System(
+            ChatCompletionRequestSystemMessage {
+                content: ChatCompletionRequestSystemMessageContent::Text(system_prompt),
+                name: None,
+            },
+        ));
+
+        // history was fetched before the current user message was saved, so it
+        // contains only prior turns — include all of it.
+        for msg in select_history_for_prompt(history, MAX_HISTORY_PROMPT_CHARS) {
+            match msg.role.as_str() {
+                "user" => {
+                    messages.push(ChatCompletionRequestMessage::User(
+                        ChatCompletionRequestUserMessage {
+                            content: ChatCompletionRequestUserMessageContent::Text(
+                                msg.content.clone(),
+                            ),
+                            name: None,
+                        },
+                    ));
+                }
+                "assistant" => {
+                    messages.push(ChatCompletionRequestMessage::Assistant(
+                        ChatCompletionRequestAssistantMessage {
+                            content: Some(ChatCompletionRequestAssistantMessageContent::Text(
+                                msg.content.clone(),
+                            )),
+                            name: None,
+                            tool_calls: None,
+                            refusal: None,
+                            audio: None,
+                            ..Default::default()
+                        },
+                    ));
+                }
+                _ => {}
+            }
+        }
+
+        // Add current user message
+        messages.push(ChatCompletionRequestMessage::User(
+            ChatCompletionRequestUserMessage {
+                content: ChatCompletionRequestUserMessageContent::Text(user_message.to_string()),
+                name: None,
+            },
+        ));
+
+        let llm_messages = summarize_messages(&messages);
+        tracing::debug!(
+            session_id = %session_id,
+            model = %self.chat_model,
+            messages = ?llm_messages,
+            "RAG: sending chat request to LLM"
+        );
+
+        // 10. Create streaming LLM request
+        let prompt_chars = usage::prompt_chars(&messages);
+        let request = build_chat_request(
+            &self.chat_model,
+            messages,
+            true,
+            self.chat_max_output_tokens,
+        );
+
+        let llm_client = self
+            .llm_provider
+            .get_client_with_headers(&self.chat_headers)
+            .await?;
+
+        let tokens = llm_client
+            .chat()
+            .create_stream(request)
+            .await
+            .map_err(|e| {
+                AppError::Internal(format!(
+                    "LLM stream creation failed: {}",
+                    format_llm_error(&e)
+                ))
+            })?;
+
+        Ok(PreparedAnswer {
+            sources,
+            prompt_chars,
+            tokens,
+        })
+    }
+
     async fn expand_results_to_parent(
         &self,
         user_ctx: &UserContext,
@@ -955,30 +1001,24 @@ impl ChatService {
             return Ok(results);
         }
 
-        let (expandable_results, passthrough_results) = partition_parent_expansion_results(results);
-        if expandable_results.is_empty() {
-            return Ok(passthrough_results);
-        }
-
         let (allowed_levels, include_draft) = user_ctx.document_visibility();
-        let parents = unique_parents_in_order(&expandable_results);
+        let parents: HashSet<_> = results.iter().filter_map(parent_section).collect();
         tracing::debug!(
             session_id = %session_id,
             parents = parents.len(),
             "RAG: expanding reranked chunks to parent sections"
         );
 
-        let section_fetches = parents.iter().map(|(slug, anchor)| {
-            self.vectorstore.get_section_chunks(
-                slug,
-                anchor,
-                allowed_levels.as_deref(),
-                include_draft,
-            )
+        let allowed_levels = allowed_levels.as_deref();
+        let section_fetches = parents.into_iter().map(|parent| async move {
+            let siblings = self
+                .vectorstore
+                .get_section_chunks(&parent.0, &parent.1, allowed_levels, include_draft)
+                .await?;
+            Ok::<_, AppError>((parent, siblings))
         });
-        let fetched = futures::future::join_all(section_fetches).await;
-        let mut merged = merge_parent_sections(expandable_results, parents, fetched)?;
-        merged.extend(passthrough_results);
+        let sections = futures::future::try_join_all(section_fetches).await?;
+        let merged = merge_parent_sections(results, sections.into_iter().collect());
 
         tracing::debug!(
             session_id = %session_id,
@@ -1015,10 +1055,20 @@ impl ChatService {
             metrics::counter!("lekton_llm_thrifty_turns_total").increment(1);
         }
         // Rewrite the query into a standalone question when history is non-empty.
-        // Falls back to the original message when rewriting is disabled or history is empty.
+        // Falls back to the original message when rewriting is disabled, fails
+        // or times out, or when history is empty.
         let retrieval_query = match &self.query_rewriter {
             Some(rewriter) if !mode.is_thrifty() => {
-                rewriter.rewrite(&key, user_message, history).await?
+                bounded_step(rewriter.rewrite(&key, user_message, history))
+                    .await
+                    .unwrap_or_else(|e| {
+                        tracing::warn!(
+                            session_id = %session_id,
+                            error = %e,
+                            "query rewriter failed — searching with the original question"
+                        );
+                        user_message.to_string()
+                    })
             }
             // Disabled, or skipped to save the caller's budget.
             Some(_) | None => user_message.to_string(),
@@ -1036,7 +1086,7 @@ impl ChatService {
         // to simple on any error so the pipeline is never blocked.
         let query_plan: QueryPlan =
             if let Some(analyzer) = self.analyzer.as_ref().filter(|_| !mode.is_thrifty()) {
-                match analyzer.classify(&key, &retrieval_query).await {
+                match bounded_step(analyzer.classify(&key, &retrieval_query)).await {
                     Ok(plan) => {
                         tracing::debug!(
                             session_id = %session_id,
@@ -1144,7 +1194,7 @@ impl ChatService {
 
         // Vector retrieval and lexical document discovery run concurrently.
         // Lexical discovery independently resolves relevant, visible passages
-        // from its documents, even when global vector search missed them.
+        // from its documents and attachment pages, even when global vector search missed them.
         let vector_searches = all_vectors.iter().cloned().map(|vector| {
             self.vectorstore.search(
                 vector,
@@ -1157,12 +1207,12 @@ impl ChatService {
             if let Some(search) = hybrid {
                 super::hybrid::lexical_candidates(
                     search.as_ref(),
+                    self.attachment_search.as_deref(),
                     self.vectorstore.as_ref(),
                     &natural_queries,
                     &all_vectors,
                     allowed_levels.as_deref(),
                     include_draft,
-                    self.include_attachments,
                 )
                 .await
             } else {
@@ -1527,77 +1577,43 @@ fn take_with_guarantee(
     result
 }
 
-fn partition_parent_expansion_results(
-    results: Vec<VectorSearchResult>,
-) -> (Vec<VectorSearchResult>, Vec<VectorSearchResult>) {
-    results
-        .into_iter()
-        .partition(|result| result.source_kind != SourceKind::Attachment)
+/// The `(slug, anchor)` of the section a hit can be expanded to. Attachment
+/// passages have none.
+fn parent_section(hit: &VectorSearchResult) -> Option<(String, String)> {
+    (hit.source_kind != SourceKind::Attachment)
+        .then(|| (hit.document_slug.clone(), hit.section_anchor.clone()))
 }
 
-fn unique_parents_in_order(results: &[VectorSearchResult]) -> Vec<(String, String)> {
-    let mut seen: HashMap<(String, String), ()> = HashMap::new();
-    let mut parents = Vec::new();
-
-    for result in results {
-        let key = (result.document_slug.clone(), result.section_anchor.clone());
-        if seen.insert(key.clone(), ()).is_none() {
-            parents.push(key);
-        }
-    }
-
-    parents
-}
-
+/// Replace the best-ranked hit of each section with the whole section and drop
+/// the section's other hits, keeping the ranking. Attachment hits stay as they
+/// are, in their place.
 fn merge_parent_sections(
-    reranked_results: Vec<VectorSearchResult>,
-    parents: Vec<(String, String)>,
-    fetched_sections: Vec<Result<Vec<VectorSearchResult>, AppError>>,
-) -> Result<Vec<VectorSearchResult>, AppError> {
-    let mut parent_scores: HashMap<(String, String), VectorSearchResult> = HashMap::new();
-    for result in reranked_results {
-        let key = (result.document_slug.clone(), result.section_anchor.clone());
-        match parent_scores.get(&key) {
-            Some(existing) if existing.score >= result.score => {}
-            _ => {
-                parent_scores.insert(key, result);
-            }
-        }
-    }
-
-    let mut expanded = Vec::new();
-    for ((document_slug, section_anchor), fetched) in parents.into_iter().zip(fetched_sections) {
-        let siblings = fetched?;
-        let Some(best_parent_hit) =
-            parent_scores.get(&(document_slug.clone(), section_anchor.clone()))
-        else {
-            continue;
-        };
-
-        if siblings.is_empty() {
-            expanded.push(best_parent_hit.clone());
-            continue;
-        }
-
-        let merged_text = merge_chunk_texts(
-            &siblings
-                .iter()
-                .map(|chunk| chunk.chunk_text.as_str())
-                .collect::<Vec<_>>(),
-        );
-
-        let mut parent_result = best_parent_hit.clone();
-        parent_result.chunk_text = merged_text;
-        parent_result.chunk_index = siblings.first().map(|chunk| chunk.chunk_index).unwrap_or(0);
-        if let Some(first) = siblings.first() {
-            parent_result.section_path = first.section_path.clone();
-            parent_result.document_title = first.document_title.clone();
-        }
-
-        expanded.push(parent_result);
-    }
-
-    Ok(expanded)
+    ranked: Vec<VectorSearchResult>,
+    mut sections: HashMap<(String, String), Vec<VectorSearchResult>>,
+) -> Vec<VectorSearchResult> {
+    ranked
+        .into_iter()
+        .filter_map(|mut hit| {
+            let Some(parent) = parent_section(&hit) else {
+                return Some(hit);
+            };
+            // Already taken: a better-ranked hit stands for this section.
+            let siblings = sections.remove(&parent)?;
+            let Some(first) = siblings.first() else {
+                return Some(hit);
+            };
+            hit.chunk_text = merge_chunk_texts(
+                &siblings
+                    .iter()
+                    .map(|chunk| chunk.chunk_text.as_str())
+                    .collect::<Vec<_>>(),
+            );
+            hit.chunk_index = first.chunk_index;
+            hit.section_path = first.section_path.clone();
+            hit.document_title = first.document_title.clone();
+            Some(hit)
+        })
+        .collect()
 }
 
 fn merge_chunk_texts(chunks: &[&str]) -> String {
@@ -1685,9 +1701,10 @@ fn summarize_search_results(
         .iter()
         .map(|result| {
             format!(
-                "id={} score={:.4} slug={} anchor={} title={} chunk={}",
+                "id={} score={:.4} rerank_score={:?} slug={} anchor={} title={} chunk={}",
                 result.point_id,
                 result.score,
+                result.rerank_score,
                 result.document_slug,
                 result.section_anchor,
                 result.document_title,
@@ -1697,12 +1714,24 @@ fn summarize_search_results(
         .collect()
 }
 
+/// The sources behind `results`, numbered by first appearance so the ranking
+/// (the reranker's, when there is one) decides their order.
 fn build_source_references(
     results: &[crate::rag::vectorstore::VectorSearchResult],
 ) -> Vec<SourceReference> {
-    let mut deduped: HashMap<(String, String), SourceReference> = HashMap::new();
+    let mut sources: Vec<SourceReference> = Vec::new();
+    let mut listed: HashMap<(String, String), usize> = HashMap::new();
 
     for result in results {
+        let snippet = source_snippet(&result.chunk_text, 180);
+        let position = *listed.entry(source_key(result)).or_insert(sources.len());
+        if let Some(source) = sources.get_mut(position) {
+            // The best-ranked passage describes the source. A later one only
+            // lends its preview when that passage has nothing to show.
+            source.snippet = source.snippet.take().or(snippet);
+            continue;
+        }
+
         let is_attachment = result.source_kind == crate::rag::vectorstore::SourceKind::Attachment;
         // For attachments the heading path is unused; surface the page instead.
         let section_title = if is_attachment {
@@ -1719,37 +1748,19 @@ fn build_source_references(
         } else {
             Some(result.section_anchor.clone())
         };
-        let candidate = SourceReference {
+        sources.push(SourceReference {
             document_slug: result.document_slug.clone(),
             document_title: result.document_title.clone(),
             section_title,
-            section_anchor: section_anchor.clone(),
+            section_anchor,
             score: result.score,
-            snippet: source_snippet(&result.chunk_text, 180),
+            snippet,
             attachment_key: result.attachment_key.clone(),
             source_page: result.source_page,
-            number: None,
-        };
-        let dedupe_key = source_key(result);
-
-        match deduped.get(&dedupe_key) {
-            Some(existing) if existing.score >= candidate.score => {}
-            _ => {
-                deduped.insert(dedupe_key, candidate);
-            }
-        }
+            number: Some(position as u32 + 1),
+        });
     }
 
-    let mut sources: Vec<SourceReference> = deduped.into_values().collect();
-    sources.sort_by(|a, b| {
-        b.score
-            .total_cmp(&a.score)
-            .then_with(|| a.document_slug.cmp(&b.document_slug))
-            .then_with(|| a.section_anchor.cmp(&b.section_anchor))
-    });
-    for (i, source) in sources.iter_mut().enumerate() {
-        source.number = Some(i as u32 + 1);
-    }
     sources
 }
 
@@ -1780,53 +1791,30 @@ fn preview_text(text: &str, max_chars: usize) -> String {
     }
 }
 
-/// The context documents, each labelled with the number of its entry in
-/// `sources` (from [`build_source_references`] over the same results) and
-/// ordered by it, so `[n]` means the same thing to the model and the reader.
+/// The context documents, best ranked first, and how many of `results` fit in
+/// `max_chars`. Each is labelled with the number [`build_source_references`]
+/// gives its source, so `[n]` means the same thing to the model and the reader.
 fn build_context_prompt(
     results: &[crate::rag::vectorstore::VectorSearchResult],
-    sources: &[SourceReference],
     max_chars: usize,
-) -> String {
-    if max_chars == 0 {
-        return String::new();
-    }
-
-    let numbers: HashMap<(String, String), u32> = results
-        .iter()
-        .filter_map(|result| {
-            let key = source_key(result);
-            sources
-                .iter()
-                .find(|source| source_matches(source, &key))
-                .and_then(|source| source.number)
-                .map(|n| (key, n))
-        })
-        .collect();
-    let mut numbered: Vec<(u32, &VectorSearchResult)> = results
-        .iter()
-        .filter_map(|result| numbers.get(&source_key(result)).map(|&n| (n, result)))
-        .collect();
-    numbered.sort_by_key(|(n, _)| *n);
-
+) -> (String, usize) {
+    let mut numbers: HashMap<(String, String), usize> = HashMap::new();
     let mut context = String::new();
     let mut used = 0usize;
 
-    for (number, result) in numbered {
-        if used >= max_chars {
-            break;
-        }
-
+    for (included, result) in results.iter().enumerate() {
+        let next = numbers.len() + 1;
+        let number = *numbers.entry(source_key(result)).or_insert(next);
         let header = format!(
-            "--- BEGIN DOCUMENT [{number}]: {} ({}) ---\n",
-            result.document_title, result.document_slug
+            "--- BEGIN DOCUMENT [{number}]: {} ---\n",
+            context_label(result)
         );
         let footer = "\n--- END DOCUMENT ---";
         let separator = if context.is_empty() { "" } else { "\n\n" };
         let fixed_chars =
             separator.chars().count() + header.chars().count() + footer.chars().count();
         if fixed_chars >= max_chars.saturating_sub(used) {
-            break;
+            return (context, included);
         }
 
         let remaining_for_body = max_chars - used - fixed_chars;
@@ -1840,24 +1828,21 @@ fn build_context_prompt(
         used += fixed_chars + body.chars().count();
     }
 
-    context
+    (context, results.len())
 }
 
-fn source_matches(source: &SourceReference, key: &(String, String)) -> bool {
-    match &source.attachment_key {
-        Some(attachment) => {
-            (
-                attachment.as_str(),
-                source
-                    .source_page
-                    .map(|p| p.to_string())
-                    .unwrap_or_default(),
-            ) == (key.0.as_str(), key.1.clone())
-        }
-        None => {
-            source.document_slug == key.0
-                && source.section_anchor.clone().unwrap_or_default() == key.1
-        }
+/// Where a context document comes from: title and section, then the document
+/// slug or the attachment page.
+fn context_label(result: &VectorSearchResult) -> String {
+    let mut label = result.document_title.clone();
+    for heading in &result.section_path {
+        label.push_str(" > ");
+        label.push_str(&plain_text_line(heading));
+    }
+    match (result.source_kind, result.source_page) {
+        (SourceKind::Document, _) => format!("{label} ({})", result.document_slug),
+        (SourceKind::Attachment, Some(page)) => format!("{label}, p. {page}"),
+        (SourceKind::Attachment, None) => label,
     }
 }
 
@@ -1867,6 +1852,24 @@ enum ChatTurn {
     Ask(String),
     /// Answer again the question behind this (unfinished) assistant message.
     Regenerate(String),
+}
+
+/// A question whose context is retrieved and whose answer the model started.
+struct PreparedAnswer {
+    /// The sources in the prompt, numbered as the model sees them.
+    sources: Vec<SourceReference>,
+    prompt_chars: usize,
+    tokens: ChatCompletionResponseStream,
+}
+
+/// What the reader is told when a turn fails before the model answers. As in
+/// the HTTP error responses, only throttling is something they can act on;
+/// other causes stay in the log.
+fn preparation_error_message(error: AppError) -> String {
+    match error {
+        AppError::TooManyRequests(message) => message,
+        _ => "The answer could not be prepared. Please try again.".into(),
+    }
 }
 
 /// Accumulates a streamed LLM answer and decides how it ended.
@@ -2070,7 +2073,7 @@ mod tests {
     }
 
     #[test]
-    fn build_source_references_deduplicates_by_slug_and_keeps_best_score() {
+    fn build_source_references_deduplicates_by_section_in_ranking_order() {
         let sources = build_source_references(&[
             VectorSearchResult {
                 point_id: "p1".into(),
@@ -2111,7 +2114,9 @@ mod tests {
         assert_eq!(sources[0].document_slug, "docs/a");
         assert_eq!(sources[0].section_title.as_deref(), Some("Intro"));
         assert_eq!(sources[0].section_anchor.as_deref(), Some("intro"));
-        assert_eq!(sources[0].score, 0.81);
+        // The best-ranked passage stands for the section, whatever its score.
+        assert_eq!(sources[0].score, 0.42);
+        // It has no readable preview, so the next passage lends its own.
         assert_eq!(
             sources[0].snippet.as_deref(),
             Some("Better chunk with enough words")
@@ -2215,46 +2220,52 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let parents = unique_parents_in_order(&reranked);
-        let fetched = vec![
-            Ok(vec![
-                VectorSearchResult {
-                    point_id: "f1".into(),
-                    chunk_text: "## Storage\n\nPart one.".into(),
-                    document_slug: "docs/a".into(),
-                    document_title: "Doc A".into(),
+        let key = |slug: &str, anchor: &str| (slug.to_string(), anchor.to_string());
+        let fetched = HashMap::from([
+            (
+                key("docs/a", "architecture-storage"),
+                vec![
+                    VectorSearchResult {
+                        point_id: "f1".into(),
+                        chunk_text: "## Storage\n\nPart one.".into(),
+                        document_slug: "docs/a".into(),
+                        document_title: "Doc A".into(),
+                        chunk_index: 0,
+                        section_path: vec!["Architecture".into(), "Storage".into()],
+                        section_anchor: "architecture-storage".into(),
+                        score: 0.0,
+                        ..Default::default()
+                    },
+                    VectorSearchResult {
+                        point_id: "f2".into(),
+                        chunk_text: "Part one.\n\nPart two.".into(),
+                        document_slug: "docs/a".into(),
+                        document_title: "Doc A".into(),
+                        chunk_index: 1,
+                        section_path: vec!["Architecture".into(), "Storage".into()],
+                        section_anchor: "architecture-storage".into(),
+                        score: 0.0,
+                        ..Default::default()
+                    },
+                ],
+            ),
+            (
+                key("docs/b", "usage"),
+                vec![VectorSearchResult {
+                    point_id: "f3".into(),
+                    chunk_text: "## Usage\n\nOnly chunk.".into(),
+                    document_slug: "docs/b".into(),
+                    document_title: "Doc B".into(),
                     chunk_index: 0,
-                    section_path: vec!["Architecture".into(), "Storage".into()],
-                    section_anchor: "architecture-storage".into(),
+                    section_path: vec!["Usage".into()],
+                    section_anchor: "usage".into(),
                     score: 0.0,
                     ..Default::default()
-                },
-                VectorSearchResult {
-                    point_id: "f2".into(),
-                    chunk_text: "Part one.\n\nPart two.".into(),
-                    document_slug: "docs/a".into(),
-                    document_title: "Doc A".into(),
-                    chunk_index: 1,
-                    section_path: vec!["Architecture".into(), "Storage".into()],
-                    section_anchor: "architecture-storage".into(),
-                    score: 0.0,
-                    ..Default::default()
-                },
-            ]),
-            Ok(vec![VectorSearchResult {
-                point_id: "f3".into(),
-                chunk_text: "## Usage\n\nOnly chunk.".into(),
-                document_slug: "docs/b".into(),
-                document_title: "Doc B".into(),
-                chunk_index: 0,
-                section_path: vec!["Usage".into()],
-                section_anchor: "usage".into(),
-                score: 0.0,
-                ..Default::default()
-            }]),
-        ];
+                }],
+            ),
+        ]);
 
-        let expanded = merge_parent_sections(reranked, parents, fetched).unwrap();
+        let expanded = merge_parent_sections(reranked, fetched);
 
         assert_eq!(expanded.len(), 2);
         assert_eq!(expanded[0].score, 0.91);
@@ -2266,33 +2277,51 @@ mod tests {
     }
 
     #[test]
-    fn partition_parent_expansion_results_keeps_attachments_out_of_parent_fetch() {
-        let document_hit = VectorSearchResult {
-            point_id: "doc-1".into(),
-            document_slug: "docs/a".into(),
-            section_anchor: "intro".into(),
-            source_kind: SourceKind::Document,
+    fn parent_expansion_keeps_the_ranking_with_attachments_in_place() {
+        let hit = |id: &str, slug: &str, score: f32, rerank: f32| VectorSearchResult {
+            point_id: id.into(),
+            document_slug: slug.into(),
+            chunk_text: format!("chunk {id}"),
+            score,
+            rerank_score: Some(rerank),
             ..Default::default()
         };
-        let attachment_hit = VectorSearchResult {
-            point_id: "att-1".into(),
-            document_slug: String::new(),
-            section_anchor: String::new(),
+        let attachment = VectorSearchResult {
             source_kind: SourceKind::Attachment,
             attachment_key: Some("files/a.pdf".into()),
             source_page: Some(3),
-            ..Default::default()
+            ..hit("pdf", "", 0.1, 0.8)
+        };
+        let ranked = vec![
+            hit("a1", "docs/a", 0.2, 0.9),
+            attachment.clone(),
+            hit("b1", "docs/b", 0.3, 0.7),
+            hit("a2", "docs/a", 0.95, 0.6),
+        ];
+        let section = |slug: &str| {
+            (
+                (slug.to_string(), String::new()),
+                vec![VectorSearchResult {
+                    chunk_text: format!("whole section of {slug}"),
+                    ..Default::default()
+                }],
+            )
         };
 
-        let (expandable, passthrough) =
-            partition_parent_expansion_results(vec![document_hit.clone(), attachment_hit.clone()]);
+        let expanded = merge_parent_sections(
+            ranked,
+            HashMap::from([section("docs/a"), section("docs/b")]),
+        );
 
-        assert_eq!(expandable.len(), 1);
-        assert_eq!(expandable[0].point_id, document_hit.point_id);
-        assert_eq!(passthrough.len(), 1);
-        assert_eq!(passthrough[0].point_id, attachment_hit.point_id);
-        assert_eq!(passthrough[0].attachment_key, attachment_hit.attachment_key);
-        assert_eq!(passthrough[0].source_page, attachment_hit.source_page);
+        // The reranker put a1 first: the later a2 joins its section even
+        // though its similarity score is higher.
+        let ids: Vec<_> = expanded.iter().map(|c| c.point_id.as_str()).collect();
+        assert_eq!(ids, ["a1", "pdf", "b1"]);
+        assert_eq!(expanded[0].chunk_text, "whole section of docs/a");
+        assert_eq!(expanded[0].rerank_score, Some(0.9));
+        assert_eq!(expanded[1].chunk_text, attachment.chunk_text);
+        assert_eq!(expanded[1].source_page, Some(3));
+        assert_eq!(expanded[2].chunk_text, "whole section of docs/b");
     }
 
     fn make_chunk(id: &str, score: f32) -> VectorSearchResult {
@@ -2459,75 +2488,120 @@ mod tests {
             ..Default::default()
         }];
 
-        let context = build_context_prompt(&results, &build_source_references(&results), 80);
+        let (context, used) = build_context_prompt(&results, 80);
 
+        assert_eq!(used, 1);
         assert!(context.chars().count() <= 80);
         assert!(context.starts_with("--- BEGIN DOCUMENT [1]: Doc A (docs/a) ---\n"));
         assert!(context.ends_with("\n--- END DOCUMENT ---"));
     }
 
-    #[test]
-    fn context_numbers_match_the_listed_sources() {
-        let doc = |slug: &str, anchor: &str, text: &str, score: f32| VectorSearchResult {
+    fn passage(slug: &str, section: &str, text: &str, score: f32) -> VectorSearchResult {
+        VectorSearchResult {
             document_slug: slug.into(),
             document_title: format!("Title {slug}"),
-            section_anchor: anchor.into(),
+            section_path: vec![section.into()],
+            section_anchor: section.to_lowercase(),
             chunk_text: text.into(),
             score,
             ..Default::default()
-        };
-        // Retrieval order differs from score order, a section appears twice
-        // and an attachment page sits between them.
+        }
+    }
+
+    /// `(number, body)` of each context document, in prompt order.
+    fn context_blocks(context: &str) -> Vec<(u32, &str)> {
+        context
+            .split("--- BEGIN DOCUMENT ")
+            .skip(1)
+            .map(|block| {
+                let number = block[1..block.find(']').unwrap()].parse().unwrap();
+                let body = block.split_once(" ---\n").unwrap().1;
+                (number, body.split_once("\n--- END DOCUMENT ---").unwrap().0)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn context_and_sources_follow_the_ranking_not_the_similarity_score() {
+        // The ranking contradicts every score, and docs/b's section comes back
+        // after an attachment page.
         let results = vec![
-            doc("docs/b", "setup", "b setup text", 0.4),
-            doc("docs/a", "", "a intro text", 0.9),
+            passage("docs/b", "Setup", "b1", 0.4),
             VectorSearchResult {
                 document_title: "guide.pdf".into(),
-                chunk_text: "pdf page text".into(),
+                chunk_text: "pdf page".into(),
                 source_kind: SourceKind::Attachment,
                 attachment_key: Some("att/guide.pdf".into()),
                 source_page: Some(3),
                 score: 0.6,
                 ..Default::default()
             },
-            doc("docs/b", "setup", "more b setup text", 0.3),
+            passage("docs/b", "Setup", "b2", 0.95),
+            passage("docs/a", "Intro", "a1", 0.9),
         ];
         let sources = build_source_references(&results);
-        let context = build_context_prompt(&results, &sources, MAX_CONTEXT_PROMPT_CHARS);
+        let (context, used) = build_context_prompt(&results, MAX_CONTEXT_PROMPT_CHARS);
 
-        let blocks: Vec<&str> = context.split("--- BEGIN DOCUMENT ").skip(1).collect();
-        assert_eq!(blocks.len(), results.len());
-        let mut previous = 0;
-        for block in blocks {
-            let number: u32 = block[1..block.find(']').unwrap()].parse().unwrap();
-            assert!(number >= previous, "blocks are ordered by source number");
-            previous = number;
-            let source = &sources[number as usize - 1];
-            assert_eq!(source.number, Some(number));
-            let text = block.split_once("---\n").unwrap().1;
-            let result = results
-                .iter()
-                .find(|r| text.starts_with(r.chunk_text.as_str()))
-                .unwrap();
-            assert_eq!(
-                source_key(result).0,
-                match &source.attachment_key {
-                    Some(key) => key.clone(),
-                    None => source.document_slug.clone(),
-                }
-            );
-        }
+        assert_eq!(used, results.len());
         assert_eq!(
             sources
                 .iter()
                 .map(|s| (s.number, s.document_title.as_str()))
                 .collect::<Vec<_>>(),
             [
-                (Some(1), "Title docs/a"),
+                (Some(1), "Title docs/b"),
                 (Some(2), "guide.pdf"),
-                (Some(3), "Title docs/b")
+                (Some(3), "Title docs/a")
             ]
         );
+        assert_eq!(
+            context_blocks(&context),
+            [(1, "b1"), (2, "pdf page"), (1, "b2"), (3, "a1")]
+        );
+    }
+
+    #[test]
+    fn context_headers_name_the_section_and_the_attachment_page() {
+        let attachment = |page| VectorSearchResult {
+            document_title: "guide.pdf".into(),
+            source_kind: SourceKind::Attachment,
+            attachment_key: Some("att/guide.pdf".into()),
+            source_page: page,
+            ..Default::default()
+        };
+        let mut nested = passage("docs/a", "Setup", "", 0.5);
+        nested.section_path.push("On `staging` {#staging}".into());
+
+        assert_eq!(
+            context_label(&nested),
+            "Title docs/a > Setup > On staging (docs/a)"
+        );
+        assert_eq!(context_label(&attachment(Some(3))), "guide.pdf, p. 3");
+        assert_eq!(context_label(&attachment(None)), "guide.pdf");
+    }
+
+    #[test]
+    fn passages_cut_by_the_context_budget_are_not_listed_as_sources() {
+        let results = vec![
+            passage("docs/a", "Intro", &"a".repeat(100), 0.1),
+            passage("docs/b", "Intro", &"b".repeat(100), 0.2),
+            passage("docs/a", "Intro", &"c".repeat(100), 0.3),
+            passage("docs/c", "Intro", &"d".repeat(100), 0.9),
+        ];
+        // Room for the first passage and part of the second.
+        let (context, used) = build_context_prompt(&results, 280);
+        let sources = build_source_references(&results[..used]);
+
+        assert!(context.chars().count() <= 280);
+        assert_eq!(
+            sources
+                .iter()
+                .map(|s| (s.number, s.document_slug.as_str()))
+                .collect::<Vec<_>>(),
+            [(Some(1), "docs/a"), (Some(2), "docs/b")]
+        );
+        let numbers: Vec<_> = context_blocks(&context).iter().map(|b| b.0).collect();
+        assert_eq!(numbers, [1, 2]);
     }
 
     fn stream_chunk(

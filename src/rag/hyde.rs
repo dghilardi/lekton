@@ -7,7 +7,7 @@ use async_openai::types::chat::{
 };
 
 use crate::error::AppError;
-use crate::rag::client::format_llm_error;
+use crate::rag::client::{bounded_step, format_llm_error};
 use crate::rag::provider::LlmProvider;
 use crate::usage;
 use crate::usage::UsageKey;
@@ -42,12 +42,12 @@ impl HydeService {
 
     /// Replace each query with a hypothetical document for embedding.
     ///
-    /// Runs all generations in parallel. If any individual generation fails,
-    /// the original query is kept for that slot (graceful degradation).
+    /// Runs all generations in parallel. If any individual generation fails
+    /// or times out, the original query is kept for that slot (graceful degradation).
     pub async fn expand_queries(&self, key: &UsageKey, queries: Vec<String>) -> Vec<String> {
         let futures: Vec<_> = queries
             .iter()
-            .map(|q| self.generate_hypothetical(key, q))
+            .map(|q| bounded_step(self.generate_hypothetical(key, q)))
             .collect();
 
         let results = futures::future::join_all(futures).await;

@@ -205,7 +205,13 @@ fn map_response(
     }
     scored.sort_by(|a, b| b.1.total_cmp(&a.1));
     // Preserve original metadata and retrieval scores, matching the URL provider.
-    Ok(scored.into_iter().map(|(i, _)| chunks[i].clone()).collect())
+    Ok(scored
+        .into_iter()
+        .map(|(i, score)| VectorSearchResult {
+            rerank_score: Some(score),
+            ..chunks[i].clone()
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -368,6 +374,7 @@ mod tests {
             assert_eq!(result[0].attachment_key.as_deref(), Some("asset.pdf"));
             assert_eq!(result[0].source_page, Some(2));
             assert_eq!(result[0].score, 0.75);
+            assert_eq!(result[0].rerank_score, Some(0.9));
         }
         assert_eq!(auth.calls.load(Ordering::SeqCst), 2);
         for (i, (headers, body)) in server.requests.lock().unwrap().iter().enumerate() {

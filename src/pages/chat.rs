@@ -191,8 +191,6 @@ fn ChatContent() -> impl IntoView {
     let messages = context.messages;
     #[allow(unused_variables)]
     let session_id = context.session_id;
-    #[allow(unused_variables)]
-    let sessions = context.sessions;
     let is_loading = context.is_loading;
     let streaming_content = context.streaming_content;
     let streaming_sources = context.streaming_sources;
@@ -208,13 +206,10 @@ fn ChatContent() -> impl IntoView {
     let messages_ref = NodeRef::<leptos::html::Div>::new();
     let follow_answer = RwSignal::new(true);
     let stopping = RwSignal::new(false);
-    // The answer can be stopped once the server has started writing it (its
-    // session is then known).
-    let can_stop = Signal::derive(move || {
-        is_loading.get()
-            && !streaming_content.with(String::is_empty)
-            && session_id.with(Option::is_some)
-    });
+    // Set by the first event of a turn: from then on the server can stop it,
+    // even while it is still searching.
+    let turn_started = RwSignal::new(false);
+    let can_stop = Signal::derive(move || is_loading.get() && turn_started.get());
     let send_button_ref = NodeRef::<leptos::html::Button>::new();
     // Position (viewport px) and pressed state of the lmltfy fake cursor.
     let cursor_pos = RwSignal::new(None::<(f64, f64)>);
@@ -296,23 +291,14 @@ fn ChatContent() -> impl IntoView {
         streaming_sources.set(Vec::new());
         is_loading.set(true);
         stopping.set(false);
+        turn_started.set(false);
         follow_answer.set(true);
 
         #[cfg(feature = "hydrate")]
         {
-            let sid = session_id.get_untracked();
             use leptos::task::spawn_local;
             spawn_local(async move {
-                match fetch_chat_stream(
-                    sid,
-                    message,
-                    regenerate_message_id,
-                    session_id,
-                    sessions,
-                    streaming_content,
-                    streaming_sources,
-                )
-                .await
+                match fetch_chat_stream(context, turn_started, message, regenerate_message_id).await
                 {
                     Ok(outcome) => {
                         let content = streaming_content.get_untracked();
@@ -1507,13 +1493,10 @@ pub struct StreamOutcome {
 /// `Interrupted` outcome: the content received so far is partial.
 #[cfg(feature = "hydrate")]
 pub async fn fetch_chat_stream(
-    session_id: Option<String>,
+    context: ChatContext,
+    turn_started: RwSignal<bool>,
     message: String,
     regenerate_message_id: Option<String>,
-    set_session_id: RwSignal<Option<String>>,
-    set_sessions: RwSignal<Vec<SessionSummary>>,
-    set_streaming: RwSignal<String>,
-    set_streaming_sources: RwSignal<Vec<SourceReference>>,
 ) -> Result<StreamOutcome, String> {
     use js_sys::Reflect;
     use wasm_bindgen::prelude::*;
@@ -1524,7 +1507,7 @@ pub async fn fetch_chat_stream(
 
     // Build request body once; the closure will re-use it on retry.
     let body_str = serde_json::json!({
-        "session_id": session_id,
+        "session_id": context.session_id.get_untracked(),
         "message": message,
         "regenerate_message_id": regenerate_message_id,
     })
@@ -1622,17 +1605,18 @@ pub async fn fetch_chat_stream(
                             Some("session") => {
                                 if let Some(sid) = event.get("session_id").and_then(|s| s.as_str())
                                 {
-                                    set_session_id.set(Some(sid.to_string()));
+                                    context.session_id.set(Some(sid.to_string()));
+                                    turn_started.set(true);
                                     // Refresh sessions list
                                     if let Ok(list) = fetch_sessions().await {
-                                        set_sessions.set(list);
+                                        context.sessions.set(list);
                                     }
                                 }
                             }
                             Some("delta") => {
                                 if let Some(content) = event.get("content").and_then(|c| c.as_str())
                                 {
-                                    set_streaming.update(|s| s.push_str(content));
+                                    context.streaming_content.update(|s| s.push_str(content));
                                 }
                             }
                             Some("sources") => {
@@ -1640,7 +1624,7 @@ pub async fn fetch_chat_stream(
                                     let parsed: Vec<SourceReference> =
                                         serde_json::from_value(value.clone())
                                             .map_err(|e| format!("invalid sources payload: {e}"))?;
-                                    set_streaming_sources.set(parsed);
+                                    context.streaming_sources.set(parsed);
                                 }
                             }
                             Some("error") => {

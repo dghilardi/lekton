@@ -136,6 +136,20 @@ pub trait AttachmentSearchService: Send + Sync {
         allowed_levels: Option<&[String]>,
     ) -> Result<Vec<AttachmentSearchHit>, AppError>;
 
+    /// The `(attachment_key, page)` of the pages matching a natural-language
+    /// `query` that the caller can read, best first, for retrieval discovery.
+    async fn discover(
+        &self,
+        query: &str,
+        allowed_levels: Option<&[String]>,
+    ) -> Result<Vec<(String, Option<u32>)>, AppError> {
+        let hits = self.search(query, allowed_levels).await?;
+        Ok(hits
+            .into_iter()
+            .map(|hit| (hit.attachment_key, hit.page))
+            .collect())
+    }
+
     /// Configure the index (filterable/searchable attributes) and wait until
     /// the engine applies it. Called on startup and before a search re-index.
     async fn configure_index(&self) -> Result<(), AppError>;
@@ -265,6 +279,19 @@ impl MeilisearchAttachmentService {
 
     fn index(&self) -> meilisearch_sdk::indexes::Index {
         self.client.index(&self.index_name)
+    }
+
+    /// Meilisearch filter for the pages the caller can read, empty when
+    /// unrestricted. `None` when the caller can read nothing.
+    fn visibility_filter(allowed_levels: Option<&[String]>) -> Option<String> {
+        match allowed_levels {
+            None => Some(String::new()),
+            Some([]) => None,
+            Some(levels) => {
+                let quoted: Vec<String> = levels.iter().map(|l| format!("\"{l}\"")).collect();
+                Some(format!("access_levels IN [{}]", quoted.join(", ")))
+            }
+        }
     }
 }
 
@@ -431,17 +458,9 @@ impl AttachmentSearchService for MeilisearchAttachmentService {
         query: &str,
         allowed_levels: Option<&[String]>,
     ) -> Result<Vec<AttachmentSearchHit>, AppError> {
-        let mut filters: Vec<String> = Vec::new();
-
-        if let Some(levels) = allowed_levels {
-            if levels.is_empty() {
-                return Ok(vec![]);
-            }
-            let quoted: Vec<String> = levels.iter().map(|l| format!("\"{l}\"")).collect();
-            filters.push(format!("access_levels IN [{}]", quoted.join(", ")));
-        }
-
-        let filter_str = filters.join(" AND ");
+        let Some(filter_str) = Self::visibility_filter(allowed_levels) else {
+            return Ok(vec![]);
+        };
 
         let index = self.index();
         let mut search_query = index.search();
@@ -497,6 +516,46 @@ impl AttachmentSearchService for MeilisearchAttachmentService {
                     preview_matches,
                 }
             })
+            .collect())
+    }
+
+    async fn discover(
+        &self,
+        query: &str,
+        allowed_levels: Option<&[String]>,
+    ) -> Result<Vec<(String, Option<u32>)>, AppError> {
+        #[derive(Deserialize)]
+        struct Page {
+            attachment_key: String,
+            page: Option<u32>,
+        }
+
+        let Some(filter) = Self::visibility_filter(allowed_levels) else {
+            return Ok(vec![]);
+        };
+        let index = self.index();
+        let mut search_query = index.search();
+        search_query
+            .with_query(query)
+            .with_limit(20)
+            .with_attributes_to_retrieve(meilisearch_sdk::search::Selectors::Some(&[
+                "attachment_key",
+                "page",
+            ]))
+            // Questions: drop the most common words first, not the last ones.
+            .with_matching_strategy(meilisearch_sdk::search::MatchingStrategies::FREQUENCY);
+        if !filter.is_empty() {
+            search_query.with_filter(&filter);
+        }
+
+        let results: meilisearch_sdk::search::SearchResults<Page> = search_query
+            .execute()
+            .await
+            .map_err(|e| AppError::Internal(format!("Meilisearch attachment search error: {e}")))?;
+        Ok(results
+            .hits
+            .into_iter()
+            .map(|hit| (hit.result.attachment_key, hit.result.page))
             .collect())
     }
 

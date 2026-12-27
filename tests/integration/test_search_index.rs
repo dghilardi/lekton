@@ -180,11 +180,32 @@ mod search_index {
         assert_eq!(matched, "E4711");
 
         // Hidden from a reader without the level, as before.
+        let internal = ["internal".to_string()];
         assert!(attachments
-            .search("E4711", Some(&["internal".to_string()]))
+            .search("E4711", Some(&internal))
             .await
             .unwrap()
             .is_empty());
+
+        // Hybrid discovery: a natural-language question finds the page, under
+        // the same visibility.
+        let question = "what should I do when the device reports E4711";
+        for (levels, found) in [
+            (Some(&public[..]), true),
+            (None, true),
+            (Some(&internal[..]), false),
+            (Some(&[][..]), false),
+        ] {
+            let expected: Vec<_> = found
+                .then(|| ("manual.pdf".to_string(), Some(7)))
+                .into_iter()
+                .collect();
+            assert_eq!(
+                attachments.discover(question, levels).await.unwrap(),
+                expected,
+                "{levels:?}"
+            );
+        }
     }
 
     /// Pages written before full-text attachment search have no `content`;

@@ -22,6 +22,7 @@ use crate::rag::chat::ChatService;
 use crate::rag::embedding::{build_embedding_service, EmbeddingService};
 use crate::rag::reranker::build_reranker;
 use crate::rag::vectorstore::{QdrantVectorStore, VectorSearchResult, VectorStore};
+use crate::search::attachment_search::{AttachmentSearchService, MeilisearchAttachmentService};
 use crate::search::client::{MeilisearchService, SearchService};
 
 // ── Shared eval types ─────────────────────────────────────────────────────────
@@ -283,6 +284,9 @@ impl RagEvalContext {
 
         let vectorstore: Arc<dyn VectorStore> = Arc::new(QdrantVectorStore::from_rag_config(rag)?);
 
+        let attachment_search = search
+            .and_then(|sc| MeilisearchAttachmentService::from_app_config(sc).ok())
+            .map(|service| Arc::new(service) as Arc<dyn AttachmentSearchService>);
         let search_service: Option<Arc<dyn SearchService>> =
             search.and_then(|sc| match MeilisearchService::from_app_config(sc) {
                 Ok(svc) => Some(Arc::new(svc) as Arc<dyn SearchService>),
@@ -304,6 +308,7 @@ impl RagEvalContext {
             embedding.clone(),
             vectorstore.clone(),
             search_service,
+            attachment_search,
             reranker,
             true, // include attachments in offline evaluation
         )

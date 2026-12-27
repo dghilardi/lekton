@@ -11,6 +11,7 @@ mod test_assets;
 mod test_auth;
 mod test_auth_oidc;
 mod test_chat_repository;
+mod test_chat_stream;
 mod test_consistency_report;
 mod test_content_manager_editor;
 mod test_credential_audit;

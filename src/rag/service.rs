@@ -198,6 +198,17 @@ impl DefaultRagService {
     }
 }
 
+/// A chunk under its place in the document: `Title > Section\n\nChunk text`.
+/// Embedded at indexing time and sent to the HTTP reranker.
+pub(super) fn contextual_text(title: &str, section_path: &[String], text: &str) -> String {
+    let mut prefix = title.to_string();
+    for heading in section_path {
+        prefix.push_str(" > ");
+        prefix.push_str(heading);
+    }
+    format!("{prefix}\n\n{text}")
+}
+
 #[async_trait]
 impl RagService for DefaultRagService {
     #[tracing::instrument(skip(self, content, tags), fields(slug = %slug, access_level = %access_level))]
@@ -226,14 +237,7 @@ impl RagService for DefaultRagService {
         // injection and UI rendering; only embedding_text is sent to the embedder.
         let embedding_texts: Vec<String> = chunks
             .iter()
-            .map(|c| {
-                let mut prefix = title.to_string();
-                if !c.section_path.is_empty() {
-                    prefix.push_str(" > ");
-                    prefix.push_str(&c.section_path.join(" > "));
-                }
-                format!("{}\n\n{}", prefix, c.text)
-            })
+            .map(|c| contextual_text(title, &c.section_path, &c.text))
             .collect();
         let vectors = self
             .embedding

@@ -55,4 +55,14 @@ test.describe('Theme', () => {
     const themeAfterReload = await page.locator('html').getAttribute('data-theme');
     expect(themeAfterReload).toEqual(themeAfterToggle);
   });
+
+  test('syntax colours follow --lekton-code-scheme, not the page theme', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('lekton-theme', 'light'));
+    await page.goto('/docs/mermaid-test');
+    const keyword = page.locator('.prose pre .hl-storage').first();
+    await expect(keyword).toHaveCSS('color', 'rgb(207, 34, 46)');
+    // Dark code blocks in the light theme, as docs/theming.md suggests.
+    await page.addStyleTag({ content: ':root { --lekton-code-scheme: dark; }' });
+    await expect(keyword).toHaveCSS('color', 'rgb(255, 123, 114)');
+  });
 });

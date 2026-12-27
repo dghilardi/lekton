@@ -8,6 +8,10 @@ All notable changes to this project will be documented in this file.
 
 - Integration tests now start MongoDB, MinIO and Meilisearch once per process. Each test keeps its own database, bucket and search indexes.
 
+### Fixed
+
+- `--lekton-code-scheme: dark` now switches the syntax colours in the light theme too, so a theme with dark code blocks stays readable. Browsers without `light-dark()` (before Chrome 123, Firefox 120 and Safari 17.5) show code in a single colour.
+
 ### Security
 
 - Update `ammonia` to 4.2.7 for RUSTSEC-2026-0716. Lekton was not affected: its sanitizer never allows the `math` and `set` tags the flaw needs.

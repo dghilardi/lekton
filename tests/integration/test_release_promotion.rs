@@ -1,6 +1,12 @@
+use std::sync::Arc;
+
 use crate::common;
 
 use lekton::db::models::Document;
+use lekton::db::release_repository::{
+    ReleaseDocumentExpectation, ReleaseRepository, SourceRelease,
+};
+use lekton::error::AppError;
 
 fn doc(slug: &str, release: &str, is_latest: bool) -> Document {
     Document {
@@ -30,6 +36,20 @@ fn doc(slug: &str, release: &str, is_latest: bool) -> Document {
     }
 }
 
+/// Moves the `is_latest` flags to `release`. Returns the slugs that went stale.
+async fn move_flags(env: &common::TestEnv, release: &str) -> Vec<String> {
+    let affected = env
+        .repo
+        .affected_by_promotion("assets-manager", release)
+        .await
+        .unwrap();
+    env.repo
+        .promote_release("assets-manager", release)
+        .await
+        .unwrap();
+    affected
+}
+
 /// The flag mirrors the alias, so promoting has to move it off the old release
 /// and onto the new one in a single sweep.
 #[tokio::test]
@@ -45,11 +65,7 @@ async fn promotion_moves_the_is_latest_flag_across_releases() {
         .await
         .unwrap();
 
-    let affected = env
-        .repo
-        .promote_release("assets-manager", "1.2.0")
-        .await
-        .expect("promote");
+    let affected = move_flags(&env, "1.2.0").await;
 
     assert_eq!(
         affected.len(),
@@ -94,11 +110,7 @@ async fn re_promoting_the_current_release_is_a_no_op() {
         .await
         .unwrap();
 
-    let affected = env
-        .repo
-        .promote_release("assets-manager", "1.2.0")
-        .await
-        .expect("promote");
+    let affected = move_flags(&env, "1.2.0").await;
 
     assert!(
         affected.is_empty(),
@@ -307,11 +319,7 @@ async fn promotion_reindex_follows_the_new_latest_and_drops_removed_slugs() {
             .unwrap();
     }
 
-    let affected = env
-        .repo
-        .promote_release("assets-manager", "1.2.0")
-        .await
-        .unwrap();
+    let affected = move_flags(&env, "1.2.0").await;
 
     lekton::api::releases::reindex_promoted(
         env.repo.as_ref(),
@@ -388,6 +396,7 @@ async fn finalize(
     )
     .await
     .expect("finalize")
+    .0
 }
 
 /// A release nothing aliases resolves for nobody — not for unpinned readers, not
@@ -517,6 +526,17 @@ async fn the_first_release_supersedes_the_unversioned_set_at_finalization() {
         archived.is_archived,
         "archived, not deleted, so the rows stay recoverable"
     );
+    let mut backlog = env
+        .release_repo
+        .pending_reindex("assets-manager")
+        .await
+        .unwrap();
+    backlog.sort();
+    assert_eq!(
+        backlog,
+        ["api/auth", "api/legacy"],
+        "the superseded page still has to leave search and RAG"
+    );
 }
 
 /// A staged release whose uploads never landed must not be finalizable, and so
@@ -571,6 +591,239 @@ async fn an_incomplete_first_release_supersedes_nothing() {
         env.release_repo.latest("assets-manager").await.unwrap(),
         None
     );
+}
+
+/// Release 1.0.0 of `api/auth`, uploaded and ready to be finalized.
+async fn stage_first_release(env: &common::TestEnv) {
+    env.release_repo
+        .stage(
+            "assets-manager",
+            "1.0.0",
+            &[expectation("api/auth", "sha1")],
+        )
+        .await
+        .unwrap();
+    env.repo
+        .create_or_update(hashed_doc("api/auth", "1.0.0", "sha1"))
+        .await
+        .unwrap();
+    env.storage
+        .put_object("docs/api_auth.md", b"# Auth".to_vec())
+        .await
+        .unwrap();
+}
+
+async fn finalize_over_http(
+    env: &common::TestEnv,
+    release_repo: Arc<dyn ReleaseRepository>,
+) -> axum_test::TestResponse {
+    let mut state = env.app_state.clone();
+    state.features.doc_versioning = true;
+    state.release_repo = release_repo;
+    axum_test::TestServer::new(
+        axum::Router::new()
+            .route(
+                "/finalize",
+                axum::routing::post(lekton::api::releases::finalize_release_handler),
+            )
+            .with_state(state),
+    )
+    .post("/finalize")
+    .json(&serde_json::json!({
+        "service_token": "test-token",
+        "source_id": "assets-manager",
+        "release": "1.0.0",
+    }))
+    .await
+}
+
+/// Search is updated in the background, after the response.
+async fn wait_until_search_holds(env: &common::TestEnv, expected: &[&str]) {
+    let mut slugs = vec![];
+    for _ in 0..200 {
+        slugs = env.search.list_indexed_slugs().await.unwrap();
+        slugs.sort();
+        if slugs == expected {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("search holds {slugs:?}, expected {expected:?}");
+}
+
+/// Fails to read the re-index backlog as soon as the source has a `latest`.
+struct UnreadableBacklog(Arc<dyn ReleaseRepository>);
+
+#[async_trait::async_trait]
+impl ReleaseRepository for UnreadableBacklog {
+    async fn stage(
+        &self,
+        source_id: &str,
+        release: &str,
+        expected: &[ReleaseDocumentExpectation],
+    ) -> Result<(), AppError> {
+        self.0.stage(source_id, release, expected).await
+    }
+    async fn find(
+        &self,
+        source_id: &str,
+        release: &str,
+    ) -> Result<Option<SourceRelease>, AppError> {
+        self.0.find(source_id, release).await
+    }
+    async fn finalize(&self, source_id: &str, release: &str) -> Result<(), AppError> {
+        self.0.finalize(source_id, release).await
+    }
+    async fn list_by_source(&self, source_id: &str) -> Result<Vec<SourceRelease>, AppError> {
+        self.0.list_by_source(source_id).await
+    }
+    async fn is_release_managed(&self, source_id: &str) -> Result<bool, AppError> {
+        self.0.is_release_managed(source_id).await
+    }
+    async fn latest(&self, source_id: &str) -> Result<Option<String>, AppError> {
+        self.0.latest(source_id).await
+    }
+    async fn set_latest_with_pending(
+        &self,
+        source_id: &str,
+        release: &str,
+        pending: &[String],
+    ) -> Result<(), AppError> {
+        self.0
+            .set_latest_with_pending(source_id, release, pending)
+            .await
+    }
+    async fn pending_reindex(&self, source_id: &str) -> Result<Vec<String>, AppError> {
+        match self.0.latest(source_id).await? {
+            Some(_) => Err(AppError::Database("backlog unavailable".into())),
+            None => self.0.pending_reindex(source_id).await,
+        }
+    }
+    async fn clear_reindex_pending(&self, source_id: &str, slug: &str) -> Result<(), AppError> {
+        self.0.clear_reindex_pending(source_id, slug).await
+    }
+}
+
+/// Regression for #206: once a first release is live, a failing read must not
+/// keep it out of search.
+#[tokio::test]
+async fn an_unreadable_backlog_does_not_keep_a_first_release_out_of_search() {
+    let env = common::TestEnv::start().await;
+    stage_first_release(&env).await;
+
+    finalize_over_http(&env, Arc::new(UnreadableBacklog(env.release_repo.clone())))
+        .await
+        .assert_status_ok();
+
+    wait_until_search_holds(&env, &["api/auth"]).await;
+}
+
+/// The alias and the `is_latest` flags are separate writes. If the second one
+/// fails the release is `latest` but resolves for nobody, and the retry finds
+/// an alias already in place: it still has to finish the work.
+#[tokio::test]
+async fn retrying_a_first_release_interrupted_after_moving_latest_completes_it() {
+    use mongodb::bson::doc;
+
+    let env = common::TestEnv::start().await;
+    stage_first_release(&env).await;
+    env.db
+        .run_command(doc! {
+            "collMod": "documents",
+            "validator": { "is_latest": { "$ne": true } },
+        })
+        .await
+        .unwrap();
+
+    finalize_over_http(&env, env.release_repo.clone())
+        .await
+        .assert_status_internal_server_error();
+    assert_eq!(
+        env.release_repo.latest("assets-manager").await.unwrap(),
+        Some("1.0.0".to_string())
+    );
+
+    env.db
+        .run_command(doc! { "collMod": "documents", "validator": {} })
+        .await
+        .unwrap();
+    let retry = finalize_over_http(&env, env.release_repo.clone()).await;
+
+    retry.assert_status_ok();
+    let retry = retry.json::<serde_json::Value>();
+    assert_eq!(retry["became_latest"], false);
+    assert_eq!(retry["reindex_pending"], 1);
+    wait_until_search_holds(&env, &["api/auth"]).await;
+    let page = env.repo.find_all_by_slug("api/auth").await.unwrap();
+    assert!(page[0].is_latest);
+}
+
+/// A finalization retried while another release is promoted: whichever comes
+/// first, the promotion stands, and the flags readers follow agree with it.
+#[tokio::test]
+async fn retrying_a_finalization_does_not_undo_a_promotion_made_meanwhile() {
+    let env = common::TestEnv::start().await;
+    let (token, source) = ("test-token", "assets-manager");
+    stage_first_release(&env).await;
+    finalize(&env, "1.0.0").await;
+    env.release_repo.register(source, "2.0.0").await.unwrap();
+    env.repo
+        .create_or_update(hashed_doc("api/auth", "2.0.0", "sha2"))
+        .await
+        .unwrap();
+
+    for round in 0..20 {
+        // Nothing re-indexes here, so the retry always finds a backlog.
+        promote_as(&env, token, source, "1.0.0").await.unwrap();
+
+        let (retry, promotion) = tokio::join!(
+            finalize_as(&env, token, source, "1.0.0"),
+            promote_as(&env, token, source, "2.0.0"),
+        );
+        retry.unwrap();
+        promotion.unwrap();
+
+        let alias = env.release_repo.latest(source).await.unwrap();
+        let live: Vec<_> = env
+            .repo
+            .find_all_by_slug("api/auth")
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|page| page.is_latest)
+            .map(|page| page.release)
+            .collect();
+        assert_eq!(alias.as_deref(), Some("2.0.0"), "round {round}");
+        assert_eq!(live, [alias], "round {round}");
+    }
+}
+
+/// The unversioned pages a first release drops are archived before the alias
+/// moves. They still have to leave search.
+#[tokio::test]
+async fn a_first_release_takes_the_pages_it_drops_out_of_search() {
+    let env = common::TestEnv::start().await;
+    for slug in ["api/auth", "api/dropped"] {
+        let page = Document {
+            release: None,
+            ..doc(slug, "", true)
+        };
+        env.search
+            .index_document(&lekton::search::client::build_search_document(
+                &page, "# Old",
+            ))
+            .await
+            .unwrap();
+        env.repo.create_or_update(page).await.unwrap();
+    }
+    wait_until_search_holds(&env, &["api/auth", "api/dropped"]).await;
+    stage_first_release(&env).await;
+
+    finalize_over_http(&env, env.release_repo.clone())
+        .await
+        .assert_status_ok();
+
+    wait_until_search_holds(&env, &["api/auth"]).await;
 }
 
 /// Regression: a slow reindex must not resurrect a demotion.
@@ -729,11 +982,7 @@ async fn promotion_reindex_removes_a_slug_the_new_release_hides() {
         ["api/secret"]
     );
 
-    let affected = env
-        .repo
-        .promote_release("assets-manager", "1.2.0")
-        .await
-        .unwrap();
+    let affected = move_flags(&env, "1.2.0").await;
     lekton::api::releases::reindex_promoted(
         env.repo.as_ref(),
         env.release_repo.as_ref(),
@@ -904,6 +1153,7 @@ async fn finalize_as(
         },
     )
     .await
+    .map(|(response, _)| response)
 }
 
 async fn promote_as(

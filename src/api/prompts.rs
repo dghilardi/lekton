@@ -157,6 +157,8 @@ async fn ingest_authorized_prompt(
             || prompt.publish_to_mcp != request.publish_to_mcp
             || prompt.default_primary != request.default_primary
             || prompt.context_cost != request.context_cost
+            // Uploading an archived prompt publishes it again.
+            || prompt.is_archived
     });
 
     if !content_changed && !metadata_changed {
@@ -976,6 +978,51 @@ mod tests {
                 .unwrap()
                 .is_archived
         );
+    }
+
+    /// Regression test for #205: a prompt whose file comes back unchanged must
+    /// be published again, not answered "unchanged" while it stays archived.
+    #[tokio::test]
+    async fn republishing_an_archived_prompt_unchanged_restores_it() {
+        let repo = MockPromptRepo::default();
+        let storage = MockStorage::new();
+        let access_levels = MockAccessLevelRepo;
+        let tokens = MockServiceTokenRepo::new();
+        let versions = MockPromptVersionRepo::default();
+        let ctx = make_context(&repo, &storage, &access_levels, &tokens, &versions);
+        let slug = "prompts/code-review";
+        let sync = |prompts| {
+            process_prompt_sync(
+                &repo,
+                &tokens,
+                None,
+                PromptSyncRequest {
+                    service_token: "test-token".into(),
+                    prompts,
+                    archive_missing: true,
+                },
+            )
+        };
+
+        process_prompt_ingest(&ctx, make_request()).await.unwrap();
+        let published = repo.find_by_slug(slug).await.unwrap().unwrap();
+        let file = PromptSyncEntry {
+            slug: slug.into(),
+            content_hash: published.content_hash.unwrap(),
+            metadata_hash: published.metadata_hash,
+        };
+        assert_eq!(sync(vec![]).await.unwrap().to_archive, [slug]);
+
+        let restored = sync(vec![file.clone()]).await.unwrap();
+        assert_eq!(restored.to_upload, [slug]);
+        let response = process_prompt_ingest(&ctx, make_request()).await.unwrap();
+
+        assert!(response.changed);
+        assert!(!repo.find_by_slug(slug).await.unwrap().unwrap().is_archived);
+        assert!(versions.list_by_slug(slug).await.unwrap().is_empty());
+        let next = sync(vec![file]).await.unwrap();
+        assert_eq!(next.unchanged, [slug]);
+        assert!(next.to_upload.is_empty());
     }
 
     #[tokio::test]

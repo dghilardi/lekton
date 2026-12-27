@@ -339,6 +339,8 @@ or delete, actor, time, channel, request ID, outcome, the token ID, its kind
 (`pat`, `machine`, `service`) and, for a PAT, its owner as `target_user_id`.
 Never record the raw token, its hash, its name or its scopes. Record refusals,
 including non-admin calls to admin operations, before request validation.
+Record a PAT request that fails validation as rejected, with the kind and the
+owner only, never what the caller sent.
 Require a persisted intent before writing; a failed intent blocks the write.
 A missing or unknown outcome needs reconciliation. Only Super Admins and
 global Auditors can read these events.
@@ -463,7 +465,7 @@ The system supports two methods of ingestion:
 
 * Microservices utilize a dedicated endpoint: `POST /api/v1/ingest`.
 * **Payload:** Service Token, Markdown content, Metadata (Category, Version).
-* **Behavior:** Atomic update. If the document body changes, preserve the outgoing body as a new editorial revision before replacing it; if the document does not exist, create it.
+* **Behavior:** Atomic update. If the document body changes, preserve the outgoing body as a new editorial revision before replacing it; if the document does not exist, create it. Ingesting an archived document, prompt or schema version publishes it again, even if nothing else changed.
 
 Document API imports use a persistent MongoDB queue and S3 staging. One worker
 across all replicas processes jobs sequentially, recovering abandoned work after
@@ -522,14 +524,21 @@ an archiving sync, finalize or promote a release.
   finalizes it only after every requested upload succeeds and the server verifies
   source paths plus content and metadata hashes. Only finalized releases are
   selectable or promotable.
-* Finalizing a source's **first** release also aliases it as `latest`, and only
-  then archives the unversioned set that release supersedes. A release nothing
+* Finalizing a source's **first** release archives the unversioned set that
+  release supersedes, then aliases it as `latest`. A release nothing
   aliases resolves for nobody, so publishing without promoting must not leave a
   source unreachable — and a run whose uploads fail must leave the previously
-  live documents in place.
+  live documents in place. If finalization fails after moving the alias,
+  finalizing the same release again completes the promotion and its re-index.
+* A source that has published a release must name one in every later sync and CI
+  import. Refuse the others: an unversioned page would compete with the page of
+  the `latest` release.
+* Finalizations and promotions run one at a time in each server process, so two
+  at once cannot undo each other or leave a source without a `latest` page.
 * `--latest` moves a source alias after finalization. The service token must have
   write scope for every active document affected by the promotion. The recorded
-  re-index backlog covers exactly the slugs whose `latest` membership changed.
+  re-index backlog covers exactly the slugs whose `latest` membership changed,
+  including pages a first release superseded and archived.
 * Unpinned reads, full-text search, and RAG resolve one `latest` copy per slug.
   Promotion reconciliation is persisted on the alias and acknowledged slug by
   slug only after search/RAG succeeds, so failed deletes remain retryable across

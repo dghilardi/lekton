@@ -236,24 +236,19 @@ pub async fn create_user_pat(
 ) -> Result<CreatePatResult, ServerFnError> {
     let state = expect_context::<AppState>();
     let user = require_any_user(&state).await?;
-    let (token, raw_token) = crate::api::pat::new_pat(
-        Some(user.user_id.clone()),
-        &user.user_id,
-        &name,
-        limits,
-        state.allow_unlimited_pats,
-    )
-    .map_err(credential_error)?;
-    let (id, name) = (token.id.clone(), token.name.clone());
-
-    CredentialWriter::new(&state, &user, Channel::Web)
-        .create(token)
+    let (token, raw_token) = CredentialWriter::new(&state, &user, Channel::Web)
+        .create_pat(
+            Some(user.user_id.clone()),
+            &name,
+            limits,
+            state.allow_unlimited_pats,
+        )
         .await
         .map_err(credential_error)?;
 
     Ok(CreatePatResult {
-        id,
-        name,
+        id: token.id,
+        name: token.name,
         raw_token,
     })
 }
@@ -350,21 +345,14 @@ pub async fn create_machine_pat(
 
     // A user-less PAT survives its creator being demoted or removed. Without
     // limits it is full admin; a leak exposes the whole corpus.
-    let (token, raw_token) = crate::api::pat::new_pat(
-        None,
-        &admin.user_id,
-        &name,
-        limits,
-        state.allow_unlimited_pats,
-    )
-    .map_err(credential_error)?;
-    let (id, name) = (token.id.clone(), token.name.clone());
-
-    writer.create(token).await.map_err(credential_error)?;
+    let (token, raw_token) = writer
+        .create_pat(None, &name, limits, state.allow_unlimited_pats)
+        .await
+        .map_err(credential_error)?;
 
     Ok(CreatePatResult {
-        id,
-        name,
+        id: token.id,
+        name: token.name,
         raw_token,
     })
 }

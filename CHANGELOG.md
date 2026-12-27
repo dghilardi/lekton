@@ -16,6 +16,22 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Documents and prompts archived by `lekton-sync` are published again when their file comes back unchanged. Before, every sync reported success and left them archived.
+
+- A database error while publishing the first release of a source no longer leaves it live but missing from search and chat until the next promotion. Publishing the same release again now completes the update.
+
+- Search and chat drop the pages that a source's first release no longer contains. Before, they kept showing them until a full re-index.
+
+- Chat no longer loses a page that is indexed twice at the same time, as could happen when publishing a first release with `--latest`.
+
+- Two releases of a source promoted at the same time can no longer leave its pages on the wrong release or on none.
+
+- A page that got a new slug keeps its text when only its title or other metadata changes later. Before, the text disappeared. Pages that already lost it get it back the next time their title, metadata or content changes.
+
+- Imports that name no release are refused once their source publishes releases, as `lekton-sync` already does. Before, they put a second, unversioned copy next to the page of the release.
+
+- The Audit Log records requests for a personal or machine token that are refused because the name is empty or the limits are invalid or missing, from REST and the web UI. Events hold the actor, the channel and the kind of token, never the name or the limits.
+
 - `--lekton-code-scheme: dark` now switches the syntax colours in the light theme too, so a theme with dark code blocks stays readable. Browsers without `light-dark()` (before Chrome 123, Firefox 120 and Safari 17.5) show code in a single colour.
 - Long schema names wrap inside their Schema Registry card instead of covering the next one.
 - Document and section pages no longer scroll sideways because of the hidden tooltips of the copy buttons.

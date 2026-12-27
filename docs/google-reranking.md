@@ -54,6 +54,20 @@ It does not inherit a regional Vertex endpoint, enable APIs, or change IAM.
 Use a project ID or project number; for legacy domain-scoped IDs such as
 `example.com:project`, configure the project number.
 
+## Cost
+
+Google bills each request, up to 100 passages, so every chat question and every
+MCP search counts as one. Lekton records them as `reranker` in the AI usage
+report and in `lekton_llm_requests_total`. Set the price to include them in the
+report's credits, the daily ceiling and the per-user budget:
+
+```toml
+[usage.pricing."semantic-ranker-default@latest"]
+per_call = 1.0 # with a credit worth a thousandth of a dollar
+```
+
+Failed requests are not recorded.
+
 ## Limits and fallback
 
 All reranker providers use separate retrieval and final-context budgets:

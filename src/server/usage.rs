@@ -72,6 +72,10 @@ pub struct ConsumerUsage {
     /// call without anything being lost.
     #[serde(default)]
     pub embedding_calls: u64,
+    /// Of `calls`, how many were rerankings, billed per request: they report
+    /// no tokens at all.
+    #[serde(default)]
+    pub reranker_calls: u64,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     /// Cost in credits, priced per model.
@@ -170,8 +174,12 @@ pub async fn list_top_consumers(
     // still be applied.
     let mut by_actor: HashMap<(String, Option<String>), ConsumerUsage> = HashMap::new();
     for row in rows {
-        let credits =
-            crate::usage::pricing::credits(&row.model, row.prompt_tokens, row.completion_tokens);
+        let credits = crate::usage::pricing::credits(
+            &row.model,
+            row.prompt_tokens,
+            row.completion_tokens,
+            row.calls,
+        );
         let entry = by_actor
             .entry((row.actor_kind.clone(), row.actor_id.clone()))
             .or_insert_with(|| ConsumerUsage {
@@ -180,6 +188,7 @@ pub async fn list_top_consumers(
                 actor_email: None,
                 calls: 0,
                 embedding_calls: 0,
+                reranker_calls: 0,
                 prompt_tokens: 0,
                 completion_tokens: 0,
                 credits: 0.0,
@@ -187,6 +196,9 @@ pub async fn list_top_consumers(
         entry.calls += row.calls;
         if row.feature == crate::usage::LlmFeature::Embedding.as_str() {
             entry.embedding_calls += row.calls;
+        }
+        if row.feature == crate::usage::LlmFeature::Reranker.as_str() {
+            entry.reranker_calls += row.calls;
         }
         entry.prompt_tokens += row.prompt_tokens;
         entry.completion_tokens += row.completion_tokens;
@@ -237,6 +249,7 @@ mod tests {
             actor_email: email.map(str::to_string),
             calls: 1,
             embedding_calls: 0,
+            reranker_calls: 0,
             prompt_tokens: 10,
             completion_tokens: 5,
             credits: 1.0,

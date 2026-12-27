@@ -636,6 +636,10 @@ pub struct ModelPrice {
     pub prompt_per_1k: f64,
     #[serde(default)]
     pub completion_per_1k: f64,
+    /// Charged once per call, for services billed per request such as a
+    /// reranker.
+    #[serde(default)]
+    pub per_call: f64,
 }
 
 fn default_max_concurrent_llm_per_caller() -> usize {

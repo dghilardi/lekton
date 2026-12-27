@@ -309,6 +309,9 @@ impl Reranker for RecordingReranker {
         // its final budget even for a provider that ignores top_n.
         Ok(chunks)
     }
+    fn model(&self) -> &str {
+        "test-reranker"
+    }
 }
 
 /// The shipped defaults, with placeholder LLM endpoints.

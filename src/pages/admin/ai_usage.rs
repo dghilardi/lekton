@@ -17,6 +17,17 @@ const SHOWN: usize = 25;
 /// Reads the event log, so it is empty unless `usage.event_log` is enabled —
 /// which the empty state says outright, because "nobody spent anything" and
 /// "nothing is being recorded" look identical otherwise.
+/// The calls that use few tokens or none, so that a low tokens-per-call figure
+/// does not read as missing data.
+fn light_calls(embeddings: u64, rerankings: u64) -> Option<String> {
+    let parts: Vec<String> = [(embeddings, "embeddings"), (rerankings, "rerankings")]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, label)| format!("{} {label}", format_count(count)))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
 #[component]
 pub fn AiUsageReport() -> impl IntoView {
     let days = RwSignal::new(7u32);
@@ -85,6 +96,7 @@ pub fn AiUsageReport() -> impl IntoView {
                         let hidden = rows.len().saturating_sub(SHOWN);
                         let total_calls: u64 = rows.iter().map(|r| r.calls).sum();
                         let total_embedding_calls: u64 = rows.iter().map(|r| r.embedding_calls).sum();
+                        let total_reranker_calls: u64 = rows.iter().map(|r| r.reranker_calls).sum();
                         let total_tokens: u64 = rows.iter().map(|r| r.prompt_tokens + r.completion_tokens).sum();
                         let total_credits: f64 = rows.iter().map(|r| r.credits).sum();
                         Some(view! {
@@ -102,7 +114,7 @@ pub fn AiUsageReport() -> impl IntoView {
                                     <tbody>
                                         {rows.iter().zip(shares).take(SHOWN).map(|(row, share)| {
                                             let caller = row.caller_label().to_string();
-                                            let ConsumerUsage { actor_kind, actor_id, calls, embedding_calls, prompt_tokens, completion_tokens, credits, .. } = row.clone();
+                                            let ConsumerUsage { actor_kind, actor_id, calls, embedding_calls, reranker_calls, prompt_tokens, completion_tokens, credits, .. } = row.clone();
                                             let tokens = prompt_tokens + completion_tokens;
                                             let share_label = format!("{share:.1}%");
                                             view! {
@@ -117,12 +129,9 @@ pub fn AiUsageReport() -> impl IntoView {
                                                     </td>
                                                     <td class="text-right tabular-nums">
                                                         {format_count(calls)}
-                                                        // Embedding a query costs a few tokens: say how many
-                                                        // calls were embeddings, so a low tokens-per-call
-                                                        // figure does not read as missing data.
-                                                        {(embedding_calls > 0).then(|| view! {
+                                                        {light_calls(embedding_calls, reranker_calls).map(|text| view! {
                                                             <div class="text-xs text-base-content/70 whitespace-nowrap">
-                                                                {format!("{} embeddings", format_count(embedding_calls))}
+                                                                {text}
                                                             </div>
                                                         })}
                                                     </td>
@@ -159,9 +168,9 @@ pub fn AiUsageReport() -> impl IntoView {
                                             </td>
                                             <td class="text-right tabular-nums">
                                                 {format_count(total_calls)}
-                                                {(total_embedding_calls > 0).then(|| view! {
+                                                {light_calls(total_embedding_calls, total_reranker_calls).map(|text| view! {
                                                     <div class="text-xs font-normal text-base-content/70 whitespace-nowrap">
-                                                        {format!("{} embeddings", format_count(total_embedding_calls))}
+                                                        {text}
                                                     </div>
                                                 })}
                                             </td>

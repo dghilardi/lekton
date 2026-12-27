@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Reranking requests are counted in the AI usage report and in the metrics, with the user who made them. Set `per_call` under `[usage.pricing."<reranker model>"]` to include their cost in the credits, the daily ceiling and the budgets. Without it they cost nothing there, as before.
+
 - The **CI publications** audit filter now includes release finalization and promotion by source ID and release, schema ingest by name and version, and prompt ingest by slug. Schema and prompt outcomes show whether content was saved or unchanged.
 
 - The Audit Log records which schemas and prompts `lekton-sync` archives, with the service token that did it, and lists the names of archived pages, prompts and schema versions, up to 100 for each sync. A schema or prompt sync with nothing to archive leaves no event.

@@ -251,8 +251,14 @@ impl RetrievalEngine {
         // Rank the whole enlarged pool, then select the independent final
         // context budget with a per-document cap.
         let ranked = if let Some(reranker) = reranker {
-            super::reranker::rerank_or_fallback(reranker, &question, &pre_rerank, pre_rerank.len())
-                .await
+            super::reranker::rerank_or_fallback(
+                reranker,
+                &key,
+                &question,
+                &pre_rerank,
+                pre_rerank.len(),
+            )
+            .await
         } else {
             pre_rerank.clone()
         };

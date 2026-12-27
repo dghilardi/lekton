@@ -9,6 +9,9 @@
 //! thousandths of a euro, which makes the table read as a price list and the
 //! ceilings read as budgets. Nothing here depends on that reading.
 //!
+//! Services billed per request rather than per token, such as a reranker, set
+//! [`ModelPrice::per_call`].
+//!
 //! A model with no entry in the table is charged at [`UNPRICED_PER_1K`] and
 //! counted in `lekton_llm_unpriced_calls_total`, so an unlisted model shows up
 //! as a gap in the price list instead of quietly costing nothing.
@@ -27,16 +30,17 @@ pub fn install(prices: PriceList) {
     }
 }
 
-/// Cost in credits of one call, against the process-wide price list.
+/// Cost in credits of `calls` calls with these token totals, against the
+/// process-wide price list.
 ///
 /// With no list installed every model falls back to [`UNPRICED_PER_1K`], which
 /// is what the tests and the eval binaries get.
-pub fn credits(model: &str, prompt_tokens: u64, completion_tokens: u64) -> f64 {
+pub fn credits(model: &str, prompt_tokens: u64, completion_tokens: u64, calls: u64) -> f64 {
     static EMPTY: OnceLock<PriceList> = OnceLock::new();
     PRICES
         .get()
         .unwrap_or_else(|| EMPTY.get_or_init(PriceList::default))
-        .credits(model, prompt_tokens, completion_tokens)
+        .credits(model, prompt_tokens, completion_tokens, calls)
 }
 
 /// Credits per 1k tokens charged for a model that is not in the table.
@@ -61,12 +65,19 @@ impl PriceList {
         self.prices.is_empty()
     }
 
-    /// Cost in credits of one call.
-    pub fn credits(&self, model: &str, prompt_tokens: u64, completion_tokens: u64) -> f64 {
+    /// Cost in credits of `calls` calls with these token totals.
+    pub fn credits(
+        &self,
+        model: &str,
+        prompt_tokens: u64,
+        completion_tokens: u64,
+        calls: u64,
+    ) -> f64 {
         match self.prices.get(model) {
             Some(price) => {
                 (prompt_tokens as f64 / 1_000.0) * price.prompt_per_1k
                     + (completion_tokens as f64 / 1_000.0) * price.completion_per_1k
+                    + calls as f64 * price.per_call
             }
             None => {
                 metrics::counter!("lekton_llm_unpriced_calls_total", "model" => model.to_string())
@@ -112,6 +123,7 @@ mod tests {
                 ModelPrice {
                     prompt_per_1k: 0.15,
                     completion_per_1k: 0.60,
+                    per_call: 0.0,
                 },
             ),
             (
@@ -119,6 +131,15 @@ mod tests {
                 ModelPrice {
                     prompt_per_1k: 0.01,
                     completion_per_1k: 0.0,
+                    per_call: 0.0,
+                },
+            ),
+            (
+                "rank-model".to_string(),
+                ModelPrice {
+                    prompt_per_1k: 0.0,
+                    completion_per_1k: 0.0,
+                    per_call: 1.5,
                 },
             ),
         ]))
@@ -127,9 +148,16 @@ mod tests {
     #[test]
     fn charges_prompt_and_completion_at_their_own_rates() {
         // 2k prompt at 0.15 + 1k completion at 0.60
-        let credits = price_list().credits("chat-model", 2_000, 1_000);
+        let credits = price_list().credits("chat-model", 2_000, 1_000, 1);
 
         assert!((credits - 0.90).abs() < 1e-9, "got {credits}");
+    }
+
+    #[test]
+    fn a_service_billed_per_request_is_charged_for_each_call() {
+        let credits = price_list().credits("rank-model", 0, 0, 4);
+
+        assert!((credits - 6.0).abs() < 1e-9, "got {credits}");
     }
 
     #[test]
@@ -137,8 +165,8 @@ mod tests {
         // The whole point of the table: same tokens, different spend.
         let prices = price_list();
 
-        let chat = prices.credits("chat-model", 10_000, 0);
-        let embedding = prices.credits("embed-model", 10_000, 0);
+        let chat = prices.credits("chat-model", 10_000, 0, 1);
+        let embedding = prices.credits("embed-model", 10_000, 0, 1);
 
         assert!(
             chat > embedding * 10.0,
@@ -148,7 +176,7 @@ mod tests {
 
     #[test]
     fn an_unpriced_model_is_charged_not_ignored() {
-        let credits = price_list().credits("who-is-this", 1_000, 1_000);
+        let credits = price_list().credits("who-is-this", 1_000, 1_000, 1);
 
         assert!(
             (credits - 2.0 * UNPRICED_PER_1K).abs() < 1e-9,
@@ -158,7 +186,7 @@ mod tests {
 
     #[test]
     fn an_empty_table_still_charges_every_call() {
-        let credits = PriceList::default().credits("anything", 1_000, 0);
+        let credits = PriceList::default().credits("anything", 1_000, 0, 1);
 
         assert!(credits > 0.0);
     }

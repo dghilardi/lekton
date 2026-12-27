@@ -1,25 +1,15 @@
-# Starter eval set for the Lekton RAG retrieval pipeline.
+# Public evaluation set of the RAG retrieval pipeline.
 #
-# This file is consumed by `cargo run --bin rag-eval`. Lines starting with
-# `#` and blank lines are ignored; every other line is one JSON record:
+# Everything here and in docs/ and attachments/ is invented: this repository is
+# public, so never add real internal documents or real questions. Keep those in
+# a directory outside the repository and pass it with `--bench-dir`.
+#
+# Read by `rag-bench` and `rag-eval`. Blank lines and lines starting with `#`
+# are ignored; every other line is one JSON record:
 #
 #   {"id":"Q01","query":"...","expected_doc_slugs":["slug-a","slug-b"]}
 #
-# Slugs below match the demo corpus loaded by `demo/load_demo.sh`. Extend
-# this file with queries representative of your real corpus before drawing
-# conclusions from the metrics — 30-50 well-chosen queries is a reasonable
-# minimum for a meaningful Recall@k / MRR / nDCG signal.
-#
-# Field reference:
-#   id                  Optional. Defaults to "Q001", "Q002", ... when omitted.
-#   query               Required. The user-facing question to retrieve for.
-#   expected_doc_slugs       Expected document slugs. Slug-level matching is
-#                            preferred because chunk ids change across reindexes.
-#   expected_chunk_ids       Optional. Match specific Qdrant point ids — only
-#                            useful when chunking has not changed since the eval
-#                            was authored.
-#   expected_text_fragments  Optional. Case-insensitive chunk_text substrings for
-#                            paragraph-level expectations.
+# The fields are described in docs/rag-evaluation.md.
 
 # ── Single-document, single-intent queries ───────────────────────────────────
 {"id": "Q01", "query": "How do I push my docs into Lekton from CI?", "expected_doc_slugs": ["getting-started"]}
@@ -43,3 +33,90 @@
 # that the *right* paragraph (not just the right document) gets retrieved.
 {"id": "Q13", "query": "What goes into the request body when ingesting from CI?", "expected_doc_slugs": ["getting-started"], "expected_text_fragments": ["service_token"]}
 {"id": "Q14", "query": "Which orchestrator does the deployment guide cover?", "expected_doc_slugs": ["deployment-guide"], "expected_text_fragments": ["Kubernetes"]}
+
+# ── Aurora, an invented delivery company: questions in English ────────────────
+{"id": "Q15", "query": "How long can I retry with the same idempotency key before a second shipment is created?", "expected_doc_slugs": ["shipments-api"], "expected_text_fragments": ["within 24 hours"]}
+{"id": "Q16", "query": "What is the biggest parcel I can send to a locker?", "expected_doc_slugs": ["shipments-api"], "expected_text_fragments": ["60 x 40 x 38 cm"]}
+{"id": "Q17", "query": "Do API keys ever stop working by themselves?", "expected_doc_slugs": ["shipments-api"], "expected_text_fragments": ["180 days"]}
+{"id": "Q18", "query": "How can I be sure that a webhook call really comes from Aurora?", "expected_doc_slugs": ["webhooks"], "expected_text_fragments": ["X-Aurora-Signature"]}
+{"id": "Q19", "query": "My server was down for an hour, will I get the missed webhook calls?", "expected_doc_slugs": ["webhooks"], "expected_text_fragments": ["8 times over 24 hours"]}
+{"id": "Q20", "query": "What happens to a driver's stops when a road is closed?", "expected_doc_slugs": ["route-planner"], "expected_text_fragments": ["within the next 20 minutes"]}
+{"id": "Q21", "query": "Why did we build our own route solver instead of buying one?", "expected_doc_slugs": ["route-planner"], "expected_text_fragments": ["commercial solvers"]}
+{"id": "Q22", "query": "How long do you keep the photo taken at delivery?", "expected_doc_slugs": ["data-retention"], "expected_text_fragments": ["90 days"]}
+{"id": "Q23", "query": "The barcodes come out smudged, what should I clean?", "expected_doc_slugs": ["label-printing"], "expected_text_fragments": ["isopropyl"]}
+{"id": "Q24", "query": "What does a blinking amber light on the locker mean?", "expected_doc_slugs": ["locker-firmware"], "expected_text_fragments": ["blinking amber"]}
+{"id": "Q25", "query": "What happens if the firmware update of a locker fails halfway?", "expected_doc_slugs": ["locker-firmware"], "expected_text_fragments": ["goes back to the previous one"]}
+{"id": "Q26", "query": "What does cross-docking mean?", "expected_doc_slugs": ["glossary"], "expected_text_fragments": ["cross-docking"]}
+{"id": "Q27", "query": "When will the old version of the shipments API be switched off?", "expected_doc_slugs": ["shipments-api-v1"], "expected_text_fragments": ["30 June 2027"]}
+{"id": "Q28", "query": "Which breaking changes came with version 2.4?", "expected_doc_slugs": ["release-notes-2-4"], "expected_text_fragments": ["integers in grams"]}
+
+# ── Exact identifiers ────────────────────────────────────────────────────────
+{"id": "Q29", "query": "SHP-1007", "expected_doc_slugs": ["error-codes"], "expected_text_fragments": ["SHP-1007"]}
+{"id": "Q30", "query": "RTE-2210", "expected_doc_slugs": ["error-codes"], "expected_text_fragments": ["RTE-2210"]}
+{"id": "Q31", "query": "What does LBL-4012 mean and which variable fixes it?", "expected_doc_slugs": ["error-codes", "label-printing"], "expected_text_fragments": ["LBL-4012"]}
+{"id": "Q32", "query": "ROUTE_MAX_STOPS default", "expected_doc_slugs": ["route-planner"], "expected_text_fragments": ["ROUTE_MAX_STOPS"]}
+{"id": "Q33", "query": "X-Aurora-Digest", "expected_doc_slugs": ["release-notes-2-4"], "expected_text_fragments": ["X-Aurora-Digest"]}
+{"id": "Q34", "query": "WMS_SYNC_INTERVAL", "expected_doc_slugs": ["gestione-magazzino"], "expected_text_fragments": ["WMS_SYNC_INTERVAL"]}
+{"id": "Q35", "query": "DELETE /v2/shipments answers 409", "expected_doc_slugs": ["shipments-api"], "expected_text_fragments": ["SHP-1019"]}
+
+# ── Attached files ───────────────────────────────────────────────────────────
+{"id": "Q36", "query": "In what temperatures can the LK200 work?", "expected_doc_slugs": ["aurora-lk200-datasheet.pdf"], "expected_text_fragments": ["-25 to +55"]}
+{"id": "Q37", "query": "BAT-07", "expected_doc_slugs": ["aurora-lk200-datasheet.pdf"], "expected_text_fragments": ["BAT-07"]}
+{"id": "Q38", "query": "Can I use a Kestrel K5 printer?", "expected_doc_slugs": ["printer-compatibility.txt"], "expected_text_fragments": ["Kestrel K5"]}
+{"id": "Q39", "query": "Our Ostro ZX-10 prints a blank label after each job", "expected_doc_slugs": ["printer-compatibility.txt"], "expected_text_fragments": ["firmware 3.16"]}
+{"id": "Q40", "query": "Quanto pesa il modulo di controllo dell'armadietto?", "expected_doc_slugs": ["aurora-lk200-datasheet.pdf"], "expected_text_fragments": ["118 kg"]}
+
+# ── Questions in Italian ─────────────────────────────────────────────────────
+{"id": "Q41", "query": "Fino a che ora posso prenotare il ritiro per oggi?", "expected_doc_slugs": ["guida-spedizioni"], "expected_text_fragments": ["entro le 12:00"]}
+{"id": "Q42", "query": "Posso spedire un telefono con la batteria dentro?", "expected_doc_slugs": ["guida-spedizioni"], "expected_text_fragments": ["UN3481"]}
+{"id": "Q43", "query": "Entro quanti giorni devo segnalare un pacco danneggiato?", "expected_doc_slugs": ["guida-spedizioni"], "expected_text_fragments": ["entro 8 giorni"]}
+{"id": "Q44", "query": "Dopo quanto tempo un pacco si considera perso?", "expected_doc_slugs": ["resi-e-rimborsi"], "expected_text_fragments": ["10 giorni senza eventi"]}
+{"id": "Q45", "query": "Il cliente non era in casa, che fine fa il pacco?", "expected_doc_slugs": ["resi-e-rimborsi"], "expected_text_fragments": ["secondo tentativo"]}
+{"id": "Q46", "query": "Come si preparano gli ordini a gruppi?", "expected_doc_slugs": ["gestione-magazzino"], "expected_text_fragments": ["chiamati onde"]}
+{"id": "Q47", "query": "Il LED dell'armadietto resta giallo dopo il montaggio", "expected_doc_slugs": ["installazione-armadietto"], "expected_text_fragments": ["iot.aurora"]}
+{"id": "Q48", "query": "Quali prodotti si contano per primi nell'inventario?", "expected_doc_slugs": ["gestione-magazzino"], "expected_text_fragments": ["classe A"]}
+
+# ── Question in one language, page in the other ──────────────────────────────
+{"id": "Q49", "query": "Quante richieste al minuto posso mandare alle API?", "expected_doc_slugs": ["shipments-api"], "expected_text_fragments": ["120 requests per minute"]}
+{"id": "Q50", "query": "Per quanto tempo conserviamo le fatture?", "expected_doc_slugs": ["data-retention"], "expected_text_fragments": ["10 years"]}
+{"id": "Q51", "query": "How much does it cost to insure a parcel worth more than 100 euros?", "expected_doc_slugs": ["guida-spedizioni"], "expected_text_fragments": ["0,8%"]}
+{"id": "Q52", "query": "How many drawer modules can stand on each side of the locker?", "expected_doc_slugs": ["installazione-armadietto", "aurora-lk200-datasheet.pdf"], "expected_text_fragments": ["tre per lato"]}
+
+# ── More than one source ─────────────────────────────────────────────────────
+{"id": "Q53", "query": "What changes for authentication and tracking when I move from version 1 to version 2 of the API?", "expected_doc_slugs": ["shipments-api-v1", "shipments-api"]}
+{"id": "Q54", "query": "Which webhook events replace the old IN_TRANSIT status?", "expected_doc_slugs": ["shipments-api-v1", "webhooks"], "expected_text_fragments": ["IN_TRANSIT"]}
+{"id": "Q55", "query": "Cosa serve per installare un LK200 e quanta potenza assorbe al massimo?", "expected_doc_slugs": ["installazione-armadietto", "aurora-lk200-datasheet.pdf"], "expected_text_fragments": ["185 W"]}
+{"id": "Q56", "query": "What is the maximum weight of a parcel, and which error do I get above it?", "expected_doc_slugs": ["guida-spedizioni", "error-codes"], "expected_text_fragments": ["SHP-1012"]}
+
+# ── Readers with limited access ──────────────────────────────────────────────
+{"id": "Q57", "query": "The tracking-writer consumer group is falling behind, what do I do?", "expected_doc_slugs": ["event-pipeline-runbook"], "expected_text_fragments": ["stuck partition"], "access_levels": ["internal"]}
+{"id": "Q58", "query": "Quanto vale la reperibilità di domenica?", "expected_doc_slugs": ["reperibilita"], "expected_text_fragments": ["50 euro"], "access_levels": ["internal"]}
+{"id": "Q59", "query": "Fino a quando posso usare le ferie avanzate dell'anno scorso?", "expected_doc_slugs": ["ferie-e-permessi"], "expected_text_fragments": ["30 giugno"], "access_levels": ["internal"]}
+{"id": "Q60", "query": "The VPN is connected but internal sites do not open", "expected_doc_slugs": ["accesso-vpn"], "expected_text_fragments": ["10.20.0.53"], "access_levels": ["internal"]}
+{"id": "Q61", "query": "Come si riporta il database delle spedizioni a un'ora precisa?", "expected_doc_slugs": ["ripristino-backup"], "expected_text_fragments": ["pgbackrest"], "access_levels": ["internal"]}
+{"id": "Q62", "query": "How much downtime can the shipments API have in a month?", "expected_doc_slugs": ["service-levels"], "expected_text_fragments": ["21 minutes"], "access_levels": ["internal"]}
+{"id": "Q63", "query": "Che sconto abbiamo con Nordvia sopra i 50.000 colli al mese?", "expected_doc_slugs": ["tariffe-corrieri"], "expected_text_fragments": ["34%"], "access_levels": ["internal", "confidential"]}
+{"id": "Q64", "query": "Quanto costa con Nordvia un collo espresso da 7 kg?", "expected_doc_slugs": ["listino-nordvia.txt"], "expected_text_fragments": ["11,30 euro"], "access_levels": ["internal", "confidential"]}
+{"id": "Q65", "query": "Quanto costa il pilota degli armadietti refrigerati?", "expected_doc_slugs": ["armadietti-refrigerati"], "expected_text_fragments": ["86.000 euro"], "access_levels": ["internal"], "can_read_draft": true}
+
+# ── Follow-up questions: only `rewriter` can make them complete ──────────────
+{"id": "Q66", "query": "And the signatures?", "expected_doc_slugs": ["data-retention"], "expected_text_fragments": ["24 months"], "history": [{"role": "user", "content": "How long do you keep tracking events?"}, {"role": "assistant", "content": "Tracking events are kept for 13 months and then deleted [1]."}]}
+{"id": "Q67", "query": "E per quanto tempo vale?", "expected_doc_slugs": ["resi-e-rimborsi"], "expected_text_fragments": ["vale 14 giorni"], "history": [{"role": "user", "content": "Come apro un reso?"}, {"role": "assistant", "content": "Dalla pagina di tracciamento, con il codice RMA ricevuto dal negozio [1]."}]}
+{"id": "Q68", "query": "How do I restart it without losing anything?", "expected_doc_slugs": ["locker-firmware"], "expected_text_fragments": ["12 seconds"], "history": [{"role": "user", "content": "The status LED of my LK200 locker is steady red"}, {"role": "assistant", "content": "A door sensor reports a fault [1]."}]}
+{"id": "Q69", "query": "E se voglio scambiarlo con un collega?", "expected_doc_slugs": ["reperibilita"], "expected_text_fragments": ["almeno 24 ore prima"], "access_levels": ["internal"], "history": [{"role": "user", "content": "Quanto dura un turno di reperibilità?"}, {"role": "assistant", "content": "Una settimana, dal lunedì alle 09:00 al lunedì dopo [1]."}]}
+
+# ── No answer in the documents ───────────────────────────────────────────────
+{"id": "N01", "query": "What is the best recipe for sourdough bread?", "unanswerable": true}
+{"id": "N02", "query": "Chi ha vinto il campionato di calcio nel 2024?", "unanswerable": true}
+{"id": "N03", "query": "How do I connect my Shopify store?", "unanswerable": true}
+{"id": "N04", "query": "How long does a delivery to Japan take?", "unanswerable": true}
+{"id": "N05", "query": "Come si cambia la lingua dell'app degli autisti?", "unanswerable": true}
+{"id": "N06", "query": "SHP-9999", "unanswerable": true}
+{"id": "N07", "query": "Which GraphQL query returns the shipments of a merchant?", "unanswerable": true}
+
+# ── An answer exists, but this reader cannot see it ──────────────────────────
+{"id": "N08", "query": "The tracking-writer consumer group is falling behind, what do I do?", "unanswerable": true, "access_levels": []}
+{"id": "N09", "query": "Che sconto abbiamo con Nordvia sopra i 50.000 colli al mese?", "unanswerable": true, "access_levels": ["internal"]}
+{"id": "N10", "query": "Quanto costa con Nordvia un collo espresso da 7 kg?", "unanswerable": true, "access_levels": ["internal"]}
+{"id": "N11", "query": "Quanto costa il pilota degli armadietti refrigerati?", "unanswerable": true, "access_levels": ["internal"]}
+{"id": "N12", "query": "Fino a quando posso usare le ferie avanzate dell'anno scorso?", "unanswerable": true, "access_levels": []}

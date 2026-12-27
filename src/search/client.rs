@@ -235,6 +235,22 @@ pub(crate) async fn wait_for_task(
     }
 }
 
+/// Drop `index`, if it exists.
+#[cfg(feature = "ssr")]
+pub(crate) async fn delete_index(
+    client: &meilisearch_sdk::client::Client,
+    index: meilisearch_sdk::indexes::Index,
+) -> Result<(), AppError> {
+    let task = index
+        .delete()
+        .await
+        .map_err(|e| AppError::Internal(format!("Meilisearch delete index error: {e}")))?;
+    match wait_for_task(client, task, "deleting the index").await {
+        Err(e) if e.to_string().contains("index_not_found") => Ok(()),
+        result => result,
+    }
+}
+
 /// Apply `settings` to `index` as one task and wait until the engine applied
 /// it, so searches and a following re-index use the new attributes and a
 /// rejected update is reported instead of silently ignored.
@@ -349,15 +365,7 @@ impl MeilisearchService {
 
     /// Drop the whole index, if it exists.
     pub async fn delete_index(&self) -> Result<(), AppError> {
-        let task = self
-            .index()
-            .delete()
-            .await
-            .map_err(|e| AppError::Internal(format!("Meilisearch delete index error: {e}")))?;
-        match wait_for_task(&self.client, task, "deleting the index").await {
-            Err(e) if e.to_string().contains("index_not_found") => Ok(()),
-            result => result,
-        }
+        delete_index(&self.client, self.index()).await
     }
 
     fn index(&self) -> meilisearch_sdk::indexes::Index {

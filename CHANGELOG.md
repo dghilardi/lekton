@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `rag-bench` can measure retrieval as readers with different access levels, on pages and PDF or text attachments, and for the MCP search tool as well as for chat. Questions without an answer are scored apart. `--baseline` compares a run with an earlier one, and CI does so on a public set of 81 questions in English and Italian.
+
 - MCP tools say whether they only read, so that clients can run those without asking, and return their JSON also as structured content. `search_documents`, `get_document_outline`, `search_schemas` and `search_schema_operations` declare the shape of their results. The text of the results does not change.
 
 - `search_documents` in MCP can be narrowed by tag, source, slug prefix or kind (pages or attached files). `mode: "lexical"` returns only passages with the exact words, such as an error code, and works wherever `features.search` is on. `expand_to_section` returns whole sections. Filtering by slug prefix needs Qdrant 1.19.

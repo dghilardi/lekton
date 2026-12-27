@@ -143,8 +143,11 @@ impl SearchDocsParams {
     }
 }
 
+/// Results of a search that does not ask for a number.
+pub(crate) const DEFAULT_SEARCH_LIMIT: usize = 5;
+
 fn default_limit() -> usize {
-    5
+    DEFAULT_SEARCH_LIMIT
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]

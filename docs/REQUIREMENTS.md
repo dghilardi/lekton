@@ -202,7 +202,8 @@ The application exposes no update or deletion operations for audit events.
 There is no automatic expiration in this first release.
 
 The **CI publications** filter includes document imports, non-dry-run document
-syncs, release finalization and promotion, schema ingestion and prompt ingestion.
+syncs, release finalization and promotion, schema ingestion and prompt ingestion,
+and schema and prompt syncs that archive something.
 Use the stable database token ID as the actor, or `legacy` for the environment
 token. Keep the existing authentication and authorization checks. Record
 authenticated refusals of releases, schemas and prompts as denied or rejected.
@@ -225,6 +226,12 @@ An import records whether the document, schema or prompt was saved or unchanged.
 Document imports also report whether indexing completed. A queued import
 records the job ID and attempt. A document sync records pending uploads,
 unchanged documents, archive candidates and confirmed archive operations.
+Schema and prompt syncs (`sync_schemas`, `sync_prompts`) record the same. They
+have no source ID. Record them only when archiving was requested and either there
+is something to archive or the token is refused: otherwise they write nothing.
+A dry run never archives and leaves no event. The outcome of every sync lists the
+first 100 archived pages, prompts or schema versions by name, next to the total,
+including when it fails halfway.
 Pending uploads stay distinct from successful imports. Chunk and embedding
 activity belongs to indexing telemetry.
 

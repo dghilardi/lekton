@@ -390,25 +390,47 @@ pub async fn process_schema_sync(
     schema_repo: &dyn SchemaRepository,
     service_token_repo: &dyn crate::db::service_token_repository::ServiceTokenRepository,
     legacy_token: Option<&str>,
+    audit_repo: &dyn crate::db::audit_repository::AuditRepository,
     request: SchemaSyncRequest,
 ) -> Result<SchemaSyncResponse, AppError> {
+    use super::publication_audit::PublicationAudit;
+    use crate::db::audit_repository::{Outcome, PublicationCounts, PublicationOperation};
     use std::collections::HashMap;
 
-    let scopes = crate::api::sync::validate_sync_token(
+    let token = crate::api::token_validation::resolve_service_token(
         service_token_repo,
         legacy_token,
         &request.service_token,
     )
     .await?;
-
-    for entry in &request.schemas {
-        if !crate::api::sync::scope_matches_any(&entry.name, &scopes) {
-            return Err(AppError::Forbidden(format!(
+    // Only archiving writes. Without it a sync is a comparison.
+    let audit = request.archive_missing.then(|| {
+        PublicationAudit::sync(
+            audit_repo,
+            token.id.as_deref().unwrap_or("legacy"),
+            PublicationOperation::SyncSchemas,
+        )
+    });
+    let allowed = crate::api::sync::ensure_writable(&token).and_then(|()| {
+        match request
+            .schemas
+            .iter()
+            .find(|entry| !crate::api::sync::scope_matches_any(&entry.name, &token.scopes))
+        {
+            Some(entry) => Err(AppError::Forbidden(format!(
                 "Token does not have access to schema '{}'",
                 entry.name
-            )));
+            ))),
+            None => Ok(()),
         }
+    });
+    if let Err(error) = allowed {
+        if let Some(audit) = &audit {
+            audit.finish(Outcome::Denied, None).await;
+        }
+        return Err(error);
     }
+    let scopes = token.scopes;
 
     let mut server_versions: HashMap<String, (String, String, Option<String>, Option<String>)> =
         HashMap::new();
@@ -490,20 +512,41 @@ pub async fn process_schema_sync(
         }
     }
 
-    for (version_ref, (name, version, _, _)) in &server_versions {
+    for version_ref in server_versions.keys() {
         if !client_versions.contains_key(version_ref) {
             to_archive.push(version_ref.clone());
-            if request.archive_missing {
-                schema_repo
-                    .set_version_archived(name, version, true)
-                    .await?;
-            }
         }
     }
 
     to_upload.sort();
     unchanged.sort();
     to_archive.sort();
+
+    if let Some(audit) = audit.filter(|_| !to_archive.is_empty()) {
+        audit.request().await?;
+        let mut counts = PublicationCounts {
+            pending_upload: to_upload.len(),
+            unchanged: unchanged.len(),
+            archive_candidates: to_archive.len(),
+            ..Default::default()
+        };
+        let mut result = Ok(());
+        for version_ref in &to_archive {
+            let (name, version, _, _) = &server_versions[version_ref];
+            result = schema_repo.set_version_archived(name, version, true).await;
+            if result.is_err() {
+                break;
+            }
+            counts.archive(version_ref);
+        }
+        let outcome = if result.is_ok() {
+            Outcome::Applied
+        } else {
+            Outcome::Unknown
+        };
+        audit.finish(outcome, Some(counts)).await;
+        result?;
+    }
 
     Ok(SchemaSyncResponse {
         to_upload,
@@ -751,6 +794,7 @@ pub async fn schema_sync_handler(
         state.schema_repo.as_ref(),
         state.service_token_repo.as_ref(),
         state.service_token.as_deref(),
+        state.audit_repo.as_ref(),
         request,
     )
     .await?;
@@ -1399,6 +1443,7 @@ mod tests {
             &repo,
             &MockServiceTokenRepo,
             Some("valid-token"),
+            &crate::api::publication_audit::tests::AcceptAudit,
             SchemaSyncRequest {
                 service_token: "valid-token".to_string(),
                 schemas: vec![SchemaSyncEntry {

@@ -8,6 +8,8 @@ All notable changes to this project will be documented in this file.
 
 - The **CI publications** audit filter now includes release finalization and promotion by source ID and release, schema ingest by name and version, and prompt ingest by slug. Schema and prompt outcomes show whether content was saved or unchanged.
 
+- The Audit Log records which schemas and prompts `lekton-sync` archives, with the service token that did it, and lists the names of archived pages, prompts and schema versions, up to 100 for each sync. A schema or prompt sync with nothing to archive leaves no event.
+
 - A page with the slug `home` becomes the portal's home page for the readers who can open it. Everyone else keeps the standard welcome. Write it in the web editor or publish it with `lekton-sync`. A `home` page you already have is picked up too, and leaves the menus.
 
 ### Changed
@@ -19,6 +21,8 @@ All notable changes to this project will be documented in this file.
 - The Auditor role can only be granted globally. Lekton refuses new Auditor grants on a source, in user roles and in PAT limits. They never gave access, because audit reads are global. Existing ones stay stored, appear as inactive in the role editor and do not block other role changes for the same user. Creating or deleting an access level no longer removes inactive grants as a side effect.
 
 ### Fixed
+
+- `lekton-sync --dry-run` with archiving on no longer archives prompts and schemas. It only listed them as "would archive", but the server had already archived them. Update `lekton-sync` to get the fix.
 
 - Documents and prompts archived by `lekton-sync` are published again when their file comes back unchanged. Before, every sync reported success and left them archived.
 

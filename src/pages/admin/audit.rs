@@ -114,6 +114,8 @@ fn publication_entry(publication: Publication) -> (&'static str, String) {
                 |slug| format!("Prompt {slug}"),
             ),
         ),
+        SyncSchemas => ("Sync schemas", "All schemas in the token's scopes".into()),
+        SyncPrompts => ("Sync prompts", "All prompts in the token's scopes".into()),
     };
     if let Some(counts) = publication.counts {
         match publication.operation {
@@ -126,7 +128,7 @@ fn publication_entry(publication: Publication) -> (&'static str, String) {
                     target.push_str(" · Indexing incomplete");
                 }
             }
-            Sync => target.push_str(&format!(
+            Sync | SyncSchemas | SyncPrompts => target.push_str(&format!(
                 " · {} pending upload · {} unchanged · {} of {} candidates archived",
                 counts.pending_upload, counts.unchanged, counts.archived, counts.archive_candidates
             )),
@@ -134,6 +136,17 @@ fn publication_entry(publication: Publication) -> (&'static str, String) {
         }
     }
     (label, target)
+}
+
+/// Names of the archived items, and how many more the event does not list.
+fn archived_names(details: &AuditDetails) -> Option<(Vec<String>, usize)> {
+    let AuditDetails::Publication { publication } = details else {
+        return None;
+    };
+    let counts = publication.counts.as_ref()?;
+    let names = counts.archived_names.clone();
+    let others = counts.archived.saturating_sub(names.len());
+    (!names.is_empty()).then_some((names, others))
 }
 
 fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoView {
@@ -145,6 +158,7 @@ fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoVie
         Outcome::Conflict => ("Conflict", "badge-warning"),
         Outcome::Unknown => ("Unknown outcome", "badge-warning"),
     };
+    let archived = archived_names(&event.details);
     let (action, target, proposal) = match event.details {
         AuditDetails::Roles {
             target_user_id,
@@ -314,6 +328,15 @@ fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoVie
                     <div class="grid sm:grid-cols-2 gap-3 p-3 mt-2 rounded-lg bg-base-200/60">
                         {body}
                     </div>
+                </details>
+            })}
+            {archived.map(|(names, others)| view! {
+                <details prop:open=false>
+                    <summary class="cursor-pointer font-medium">"Show archived items"</summary>
+                    <ul class="p-3 mt-2 rounded-lg bg-base-200/60">
+                        {names.into_iter().map(|name| view! { <li class="break-all">{name}</li> }).collect_view()}
+                        {(others > 0).then(|| view! { <li>{format!("and {others} more")}</li> })}
+                    </ul>
                 </details>
             })}
         </li>
@@ -528,6 +551,48 @@ mod tests {
             }
             assert_eq!(html.contains("0 saved · 1 unchanged"), !release);
             assert!(!html.contains("No source ID"));
+        }
+    }
+
+    #[test]
+    fn syncs_list_what_they_archived() {
+        use crate::db::audit_repository::PublicationCounts;
+        for (operation, label) in [
+            (PublicationOperation::SyncSchemas, "Sync schemas"),
+            (PublicationOperation::SyncPrompts, "Sync prompts"),
+            (PublicationOperation::Sync, "Sync documents"),
+        ] {
+            let sync = |archived, archived_names| {
+                let details = AuditDetails::Publication {
+                    publication: Publication {
+                        operation: operation.clone(),
+                        source_id: None,
+                        release: None,
+                        job_id: None,
+                        attempt: None,
+                        counts: Some(PublicationCounts {
+                            archived,
+                            archive_candidates: 3,
+                            archived_names,
+                            ..Default::default()
+                        }),
+                    },
+                };
+                render(details, Outcome::Applied)
+            };
+            let html = sync(3, vec!["ops/old".into(), "ops/older".into()]);
+            for text in [
+                label,
+                "3 of 3 candidates archived",
+                "Show archived items",
+                "ops/old",
+                "ops/older",
+                "and 1 more",
+            ] {
+                assert!(html.contains(text), "{html}");
+            }
+            assert!(!sync(1, vec!["ops/old".into()]).contains(" more"));
+            assert!(!sync(0, vec![]).contains("<details"));
         }
     }
 

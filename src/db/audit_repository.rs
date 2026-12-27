@@ -197,9 +197,11 @@ pub enum PublicationOperation {
     IngestPrompt {
         slug: Option<String>,
     },
+    SyncSchemas,
+    SyncPrompts,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicationCounts {
     pub saved: usize,
     pub unchanged: usize,
@@ -207,6 +209,10 @@ pub struct PublicationCounts {
     pub pending_upload: usize,
     pub archive_candidates: usize,
     pub indexed: Option<bool>,
+    /// The first archived pages, prompts or `schema@version`s. `archived` is
+    /// the total.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub archived_names: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

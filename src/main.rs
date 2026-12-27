@@ -1191,6 +1191,18 @@ async fn main() {
 
     tokio::spawn(ingest_queue.run(app_state.clone()));
 
+    // An index that is enabled but failed to start would be skipped, and its
+    // pages marked as updated: leave them for the next start.
+    if config.features.search == app_state.search_service.is_some()
+        && config.features.rag == app_state.rag_service.is_some()
+    {
+        // In the background: it can re-embed a whole release.
+        let resuming = app_state.clone();
+        tokio::spawn(async move {
+            lekton::api::releases::resume_promotion_reindexes(&resuming).await;
+        });
+    }
+
     // Generate the Leptos route list for SSR
     let routes = generate_route_list(App);
 

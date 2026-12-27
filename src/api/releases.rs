@@ -403,6 +403,69 @@ pub async fn finalize_release_handler(
     Ok(axum::Json(response))
 }
 
+/// Finish the search and RAG updates that a previous run left behind, so that a
+/// restart does not leave them on the old release until the next promotion.
+///
+/// Whatever fails again stays in the backlog for the next start.
+#[cfg(feature = "ssr")]
+pub async fn resume_promotion_reindexes(state: &crate::app::AppState) {
+    let sources = match state.release_repo.sources_pending_reindex().await {
+        Ok(sources) => sources,
+        Err(e) => {
+            tracing::warn!("cannot list the search updates to resume: {e}");
+            return;
+        }
+    };
+    for source_id in sources {
+        match resumable_backlog(
+            state.document_repo.as_ref(),
+            state.release_repo.as_ref(),
+            &source_id,
+        )
+        .await
+        {
+            Ok(slugs) => {
+                tracing::info!(source_id = %source_id, count = slugs.len(), "resuming the search update of a release");
+                reindex_promoted(
+                    state.document_repo.as_ref(),
+                    state.release_repo.as_ref(),
+                    &source_id,
+                    state.storage_client.as_ref(),
+                    state.search_service.as_deref(),
+                    state.rag_service.as_deref(),
+                    &slugs,
+                )
+                .await;
+            }
+            Err(e) => {
+                tracing::warn!(source_id = %source_id, "cannot resume the search update of a release: {e}");
+            }
+        }
+    }
+}
+
+/// The backlog of `source_id`, unless its promotion stopped between moving the
+/// alias and the flags: indexing by the old flags would clear the backlog and
+/// keep the previous release. Not repaired here, as another server process may
+/// be the one promoting: publishing the release again completes it.
+#[cfg(feature = "ssr")]
+async fn resumable_backlog(
+    repo: &dyn crate::db::repository::DocumentRepository,
+    release_repo: &dyn crate::db::release_repository::ReleaseRepository,
+    source_id: &str,
+) -> Result<Vec<String>, AppError> {
+    let _moving_latest = MOVING_LATEST.lock().await;
+    if let Some(latest) = release_repo.latest(source_id).await? {
+        let mismatched = repo.affected_by_promotion(source_id, &latest).await?;
+        if !mismatched.is_empty() {
+            return Err(AppError::Internal(format!(
+                "promotion of '{latest}' did not complete; publish that release again"
+            )));
+        }
+    }
+    release_repo.pending_reindex(source_id).await
+}
+
 /// Run [`reindex_promoted`] detached.
 ///
 /// It re-embeds documents, which can take far longer than the CLI is willing to
@@ -432,6 +495,13 @@ fn spawn_promotion_reindex(state: &crate::app::AppState, source_id: String, slug
     });
 }
 
+/// Held while one slug is read, indexed and acknowledged. A slower run would
+/// otherwise put the release it read earlier over the one a later run indexed.
+///
+/// shortcut: per process, like [`MOVING_LATEST`].
+#[cfg(feature = "ssr")]
+static RECONCILING_SLUG: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Bring search and RAG in line with a promotion, for the documents whose
 /// `latest` membership changed.
 ///
@@ -455,6 +525,7 @@ pub async fn reindex_promoted(
     slugs: &[String],
 ) {
     for slug in slugs {
+        let _reconciling = RECONCILING_SLUG.lock().await;
         let candidates = match repo.find_all_by_slug(slug).await {
             Ok(candidates) => candidates,
             Err(e) => {
@@ -731,6 +802,9 @@ mod tests {
             Ok(())
         }
         async fn pending_reindex(&self, _: &str) -> Result<Vec<String>, AppError> {
+            Ok(vec![])
+        }
+        async fn sources_pending_reindex(&self) -> Result<Vec<String>, AppError> {
             Ok(vec![])
         }
         async fn clear_reindex_pending(&self, _: &str, slug: &str) -> Result<(), AppError> {

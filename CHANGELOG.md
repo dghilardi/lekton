@@ -10,7 +10,11 @@ All notable changes to this project will be documented in this file.
 
 - The Audit Log records which schemas and prompts `lekton-sync` archives, with the service token that did it, and lists the names of archived pages, prompts and schema versions, up to 100 for each sync. A schema or prompt sync with nothing to archive leaves no event.
 
+- A page with the slug `home` becomes the portal's home page for the readers who can open it. Everyone else keeps the standard welcome. Write it in the web editor or publish it with `lekton-sync`. A `home` page you already have is picked up too, and leaves the menus.
+
 ### Changed
+
+- The home page lists the sections each reader can open, with their first pages, in place of the three cards that described Lekton.
 
 - Integration tests now start MongoDB, MinIO and Meilisearch once per process. Each test keeps its own database, bucket and search indexes.
 
@@ -23,6 +27,8 @@ All notable changes to this project will be documented in this file.
 - Documents and prompts archived by `lekton-sync` are published again when their file comes back unchanged. Before, every sync reported success and left them archived.
 
 - A database error while publishing the first release of a source no longer leaves it live but missing from search and chat until the next promotion. Publishing the same release again now completes the update.
+
+- A search and chat update interrupted by a server restart, or that failed for some pages, resumes at the next start. Before, those pages stayed out of date until the source was promoted again.
 
 - Search and chat drop the pages that a source's first release no longer contains. Before, they kept showing them until a full re-index.
 

@@ -1081,7 +1081,7 @@ html[data-theme] .prose pre.mermaid:has(.mermaid-expand-btn) {
 }
 
 /* ════════════════════════════════════════════════════════════════
- * Feature cards — elevated surface so they read against the bg
+ * Cards — elevated surface so they read against the bg
  * ════════════════════════════════════════════════════════════════ */
 [data-theme="dark"] .card.bg-base-100 {
     background-color: var(--color-base-200) !important;

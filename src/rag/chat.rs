@@ -23,7 +23,7 @@ use crate::db::chat_models::{
 use crate::db::chat_repository::ChatRepository;
 use crate::error::AppError;
 use crate::rag::analyzer::{QueryAnalyzer, QueryPlan};
-use crate::rag::client::format_llm_error;
+use crate::rag::client::{bounded_step, format_llm_error};
 use crate::rag::embedding::EmbeddingService;
 use crate::rag::hyde::HydeService;
 use crate::rag::provider::LlmProvider;
@@ -1006,10 +1006,20 @@ impl ChatService {
             metrics::counter!("lekton_llm_thrifty_turns_total").increment(1);
         }
         // Rewrite the query into a standalone question when history is non-empty.
-        // Falls back to the original message when rewriting is disabled or history is empty.
+        // Falls back to the original message when rewriting is disabled, fails
+        // or times out, or when history is empty.
         let retrieval_query = match &self.query_rewriter {
             Some(rewriter) if !mode.is_thrifty() => {
-                rewriter.rewrite(&key, user_message, history).await?
+                bounded_step(rewriter.rewrite(&key, user_message, history))
+                    .await
+                    .unwrap_or_else(|e| {
+                        tracing::warn!(
+                            session_id = %session_id,
+                            error = %e,
+                            "query rewriter failed — searching with the original question"
+                        );
+                        user_message.to_string()
+                    })
             }
             // Disabled, or skipped to save the caller's budget.
             Some(_) | None => user_message.to_string(),
@@ -1027,7 +1037,7 @@ impl ChatService {
         // to simple on any error so the pipeline is never blocked.
         let query_plan: QueryPlan =
             if let Some(analyzer) = self.analyzer.as_ref().filter(|_| !mode.is_thrifty()) {
-                match analyzer.classify(&key, &retrieval_query).await {
+                match bounded_step(analyzer.classify(&key, &retrieval_query)).await {
                     Ok(plan) => {
                         tracing::debug!(
                             session_id = %session_id,

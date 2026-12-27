@@ -918,6 +918,74 @@ async fn hanging_lexical_discovery_or_passage_lookup_has_bounded_vector_fallback
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn failing_or_hanging_llm_steps_fall_back_to_the_original_question() {
+    use crate::rag::client::OPTIONAL_STEP_TIMEOUT;
+    use axum::{http::StatusCode, routing::post, Router};
+
+    for hangs in [false, true] {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let received = calls.clone();
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                received.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    if hangs {
+                        std::future::pending::<()>().await;
+                    }
+                    StatusCode::BAD_REQUEST
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = config();
+        config.llm.url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let step = |model: &str| -> Option<LlmStepConfig> {
+            serde_json::from_value(serde_json::json!({ "model": model })).unwrap()
+        };
+        config.rewriter = step("rewriter");
+        config.analyzer = step("analyzer");
+        config.hyde = step("hyde");
+        let chat = service(
+            &config,
+            store(vec![(0..5).map(chunk).collect()], 5),
+            Arc::default(),
+            None,
+            None,
+            true,
+        )
+        .await;
+        let history = [ChatMessage {
+            id: "m1".into(),
+            session_id: "test".into(),
+            role: "user".into(),
+            content: "an earlier question".into(),
+            sources: None,
+            status: Default::default(),
+            cited_sources: None,
+            created_at: Utc::now(),
+        }];
+
+        let start = tokio::time::Instant::now();
+        let result = chat
+            .retrieve_only(&user(), "and then?", &history, "test", RetrievalMode::Full)
+            .await
+            .unwrap();
+        task.abort();
+
+        assert!(start.elapsed() <= OPTIONAL_STEP_TIMEOUT * 3 + std::time::Duration::from_secs(1));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(result.retrieval_query, "and then?");
+        assert_eq!(result.query_plan.complexity, Complexity::Simple);
+        assert_eq!(result.queries_embedded, ["and then?"]);
+        assert_eq!(result.post_rerank.len(), 5);
+    }
+}
+
 #[test]
 fn mixed_branch_fusion_caps_unique_chunks_and_reserves_vector_and_lexical_evidence() {
     for limit in [1, 2, 5, 50, 100] {

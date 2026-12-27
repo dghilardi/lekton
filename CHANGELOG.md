@@ -24,6 +24,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A chat question is answered even when the optional query rewriting fails. Query rewriting, query analysis and HyDE are now skipped if they take longer than 15 seconds. Before, an unhealthy model could hold an answer for up to 15 minutes at each step.
+
 - Chat keeps the order chosen by the reranker: the passages it ranks first come first in the model's context and in the list of sources. Before, both went back to similarity order, so a passage it had promoted could be cut from a long context. The list no longer names sources that did not fit, and the model and the HTTP reranker now see the section each passage comes from.
 
 - `lekton-sync --dry-run` with archiving on no longer archives prompts and schemas. It only listed them as "would archive", but the server had already archived them. Update `lekton-sync` to get the fix.

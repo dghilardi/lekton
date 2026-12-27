@@ -97,6 +97,20 @@ pub fn build_embedding_oai_client(
         .with_backoff(embedding_backoff()))
 }
 
+/// How long an optional LLM step of a chat turn (query rewriting, analysis,
+/// HyDE) may run before the turn goes on without it. The library alone would
+/// retry an unhealthy endpoint for up to 15 minutes.
+pub(super) const OPTIONAL_STEP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Run an optional LLM step, failing it after [`OPTIONAL_STEP_TIMEOUT`].
+pub(super) async fn bounded_step<T>(
+    step: impl std::future::Future<Output = Result<T, AppError>>,
+) -> Result<T, AppError> {
+    tokio::time::timeout(OPTIONAL_STEP_TIMEOUT, step)
+        .await
+        .unwrap_or_else(|_| Err(AppError::Internal("LLM step timed out".into())))
+}
+
 /// Format provider errors into a stable user-facing string.
 ///
 /// Some OpenAI-compatible endpoints, notably Vertex AI's OpenAPI bridge,

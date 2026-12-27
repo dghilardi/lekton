@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- MCP tools to read documents: `read_document` returns a whole page, for clients that do not support resources, `get_document_outline` its headings with the size of each section, and `read_document_section` one section. They follow the same access rules as `lekton://docs/` resources.
+
 - Reranking requests are counted in the AI usage report and in the metrics, with the user who made them. Set `per_call` under `[usage.pricing."<reranker model>"]` to include their cost in the credits, the daily ceiling and the budgets. Without it they cost nothing there, as before.
 
 - The **CI publications** audit filter now includes release finalization and promotion by source ID and release, schema ingest by name and version, and prompt ingest by slug. Schema and prompt outcomes show whether content was saved or unchanged.
@@ -17,6 +19,8 @@ All notable changes to this project will be documented in this file.
 - The editor's asset list shows the full path of each file and the pages that use it, and can be filtered by both.
 
 ### Changed
+
+- The MCP resource list comes in pages of 500 documents. Clients that ignore `nextCursor` see only the first page.
 
 - The MCP tool `search_documents` finds passages the way the chat does: also by exact terms, with reranking, without duplicates and without one page filling the results, when hybrid search and a reranker are configured. With a paid reranker, each search now costs one reranking request. Query embeddings are cached only with `rag.embedding_cache_query` on, as for the chat.
 

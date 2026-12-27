@@ -209,7 +209,7 @@ fn safe_url(url: pulldown_cmark::CowStr<'_>) -> pulldown_cmark::CowStr<'_> {
 
 /// The portal's Markdown events to HTML: Mermaid blocks, callouts and
 /// scrollable tables.
-fn render_events<'a>(parser: impl Iterator<Item = Event<'a>>) -> String {
+pub(crate) fn render_events<'a>(parser: impl Iterator<Item = Event<'a>>) -> String {
     let mut in_mermaid = false;
     let transformed = parser.flat_map(|event| -> Vec<Event<'_>> {
         if in_mermaid {
@@ -324,7 +324,7 @@ pub(crate) fn escape_html(s: &str) -> String {
 }
 
 /// Simple post-processing to add IDs to heading tags.
-fn add_heading_ids_simple(html: &str) -> String {
+pub(crate) fn add_heading_ids_simple(html: &str) -> String {
     // Add an id attribute based on text content. H1 included: some sources use
     // `#` for their sections, and chat citations link to those anchors.
     let mut result = html.to_string();
@@ -387,27 +387,33 @@ fn strip_html_tags(text: &str) -> String {
     result.trim().to_string()
 }
 
+/// The headings of rendered HTML that have an id and a text, in page order,
+/// each with the byte offset of its tag.
+pub(crate) fn html_headings(html: &str) -> impl Iterator<Item = (usize, TocHeading)> + '_ {
+    html.match_indices("<h").filter_map(|(start, _)| {
+        let (tag, rest) = html[start + 2..].split_once('>')?;
+        let level = match tag.as_bytes().first()? {
+            digit @ b'1'..=b'6' => digit - b'0',
+            _ => return None,
+        };
+        let (id, _) = tag.split_once(" id=\"")?.1.split_once('"')?;
+        let text = strip_html_tags(rest.split_once("</h")?.0);
+        let heading = TocHeading {
+            text: decode_html_entities(&text),
+            level,
+            id: decode_html_entities(id),
+        };
+        (!text.is_empty()).then_some((start, heading))
+    })
+}
+
 /// The h2 and h3 headings of a rendered page, for its table of contents (h1 is
 /// typically the page title). Read from the HTML, so that each entry links to
 /// the id its heading really has, whatever the body is written in.
 pub fn extract_headings(html: &str) -> Vec<TocHeading> {
-    html.split("<h")
-        .skip(1)
-        .filter_map(|part| {
-            let (tag, rest) = part.split_once('>')?;
-            let level = match tag.as_bytes().first()? {
-                b'2' => 2,
-                b'3' => 3,
-                _ => return None,
-            };
-            let (id, _) = tag.split_once(" id=\"")?.1.split_once('"')?;
-            let text = strip_html_tags(rest.split_once("</h")?.0);
-            (!text.is_empty()).then(|| TocHeading {
-                text: decode_html_entities(&text),
-                level,
-                id: decode_html_entities(id),
-            })
-        })
+    html_headings(html)
+        .map(|(_, heading)| heading)
+        .filter(|heading| matches!(heading.level, 2 | 3))
         .collect()
 }
 

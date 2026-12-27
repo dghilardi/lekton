@@ -1329,7 +1329,7 @@ html.lekton-play .lekton-splash {
 
 /* In the small-screen drawer every entry is a full touch target (44px). */
 @media (width < 64rem) {
-    [data-lekton-sidebar] :is(li > a, li > button, li > summary) {
+    [data-lekton-sidebar] :is(li > a, li > button, li > details > summary) {
         min-height: 2.75rem;
         align-content: center;
     }

@@ -1,7 +1,5 @@
 use ammonia::Builder;
-use pulldown_cmark::{
-    html, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
-};
+use pulldown_cmark::{html, BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 
 /// Represents a heading in the document for table of contents.
@@ -37,7 +35,7 @@ pub fn render_markdown_with_sanitizer(
     raw: &str,
     customize: impl FnOnce(&mut Builder<'static>),
 ) -> String {
-    let html_output = render_events(Parser::new_ext(raw, MARKDOWN_OPTIONS));
+    let html_output = body_to_html(raw);
 
     #[cfg(feature = "ssr")]
     let html_output = apply_syntax_highlighting(&html_output);
@@ -48,6 +46,71 @@ pub fn render_markdown_with_sanitizer(
     sanitizer
         .clean(&add_heading_ids_simple(&html_output))
         .to_string()
+}
+
+/// Marks a page that was saved as rendered: releases up to 0.47 did it when only
+/// its title or another field was changed in the editor.
+const SAVED_HIGHLIGHTING: &str = "<span class=\"hl-";
+
+/// A page for the visual editor. What readers don't see stays (comments,
+/// `lekton:` links), so that the editor page notices when TipTap would lose it.
+pub fn render_for_editor(raw: &str) -> String {
+    let mut sanitizer = sanitizer();
+    sanitizer.add_url_schemes(&["lekton"]).strip_comments(false);
+    if raw.contains(SAVED_HIGHLIGHTING) {
+        sanitizer.rm_tags(&["span"]);
+    }
+    let html = sanitizer
+        .clean(&add_heading_ids_simple(&body_to_html(raw)))
+        .to_string();
+    // TipTap drops a line break that stands alone between two elements, joining
+    // their words or lines of code: hence a space, and code without highlighting.
+    // The break that ends the code would show as an empty line.
+    html.split_inclusive("</pre>")
+        .map(|part| match part.split_once("<pre") {
+            Some((text, code)) => format!(
+                "{}<pre{}",
+                text.replace('\n', " "),
+                code.replace("\n</code>", "</code>")
+            ),
+            None => part.replace('\n', " "),
+        })
+        .collect()
+}
+
+/// A stored body as HTML, not sanitized yet.
+fn body_to_html(raw: &str) -> String {
+    if is_html_body(raw) {
+        raw.to_string()
+    } else {
+        render_events(Parser::new_ext(raw, MARKDOWN_OPTIONS))
+    }
+}
+
+/// Whether a stored body is HTML, as the visual editor saves it, and not
+/// Markdown. The Markdown parser ends an HTML block at a blank line, so inside
+/// a code block it would read the rest of the page as Markdown.
+///
+/// Markdown can only follow the HTML after a blank line, or right on the next
+/// line when the page starts with `<pre>` or `<img>`.
+pub fn is_html_body(raw: &str) -> bool {
+    let first_tag = raw
+        .strip_prefix('<')
+        .and_then(|rest| rest.split(|c: char| !c.is_ascii_alphanumeric()).next());
+    if first_tag.is_some() && raw.contains(SAVED_HIGHLIGHTING) {
+        return true;
+    }
+    let may_hold_markdown: fn(&str) -> bool = match first_tag {
+        Some(
+            "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "blockquote" | "hr"
+            | "div",
+        ) => |html| html.lines().skip(1).any(|line| line.trim().is_empty()),
+        Some("pre" | "img") if raw.ends_with('>') => |html| html.contains('\n'),
+        _ => return false,
+    };
+    !raw.split("</pre>")
+        .map(|part| part.split("<pre").next().unwrap_or_default())
+        .any(may_hold_markdown)
 }
 
 /// The `id` a page gets for a Markdown heading line (`## Title {#id}`): its
@@ -324,63 +387,28 @@ fn strip_html_tags(text: &str) -> String {
     result.trim().to_string()
 }
 
-/// Extract headings from markdown content for building a table of contents.
-///
-/// Returns a vector of headings with their text, level (1-6), and generated ID.
-/// Only includes h2 and h3 headings by default, as h1 is typically the page title.
-pub fn extract_headings(raw: &str) -> Vec<TocHeading> {
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_SMART_PUNCTUATION;
-
-    let parser = Parser::new_ext(raw, options);
-    let mut headings = Vec::new();
-    let mut current_heading: Option<(HeadingLevel, String)> = None;
-
-    for event in parser {
-        match event {
-            Event::Start(Tag::Heading { level, .. }) => {
-                current_heading = Some((level, String::new()));
-            }
-            Event::End(TagEnd::Heading(_level)) => {
-                if let Some((h_level, text)) = current_heading.take() {
-                    let level_num = match h_level {
-                        HeadingLevel::H1 => 1,
-                        HeadingLevel::H2 => 2,
-                        HeadingLevel::H3 => 3,
-                        HeadingLevel::H4 => 4,
-                        HeadingLevel::H5 => 5,
-                        HeadingLevel::H6 => 6,
-                    };
-
-                    // Only include h2 and h3 for TOC (h1 is typically the page title)
-                    if (2..=3).contains(&level_num) {
-                        let id = slugify(&text);
-                        headings.push(TocHeading {
-                            text,
-                            level: level_num,
-                            id,
-                        });
-                    }
-                }
-            }
-            Event::Text(text) => {
-                if let Some((_, ref mut heading_text)) = current_heading {
-                    heading_text.push_str(&text);
-                }
-            }
-            Event::Code(code) => {
-                if let Some((_, ref mut heading_text)) = current_heading {
-                    heading_text.push_str(&code);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    headings
+/// The h2 and h3 headings of a rendered page, for its table of contents (h1 is
+/// typically the page title). Read from the HTML, so that each entry links to
+/// the id its heading really has, whatever the body is written in.
+pub fn extract_headings(html: &str) -> Vec<TocHeading> {
+    html.split("<h")
+        .skip(1)
+        .filter_map(|part| {
+            let (tag, rest) = part.split_once('>')?;
+            let level = match tag.as_bytes().first()? {
+                b'2' => 2,
+                b'3' => 3,
+                _ => return None,
+            };
+            let (id, _) = tag.split_once(" id=\"")?.1.split_once('"')?;
+            let text = strip_html_tags(rest.split_once("</h")?.0);
+            (!text.is_empty()).then(|| TocHeading {
+                text: decode_html_entities(&text),
+                level,
+                id: decode_html_entities(id),
+            })
+        })
+        .collect()
 }
 
 /// Convert text to a URL-safe slug for anchor IDs.
@@ -401,14 +429,15 @@ fn slugify(text: &str) -> String {
         .join("-")
 }
 
-#[cfg(feature = "ssr")]
 fn decode_html_entities(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
+    s.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&#x27;", "'")
+        .replace("&nbsp;", "\u{a0}")
+        // Last, or an escaped `&amp;lt;` would be decoded twice.
+        .replace("&amp;", "&")
 }
 
 /// Post-process rendered HTML to apply server-side syntax highlighting to fenced code blocks.
@@ -472,7 +501,9 @@ fn apply_syntax_highlighting(html: &str) -> String {
                 let syntax = find_syntax(ss, lang);
 
                 match syntax {
-                    Some(syntax) => {
+                    // Escaped code has no `<`: this block is already highlighted,
+                    // in a page once saved from its rendered HTML.
+                    Some(syntax) if !encoded.contains('<') => {
                         let code = decode_html_entities(encoded);
                         // SpacedPrefixed avoids collisions with Tailwind utility
                         // classes like `.block`, `.meta`, `.storage`, etc.
@@ -486,7 +517,7 @@ fn apply_syntax_highlighting(html: &str) -> String {
                         }
                         result.push_str(&gen.finalize());
                     }
-                    None => result.push_str(encoded),
+                    _ => result.push_str(encoded),
                 }
 
                 result.push_str("</code></pre>");
@@ -902,7 +933,7 @@ Even more content.
 
 ## Section Three
 "#;
-        let headings = extract_headings(input);
+        let headings = extract_headings(&render_markdown(input));
 
         assert_eq!(headings.len(), 5);
         assert_eq!(headings[0].text, "Section One");
@@ -923,7 +954,7 @@ Even more content.
     #[test]
     fn test_extract_headings_with_code() {
         let input = "## Using `cargo run`\n\n### The `main` function";
-        let headings = extract_headings(input);
+        let headings = extract_headings(&render_markdown(input));
 
         assert_eq!(headings.len(), 2);
         assert_eq!(headings[0].text, "Using cargo run");
@@ -933,19 +964,102 @@ Even more content.
     #[test]
     fn test_extract_headings_empty() {
         let input = "Just some text without any headings.";
-        let headings = extract_headings(input);
+        let headings = extract_headings(&render_markdown(input));
         assert_eq!(headings.len(), 0);
     }
 
     #[test]
     fn test_extract_headings_h1_excluded() {
         let input = "# Title\n\n## Subtitle";
-        let headings = extract_headings(input);
+        let headings = extract_headings(&render_markdown(input));
 
         // H1 should be excluded from TOC
         assert_eq!(headings.len(), 1);
         assert_eq!(headings[0].text, "Subtitle");
         assert_eq!(headings[0].level, 2);
+    }
+
+    #[test]
+    fn table_of_contents_links_to_the_ids_of_the_page() {
+        let html = render_markdown(
+            "## Build & deploy\n\n## Flux {#_flux}\n\n## Literal `&lt;`\n\n##\n\n<h3>Raw</h3>",
+        );
+        let headings = extract_headings(&html);
+        let entries: Vec<_> = headings.iter().map(|h| (&*h.text, h.level)).collect();
+        assert_eq!(
+            entries,
+            [
+                ("Build & deploy", 2),
+                ("Flux", 2),
+                ("Literal &lt;", 2),
+                ("Raw", 3)
+            ]
+        );
+        for heading in headings {
+            assert!(html.contains(&format!("id=\"{}\"", heading.id)));
+        }
+    }
+
+    #[test]
+    fn a_body_saved_by_the_visual_editor_is_not_read_as_markdown() {
+        // One line of HTML, except inside code.
+        let html = render_markdown(
+            "<h2>Setup</h2><pre><code>one\n\n    # two\n* three *</code></pre><p>1 * 2 * 3</p><h2>After</h2>",
+        );
+        assert_eq!(
+            html,
+            "<h2 id=\"setup\">Setup</h2><pre><code>one\n\n    # two\n* three *</code></pre><p>1 * 2 * 3</p><h2 id=\"after\">After</h2>"
+        );
+        assert_eq!(extract_headings(&html).len(), 2);
+    }
+
+    #[test]
+    fn a_body_saved_from_the_rendered_page_reads_the_same() {
+        // The editor used to store this when only the title was changed.
+        let html = render_markdown(
+            "# Title\n\nWrapped\nline.\n\n```bash\necho \"one\"\n\necho two\n```\n\n```mermaid\ngraph TD\n\nA --> B\n```\n\n| a |\n|---|\n| 1 |\n\n## After",
+        );
+        assert!(
+            html.contains("hl-"),
+            "the sample must have highlighted code"
+        );
+        assert_eq!(render_markdown(&html), html);
+        // The sanitizer leaves an empty line where it removes a comment.
+        let html = html.replace("<h2", "\n\n<h2");
+        assert_eq!(render_markdown(&html), html);
+    }
+
+    #[test]
+    fn the_visual_editor_gets_what_tiptap_does_not_join() {
+        let markdown =
+            "**The**\n[guide](lekton://docs/guide)\n\n<!-- to do -->\n\n```bash\necho \"one\"\necho \"two\"\n```";
+        let words = "<p><strong>The</strong> <a href=\"lekton://docs/guide\"";
+        let code = "<pre><code class=\"language-bash\">echo \"one\"\necho \"two\"</code></pre>";
+        let html = render_for_editor(markdown);
+        assert!(html.starts_with(words) && html.contains(code), "{html}");
+        assert!(html.contains("<!-- to do -->"));
+        // A page once saved as rendered, highlighting included, opens the same.
+        let saved = html
+            .replace("</strong> ", "</strong>\n")
+            .replace(code, &render_markdown(code));
+        assert!(saved.contains("<span class=\"hl-"));
+        assert_eq!(render_for_editor(&saved), html);
+    }
+
+    #[test]
+    fn markdown_that_starts_with_html_is_still_markdown() {
+        for markdown in [
+            "<https://example.com>",
+            "<b>Note</b>: **bold** <i>x</i>",
+            "<div align=\"center\">Logo</div>\n\n**bold**",
+            "<div align=\"center\">Logo</div>\r\n\r\n**bold**",
+            "<pre>code</pre>\n**bold**",
+            "<img src=\"/logo.png\">\n**bold**",
+            "<img src=\"/logo.png\"> **bold**",
+        ] {
+            assert!(!is_html_body(markdown), "{markdown:?}");
+        }
+        assert!(!is_html_body(""));
     }
 
     #[test]

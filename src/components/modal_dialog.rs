@@ -77,8 +77,8 @@ pub fn ConfirmDialog(
     let heading_id = title_id.clone();
     view! {
         <ModalDialog open=open on_close=on_cancel labelled_by=title_id>
-            <h3 id=heading_id.clone() class="font-bold text-lg">{title.clone()}</h3>
-            <p class="py-4 text-sm text-base-content/75">{message.clone()}</p>
+            <h3 id=heading_id.clone() class="font-bold text-lg break-words">{title.clone()}</h3>
+            <p class="py-4 text-sm text-base-content/75 break-words">{message.clone()}</p>
             <div class="modal-action">
                 <button type="button" class="btn btn-ghost" on:click=move |_| on_cancel.run(())>"Cancel"</button>
                 <button type="button" class="btn btn-error" on:click=move |_| on_confirm.run(())>{confirm_label}</button>

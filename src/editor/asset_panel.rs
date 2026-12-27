@@ -1,6 +1,8 @@
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::components::ConfirmDialog;
+
 /// Asset info DTO shared between client and server.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssetInfo {
@@ -11,6 +13,8 @@ pub struct AssetInfo {
     pub uploaded_at: String,
     /// RAG extraction state: `pending` | `in_progress` | `done` | `failed` | `skipped`.
     pub extraction_status: String,
+    /// Slugs of the pages recorded as linking the asset.
+    pub used_by: Vec<String>,
 }
 
 /// Map an [`ExtractionStatus`](crate::db::models::ExtractionStatus) to its label.
@@ -46,6 +50,14 @@ pub async fn list_all_assets() -> Result<Vec<AssetInfo>, ServerFnError> {
             size_bytes: a.size_bytes,
             uploaded_at: a.uploaded_at.to_rfc3339(),
             extraction_status: extraction_status_label(a.extraction_status).to_string(),
+            // One entry per page, whatever the releases that link the asset.
+            used_by: a
+                .referenced_by
+                .into_iter()
+                .map(|reference| reference.slug)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect(),
         })
         .collect())
 }
@@ -113,18 +125,43 @@ fn format_size(bytes: u64) -> String {
     }
 }
 
-/// Extract a display name from an asset key (last path segment).
-fn display_name(key: &str) -> &str {
-    key.rsplit('/').next().unwrap_or(key)
+/// Whether an asset matches the filter, by its path or a page that uses it.
+fn matches_filter(asset: &AssetInfo, filter: &str) -> bool {
+    let filter = filter.trim().to_lowercase();
+    std::iter::once(&asset.key)
+        .chain(&asset.used_by)
+        .any(|text| text.to_lowercase().contains(&filter))
+}
+
+/// What deleting an asset breaks, for the confirmation.
+fn delete_warning(used_by: &[String]) -> String {
+    const LISTED: usize = 5;
+    let usage = match used_by {
+        [] => "No page is recorded as using it.".to_string(),
+        [page] => format!("The page {page} uses it and will show a broken link or image."),
+        pages => {
+            let more = pages.len().saturating_sub(LISTED);
+            format!(
+                "{} pages use it and will show a broken link or image: {}{}.",
+                pages.len(),
+                pages[..pages.len().min(LISTED)].join(", "),
+                if more > 0 {
+                    format!(" and {more} more")
+                } else {
+                    String::new()
+                }
+            )
+        }
+    };
+    format!("{usage} The file is deleted from the whole portal and cannot be recovered.")
 }
 
 /// Asset management panel for the editor page.
 #[component]
-pub fn AssetPanel(
-    /// Signal to trigger the TipTap SetImage message from the panel.
-    set_msg: WriteSignal<leptos_tiptap::TiptapInstanceMsg>,
-) -> impl IntoView {
+pub fn AssetPanel() -> impl IntoView {
     let (refresh_counter, set_refresh_counter) = signal(0u32);
+    let (filter, set_filter) = signal(String::new());
+    let (delete_error, set_delete_error) = signal(None::<String>);
 
     let assets_resource =
         crate::components::reader_resource(move || refresh_counter.get(), |_| list_all_assets());
@@ -136,16 +173,14 @@ pub fn AssetPanel(
     let delete_action = crate::components::browser_action(move |key: &String| {
         let key = key.clone();
         async move {
-            match crate::auth::refresh_client::with_auth_retry(move || {
-                delete_asset_by_key(key.clone())
-            })
-            .await
-            {
-                Ok(()) => {}
-                Err(e) => {
-                    leptos::logging::error!("Failed to delete asset: {}", e);
-                }
-            }
+            let deleted =
+                crate::auth::refresh_client::with_auth_retry(|| delete_asset_by_key(key.clone()))
+                    .await;
+            set_delete_error.set(
+                deleted
+                    .err()
+                    .map(|e| format!("Could not delete \u{201c}{key}\u{201d}: {e}")),
+            );
             set_refresh_counter.update(|c| *c += 1);
         }
     });
@@ -157,8 +192,18 @@ pub fn AssetPanel(
                 "Assets"
             </div>
             <div class="collapse-content space-y-3">
-                // Upload button
-                <div class="flex gap-2">
+                <p class="text-sm text-base-content/75">
+                    "Every file uploaded to the portal, not only the ones on this page."
+                </p>
+                <div class="flex flex-wrap gap-2">
+                    <input
+                        type="search"
+                        class="input input-sm input-bordered w-full sm:w-80"
+                        placeholder="Filter by path or page"
+                        aria-label="Filter assets"
+                        prop:value=filter
+                        on:input=move |ev| set_filter.set(event_target_value(&ev))
+                    />
                     <button
                         class="btn btn-sm btn-outline"
                         on:click=move |_| {
@@ -179,6 +224,9 @@ pub fn AssetPanel(
                         "Upload Asset"
                     </button>
                 </div>
+                {move || delete_error.get().map(|error| view! {
+                    <p class="text-sm text-error" role="alert">{error}</p>
+                })}
 
                 // Asset list
                 <Suspense fallback=move || view! { <span class="loading loading-spinner loading-sm"></span> }>
@@ -190,12 +238,20 @@ pub fn AssetPanel(
                                 }.into_any()
                             }
                             Ok(assets) => {
+                                // Rows are hidden, not rebuilt: that takes too long while typing.
+                                let all = assets.clone();
+                                let shown = Memo::new(move |_| {
+                                    filter.with(|filter| {
+                                        all.iter().map(|asset| matches_filter(asset, filter)).collect::<Vec<_>>()
+                                    })
+                                });
                                 view! {
                                     <div class="overflow-x-auto">
                                         <table class="table table-sm">
                                             <thead>
                                                 <tr>
-                                                    <th>"Name"</th>
+                                                    <th>"Path"</th>
+                                                    <th>"Used on"</th>
                                                     <th>"Type"</th>
                                                     <th>"Size"</th>
                                                     <th>"Indexing"</th>
@@ -203,73 +259,19 @@ pub fn AssetPanel(
                                                 </tr>
                                             </thead>
                                             <tbody>
-                                                {assets.into_iter().map(|asset| {
-                                                    let key = asset.key.clone();
-                                                    let url = asset.url.clone();
-                                                    let name = display_name(&key).to_string();
-                                                    let is_image = asset.content_type.starts_with("image/");
-                                                    let size = format_size(asset.size_bytes);
-                                                    let content_type = asset.content_type.clone();
-                                                    let badge = extraction_badge(&asset.extraction_status);
-                                                    let delete_key = key.clone();
-                                                    let insert_url = url.clone();
-                                                    let insert_name = name.clone();
-                                                    view! {
-                                                        <tr>
-                                                            <td class="max-w-48 truncate" title=key.clone()>{name}</td>
-                                                            <td class="text-xs text-base-content/70">{content_type}</td>
-                                                            <td class="text-xs">{size}</td>
-                                                            <td>
-                                                                {badge.map(|(label, class)| view! {
-                                                                    <span class=format!("badge badge-sm {class}")>{label}</span>
-                                                                })}
-                                                            </td>
-                                                            <td class="flex gap-1">
-                                                                {if is_image {
-                                                                    Some(view! {
-                                                                        <button
-                                                                            class="btn btn-xs btn-ghost"
-                                                                            title="Insert into editor"
-                                                                            on:click=move |_| {
-                                                                                set_msg.set(leptos_tiptap::TiptapInstanceMsg::SetImage(
-                                                                                    leptos_tiptap::TiptapImageResource {
-                                                                                        title: insert_name.clone(),
-                                                                                        alt: insert_name.clone(),
-                                                                                        url: insert_url.clone(),
-                                                                                    }
-                                                                                ));
-                                                                            }
-                                                                        >
-                                                                            "Insert"
-                                                                        </button>
-                                                                    })
-                                                                } else {
-                                                                    None
-                                                                }}
-                                                                <a
-                                                                    href=url
-                                                                    target="_blank"
-                                                                    class="btn btn-xs btn-ghost"
-                                                                    title="Download"
-                                                                >
-                                                                    "Download"
-                                                                </a>
-                                                                <button
-                                                                    class="btn btn-xs btn-ghost text-error"
-                                                                    title="Delete asset"
-                                                                    on:click=move |_| {
-                                                                        delete_action.dispatch(delete_key.clone());
-                                                                    }
-                                                                >
-                                                                    "Delete"
-                                                                </button>
-                                                            </td>
-                                                        </tr>
-                                                    }
+                                                {assets.into_iter().enumerate().map(|(row, asset)| view! {
+                                                    <AssetRow
+                                                        asset=asset
+                                                        hidden=Signal::derive(move || !shown.with(|shown| shown[row]))
+                                                        delete_action=delete_action
+                                                    />
                                                 }).collect::<Vec<_>>()}
                                             </tbody>
                                         </table>
                                     </div>
+                                    <p class="text-sm text-base-content/70" role="status">
+                                        {move || shown.with(|shown| !shown.contains(&true)).then_some("No assets match the filter.")}
+                                    </p>
                                 }.into_any()
                             }
                             Err(e) => {
@@ -282,5 +284,138 @@ pub fn AssetPanel(
                 </Suspense>
             </div>
         </div>
+    }
+}
+
+/// One asset, with its own confirmation before deleting it.
+#[component]
+fn AssetRow(
+    asset: AssetInfo,
+    hidden: Signal<bool>,
+    delete_action: Action<String, ()>,
+) -> impl IntoView {
+    let confirm_open = RwSignal::new(false);
+    let AssetInfo {
+        key,
+        url,
+        content_type,
+        size_bytes,
+        extraction_status,
+        used_by,
+        ..
+    } = asset;
+    let warning = delete_warning(&used_by);
+    let title = format!("Delete \u{201c}{key}\u{201d}?");
+    // The dialog is named by this id, and a space would end it.
+    let dialog_id = format!("delete-asset-{}", key.replace(char::is_whitespace, "-"));
+    let insert = content_type.starts_with("image/").then(|| {
+        let (url, name) = (url.clone(), key.clone());
+        view! {
+            <button
+                class="btn btn-xs btn-ghost"
+                title="Insert into editor"
+                on:click=move |_| {
+                    #[cfg(feature = "hydrate")]
+                    super::component::insert_image_js(
+                        super::form::CONTENT_ID,
+                        &url,
+                        name.rsplit('/').next().unwrap_or(&name),
+                    );
+                    #[cfg(not(feature = "hydrate"))]
+                    let _ = (&url, &name);
+                }
+            >
+                "Insert"
+            </button>
+        }
+    });
+
+    view! {
+        <tr hidden=hidden>
+            <td class="min-w-48 break-all">{key.clone()}</td>
+            <td class="min-w-40">
+                {if used_by.is_empty() {
+                    view! { <span class="text-xs text-base-content/70">"No page found"</span> }.into_any()
+                } else {
+                    view! {
+                        <ul class="max-h-24 overflow-y-auto text-xs">
+                            {used_by.into_iter().map(|slug| view! {
+                                <li><a href=format!("/docs/{slug}") target="_blank" class="link break-all">{slug.clone()}</a></li>
+                            }).collect::<Vec<_>>()}
+                        </ul>
+                    }.into_any()
+                }}
+            </td>
+            <td class="text-xs text-base-content/70">{content_type}</td>
+            <td class="text-xs">{format_size(size_bytes)}</td>
+            <td>
+                {extraction_badge(&extraction_status).map(|(label, class)| view! {
+                    <span class=format!("badge badge-sm {class}")>{label}</span>
+                })}
+            </td>
+            <td>
+                <div class="flex gap-1">
+                    {insert}
+                    <a href=url target="_blank" class="btn btn-xs btn-ghost" title="Download">
+                        "Download"
+                    </a>
+                    <button
+                        class="btn btn-xs btn-ghost text-error"
+                        title="Delete asset"
+                        on:click=move |_| confirm_open.set(true)
+                    >
+                        "Delete"
+                    </button>
+                </div>
+                <ConfirmDialog
+                    open=confirm_open
+                    id=dialog_id
+                    title=title
+                    message=warning
+                    confirm_label="Delete"
+                    on_cancel=Callback::new(move |_| confirm_open.set(false))
+                    on_confirm=Callback::new(move |_| {
+                        confirm_open.set(false);
+                        delete_action.dispatch(key.clone());
+                    })
+                />
+            </td>
+        </tr>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pages(count: usize) -> Vec<String> {
+        (1..=count).map(|n| format!("guides/page-{n}")).collect()
+    }
+
+    #[test]
+    fn the_confirmation_names_the_pages_that_break() {
+        assert!(delete_warning(&[]).starts_with("No page is recorded as using it."));
+        assert!(delete_warning(&pages(1)).starts_with("The page guides/page-1 uses it"));
+        assert!(delete_warning(&pages(2)).contains(": guides/page-1, guides/page-2."));
+        let many = delete_warning(&pages(7));
+        assert!(many.starts_with("7 pages use it"));
+        assert!(many.contains("guides/page-5 and 2 more."), "{many}");
+    }
+
+    #[test]
+    fn the_filter_matches_the_path_or_a_page() {
+        let asset = AssetInfo {
+            key: "editor/123_Diagram.png".into(),
+            url: String::new(),
+            content_type: "image/png".into(),
+            size_bytes: 1,
+            uploaded_at: String::new(),
+            extraction_status: "skipped".into(),
+            used_by: pages(1),
+        };
+        for filter in ["", " ", "diagram", "GUIDES/page"] {
+            assert!(matches_filter(&asset, filter), "{filter:?}");
+        }
+        assert!(!matches_filter(&asset, "other"));
     }
 }

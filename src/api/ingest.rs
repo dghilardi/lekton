@@ -334,67 +334,16 @@ pub(crate) async fn process_authorized_ingest(
     //    when the content changed and there is an old document to preserve).
     if content_changed {
         if let Some(ref old) = old_doc {
-            if let Some(ref old_content_hash) = old.content_hash {
-                // Copy old content to history
-                let revision_num = ctx
-                    .revision_repo
-                    .next_revision_number(&request.slug)
-                    .await?;
-                let history_key = format!(
-                    "docs/history/{}/{}.md",
-                    request.slug.replace('/', "_"),
-                    revision_num
-                );
-
-                // A row must only own a successfully archived body. Otherwise
-                // retention could evict valid history for an unreadable revision.
-                let archived = match ctx.storage.get_object(&old.s3_key).await {
-                    Ok(Some(old_content)) => {
-                        match ctx.storage.put_object(&history_key, old_content).await {
-                            Ok(()) => true,
-                            Err(e) => {
-                                tracing::warn!(key = %history_key, "Failed to archive the previous revision to S3: {e}");
-                                false
-                            }
-                        }
-                    }
-                    Ok(None) => {
-                        tracing::warn!(key = %old.s3_key, "Cannot archive the previous revision: S3 body is missing");
-                        false
-                    }
-                    Err(e) => {
-                        tracing::warn!(key = %old.s3_key, "Cannot read the previous revision from S3: {e}");
-                        false
-                    }
-                };
-
-                if archived {
-                    // Determine who is updating (token name or "legacy")
-                    let updated_by = actor.to_string();
-
-                    let revision = crate::db::document_revision_repository::DocumentRevision {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        slug: request.slug.clone(),
-                        revision: revision_num,
-                        content_hash: old_content_hash.clone(),
-                        s3_key: history_key,
-                        updated_by,
-                        created_at: Utc::now(),
-                    };
-
-                    if let Err(e) = ctx.revision_repo.create(revision).await {
-                        tracing::warn!("Failed to create revision record: {e}");
-                    } else {
-                        crate::jobs::revision_retention::prune_slug(
-                            ctx.revision_repo,
-                            ctx.storage,
-                            &request.slug,
-                            ctx.revision_keep_last,
-                        )
-                        .await;
-                    }
-                }
-            }
+            // Best effort: a failed archive is logged and the import goes on.
+            archive_revision(
+                ctx.revision_repo,
+                ctx.storage,
+                old,
+                request.content.as_bytes(),
+                actor,
+                ctx.revision_keep_last,
+            )
+            .await?;
         }
 
         // 9. Upload new content to S3
@@ -701,6 +650,60 @@ fn warn_about_summary(slug: &str, summary: Option<&str>) {
             }
         }
     }
+}
+
+/// Before `new_body` replaces the stored body of `page`, copy the latter to the
+/// page's history and prune what exceeds `keep_last`. Returns `false` when there
+/// was a body to keep and it could not be archived: the failure is logged, and
+/// the caller decides whether to overwrite it anyway.
+#[cfg(feature = "ssr")]
+pub(crate) async fn archive_revision(
+    revision_repo: &dyn DocumentRevisionRepository,
+    storage: &dyn StorageClient,
+    page: &Document,
+    new_body: &[u8],
+    updated_by: &str,
+    keep_last: usize,
+) -> Result<bool, AppError> {
+    let body = match storage.get_object(&page.s3_key).await {
+        Ok(Some(body)) if body == new_body => return Ok(true),
+        Ok(Some(body)) => body,
+        Ok(None) => {
+            tracing::warn!(key = %page.s3_key, "Cannot archive the previous revision: S3 body is missing");
+            return Ok(true);
+        }
+        Err(e) => {
+            tracing::warn!(key = %page.s3_key, "Cannot read the previous revision from S3: {e}");
+            return Ok(false);
+        }
+    };
+
+    let revision = revision_repo.next_revision_number(&page.slug).await?;
+    let s3_key = format!("docs/history/{}/{revision}.md", page.slug.replace('/', "_"));
+    let content_hash = crate::api::assets::compute_content_hash(&body);
+    // A row must only own a successfully archived body. Otherwise retention
+    // could evict valid history for an unreadable revision.
+    if let Err(e) = storage.put_object(&s3_key, body).await {
+        tracing::warn!(key = %s3_key, "Failed to archive the previous revision to S3: {e}");
+        return Ok(false);
+    }
+
+    let row = crate::db::document_revision_repository::DocumentRevision {
+        id: uuid::Uuid::new_v4().to_string(),
+        slug: page.slug.clone(),
+        revision,
+        content_hash,
+        s3_key,
+        updated_by: updated_by.to_string(),
+        created_at: Utc::now(),
+    };
+    if let Err(e) = revision_repo.create(row).await {
+        tracing::warn!("Failed to create revision record: {e}");
+        return Ok(false);
+    }
+    crate::jobs::revision_retention::prune_slug(revision_repo, storage, &page.slug, keep_last)
+        .await;
+    Ok(true)
 }
 
 /// Validate the service token — either legacy global token or scoped token.

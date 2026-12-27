@@ -17,6 +17,9 @@ pub struct EditorFields {
 pub struct EditorDraft {
     pub fields: EditorFields,
     pub content: String,
+    /// Whether `content` is the page's source rather than the visual editor's.
+    #[serde(default)]
+    pub as_source: bool,
     /// Milliseconds since the Unix epoch.
     pub saved_at: f64,
 }
@@ -179,10 +182,18 @@ mod tests {
         let draft = EditorDraft {
             fields: fields(),
             content: "<p>Hi</p>".into(),
+            as_source: false,
             saved_at: 1.0,
         };
         let raw = serde_json::to_string(&draft).unwrap();
         assert_eq!(serde_json::from_str::<EditorDraft>(&raw).unwrap(), draft);
+        // Drafts kept by earlier releases come from the visual editor.
+        let earlier = raw.replace("\"as_source\":false,", "");
+        assert_ne!(earlier, raw);
+        assert_eq!(
+            serde_json::from_str::<EditorDraft>(&earlier).unwrap(),
+            draft
+        );
     }
 
     #[test]
@@ -190,6 +201,7 @@ mod tests {
         let draft = EditorDraft {
             fields: fields(),
             content: "<p>Hi</p>".into(),
+            as_source: false,
             saved_at: 1.0,
         };
         assert!(!draft.differs_from(&fields(), "<p>Hi</p>"));

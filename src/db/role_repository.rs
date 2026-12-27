@@ -17,8 +17,10 @@ pub struct Assignments {
 pub trait RoleRepository: Send + Sync {
     async fn for_user(&self, user_id: &str) -> Result<Assignments, AppError>;
 
-    /// Returns false if the revision changed. Empty assignment sets retain
-    /// their revision, including after the last grant has been revoked.
+    /// Returns false if the revision changed. Refuses an inactive grant unless
+    /// it is already stored (see [`Grant::can_be_saved`]). Empty assignment
+    /// sets retain their revision, including after the last grant has been
+    /// revoked.
     async fn replace_for_user(
         &self,
         user_id: &str,
@@ -61,11 +63,19 @@ impl RoleRepository for MongoRoleRepository {
         expected_revision: i64,
         grants: Vec<Grant>,
     ) -> Result<bool, AppError> {
-        if user_id.trim().is_empty()
-            || expected_revision < 0
-            || grants.iter().any(|g| !g.role.supports(&g.scope))
-        {
-            return Err(AppError::BadRequest("Invalid role assignment".into()));
+        let invalid = || AppError::BadRequest("Invalid role assignment".into());
+        if user_id.trim().is_empty() || expected_revision < 0 {
+            return Err(invalid());
+        }
+        if !grants.iter().all(|g| g.can_be_saved(&[])) {
+            // The write below matches this revision, so what it holds is current.
+            let stored = self.for_user(user_id).await?;
+            if stored.revision != expected_revision {
+                return Ok(false);
+            }
+            if !grants.iter().all(|g| g.can_be_saved(&stored.grants)) {
+                return Err(invalid());
+            }
         }
         let revision = expected_revision
             .checked_add(1)

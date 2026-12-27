@@ -112,6 +112,15 @@ pub struct Grant {
     pub expires_at: Option<DateTime<Utc>>,
 }
 
+impl Grant {
+    /// Whether this grant may be saved over the `stored` ones. A grant on a
+    /// scope its role does not support gives no access: it may stay exactly as
+    /// it is, so other changes can be saved, but never be added or altered.
+    pub fn can_be_saved(&self, stored: &[Grant]) -> bool {
+        self.role.supports(&self.scope) || stored.contains(self)
+    }
+}
+
 impl Role {
     fn permissions(self) -> &'static [Permission] {
         use Permission::*;
@@ -147,12 +156,12 @@ impl Role {
     pub fn scope_kinds(self) -> &'static [ScopeKind] {
         use ScopeKind::*;
         match self {
-            Self::ContentManager
-            | Self::SourceMaintainer
-            | Self::FeedbackManager
-            | Self::Auditor => &[Global, Source],
+            Self::ContentManager | Self::SourceMaintainer | Self::FeedbackManager => {
+                &[Global, Source]
+            }
             Self::AccessAdministrator => &[AccessLevel],
-            Self::PlatformOperator => &[Global],
+            // An audit event can span several sources, so reads are global.
+            Self::PlatformOperator | Self::Auditor => &[Global],
         }
     }
 
@@ -180,12 +189,11 @@ impl Permission {
             | FeedbackRead
             | FeedbackClaim
             | FeedbackResolve
-            | FeedbackReopen
-            | AuditRead => &[Global, Source],
+            | FeedbackReopen => &[Global, Source],
             UsersRead | UsersManageAccess | AccessLevelsDelegate => &[AccessLevel],
             UsersAssignRoles | AccessLevelsManage | SearchReindex | RagReindex | SchemasReindex
             | MaintenanceInspect | MaintenancePurge | MaintenancePrune | SettingsAppearance
-            | SettingsNavigation => &[Global],
+            | SettingsNavigation | AuditRead => &[Global],
         }
     }
 }
@@ -237,7 +245,7 @@ mod tests {
         let can = |action, target| allows(false, &grants, action, target, Utc::now());
         assert!(can(FeedbackClaim, &a));
         assert!(can(DocumentsEdit, &b));
-        assert!(can(AuditRead, &a));
+        assert!(can(AuditRead, &Scope::Global));
         assert!(!can(FeedbackClaim, &b));
         assert!(!can(FeedbackClaim, &Scope::Global));
         assert!(!can(DocumentsEdit, &a));
@@ -285,6 +293,7 @@ mod tests {
             }
         }
         assert!(!PlatformOperator.supports(&Scope::Source("a".into())));
+        assert!(!Auditor.supports(&Scope::Source("a".into())));
         assert!(FeedbackManager.supports(&Scope::Source("a".into())));
     }
 
@@ -323,6 +332,25 @@ mod tests {
             &Scope::Global,
             now
         ));
+    }
+
+    #[test]
+    fn inactive_grants_can_only_stay_as_stored() {
+        let source = Scope::Source("a".into());
+        let inactive = grant(Auditor, source.clone());
+        let stored = [inactive.clone(), grant(AccessAdministrator, Scope::Global)];
+        for target in [&source, &Scope::Global] {
+            assert!(!allows(false, &stored, AuditRead, target, Utc::now()));
+        }
+        assert!(stored.iter().all(|g| g.can_be_saved(&stored)));
+        assert!(grant(Auditor, Scope::Global).can_be_saved(&[]));
+        assert!(!inactive.can_be_saved(&[]));
+        let extended = Grant {
+            expires_at: Some(Utc::now()),
+            ..inactive
+        };
+        assert!(!extended.can_be_saved(&stored));
+        assert!(!grant(Auditor, Scope::Source("b".into())).can_be_saved(&stored));
     }
 
     #[test]

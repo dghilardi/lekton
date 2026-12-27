@@ -21,6 +21,9 @@ pub(crate) fn describe(grant: &Grant) -> String {
         Scope::Global if grant.role == Role::AccessAdministrator => {
             "Inactive global grant (replace with a level)".to_owned()
         }
+        Scope::Source(id) if !grant.role.supports(&grant.scope) => {
+            format!("Inactive grant on source {id} (this role is only global)")
+        }
         Scope::Global => "Global".to_owned(),
         Scope::AccessLevel(name) => format!("Access level {name}"),
         Scope::Source(id) => format!("Source {id}"),
@@ -253,7 +256,9 @@ pub fn RoleEditor(user_id: String, levels: Vec<String>) -> impl IntoView {
                     <ul class="divide-y divide-base-200">
                         {move || rows().into_iter().map(|(g, change)| {
                             let removed = change == Change::Removed;
-                            let expired = !removed && g.expires_at.is_some_and(|end| end <= Utc::now());
+                            // An inactive grant can stay after it expires.
+                            let expired = !removed && g.role.supports(&g.scope)
+                                && g.expires_at.is_some_and(|end| end <= Utc::now());
                             let text = describe(&g);
                             view! {
                                 <li class="flex items-center justify-between gap-2 py-2 px-2 -mx-2 rounded"
@@ -372,7 +377,7 @@ mod tests {
         .unwrap();
         assert!(describe(&access).contains("Access level infra"));
         let source = Scope::Source("alpha".into());
-        let grant = new_grant(Role::Auditor, source.clone(), "2099-12-01", &[]).unwrap();
+        let grant = new_grant(Role::FeedbackManager, source.clone(), "2099-12-01", &[]).unwrap();
         assert_eq!(
             grant.expires_at.unwrap().to_rfc3339(),
             "2099-12-02T00:00:00+00:00"
@@ -383,11 +388,31 @@ mod tests {
         assert!(describe(&exact).ends_with(" · until 2099-12-01 16:36 UTC"));
         let today = Utc::now().date_naive().to_string();
         assert!(new_grant(Role::Auditor, Scope::Global, &today, &[]).is_ok());
-        assert!(new_grant(Role::Auditor, source.clone(), "", &[grant]).is_err());
-        assert!(new_grant(Role::PlatformOperator, source, "", &[]).is_err());
-        assert!(new_grant(Role::Auditor, Scope::Source("".into()), "", &[]).is_err());
+        assert!(new_grant(Role::FeedbackManager, source.clone(), "", &[grant]).is_err());
+        assert!(new_grant(Role::PlatformOperator, source.clone(), "", &[]).is_err());
+        assert!(new_grant(Role::Auditor, source, "", &[]).is_err());
+        assert!(new_grant(Role::FeedbackManager, Scope::Source("".into()), "", &[]).is_err());
         assert!(new_grant(Role::Auditor, Scope::Global, "2000-01-01", &[]).is_err());
         assert!(new_grant(Role::Auditor, Scope::Global, "2099-12-01T22:30", &[]).is_err());
+    }
+
+    #[test]
+    fn unsupported_grants_are_described_as_inactive() {
+        let on_alpha = |role| {
+            describe(&Grant {
+                role,
+                scope: Scope::Source("alpha".into()),
+                expires_at: None,
+            })
+        };
+        assert_eq!(
+            on_alpha(Role::Auditor),
+            "Auditor · Inactive grant on source alpha (this role is only global)"
+        );
+        assert_eq!(
+            on_alpha(Role::FeedbackManager),
+            "Feedback Manager · Source alpha"
+        );
     }
 
     #[test]

@@ -118,7 +118,7 @@ pub(crate) fn new_pat(
         return Err(AppError::BadRequest("Token name cannot be empty".into()));
     }
     match &limits {
-        Some(limits) => crate::api::roles::validate_grants(&limits.grants)?,
+        Some(limits) => crate::api::roles::validate_grants(&limits.grants, &[])?,
         None if !allow_unlimited => {
             return Err(AppError::BadRequest(
                 "Tokens without limits are disabled; choose the token's limits".into(),

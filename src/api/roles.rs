@@ -3,7 +3,7 @@
 //! writable through these routes.
 use crate::app::AppState;
 use crate::auth::{
-    authorization::{Permission, Scope},
+    authorization::{Grant, Permission, Scope},
     extractor::RequiredAuthUser,
     guard::require_permission,
 };
@@ -38,21 +38,21 @@ async fn ensure_user(state: &AppState, id: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-fn validate(next: &Assignments) -> Result<(), AppError> {
+fn validate(next: &Assignments, stored: &[Grant]) -> Result<(), AppError> {
     if next.revision < 0 || next.revision == i64::MAX {
         return Err(AppError::BadRequest("Invalid role revision".into()));
     }
-    validate_grants(&next.grants)
+    validate_grants(&next.grants, stored)
 }
 
 /// Role grants must target a supported scope, not be expired and not repeat.
-pub(crate) fn validate_grants(
-    grants: &[crate::auth::authorization::Grant],
-) -> Result<(), AppError> {
+/// Inactive grants may only repeat the `stored` ones, even after they expire.
+pub(crate) fn validate_grants(grants: &[Grant], stored: &[Grant]) -> Result<(), AppError> {
     let now = Utc::now();
     for (i, grant) in grants.iter().enumerate() {
-        if !grant.role.supports(&grant.scope)
-            || grant.expires_at.is_some_and(|end| end <= now)
+        let expired = grant.expires_at.is_some_and(|end| end <= now);
+        if !grant.can_be_saved(stored)
+            || (expired && grant.role.supports(&grant.scope))
             || grants[..i]
                 .iter()
                 .any(|g| g.role == grant.role && g.scope == grant.scope)
@@ -65,9 +65,19 @@ pub(crate) fn validate_grants(
     Ok(())
 }
 
-async fn validate_targets(state: &AppState, id: &str, next: &Assignments) -> Result<(), AppError> {
+/// Returns the current assignments. Their revision may differ from `next`:
+/// the caller reports a conflict, and `next` is not validated against them.
+async fn validate_targets(
+    state: &AppState,
+    id: &str,
+    next: &Assignments,
+) -> Result<Assignments, AppError> {
     ensure_user(state, id).await?;
-    validate(next)?;
+    let stored = state.role_repo.for_user(id).await?;
+    if stored.revision != next.revision {
+        return Ok(stored);
+    }
+    validate(next, &stored.grants)?;
     for grant in &next.grants {
         if let Scope::AccessLevel(name) = &grant.scope {
             if state
@@ -82,7 +92,7 @@ async fn validate_targets(state: &AppState, id: &str, next: &Assignments) -> Res
             }
         }
     }
-    Ok(())
+    Ok(stored)
 }
 
 pub async fn put_roles(
@@ -113,15 +123,16 @@ pub async fn put_roles(
         return Err(AppError::Forbidden("Cannot manage these roles".into()));
     }
     authorization?;
-    if let Err(error) = validate_targets(&state, &id, &next).await {
-        state
-            .audit_repo
-            .append(event(Outcome::Rejected, None))
-            .await?;
-        return Err(error);
-    }
-
-    let before = state.role_repo.for_user(&id).await?;
+    let before = match validate_targets(&state, &id, &next).await {
+        Ok(before) => before,
+        Err(error) => {
+            state
+                .audit_repo
+                .append(event(Outcome::Rejected, None))
+                .await?;
+            return Err(error);
+        }
+    };
     if before.revision != next.revision {
         state
             .audit_repo
@@ -187,7 +198,7 @@ pub(super) async fn persist_roles(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::authorization::{Grant, Role};
+    use crate::auth::authorization::Role;
 
     #[test]
     fn rejects_duplicates_expiry_and_invalid_target_kinds() {
@@ -197,10 +208,13 @@ mod tests {
             expires_at: None,
         };
         let valid = |grants| {
-            validate(&Assignments {
-                revision: 0,
-                grants,
-            })
+            validate(
+                &Assignments {
+                    revision: 0,
+                    grants,
+                },
+                &[],
+            )
             .is_ok()
         };
         assert!(valid(vec![grant.clone()]));
@@ -213,5 +227,21 @@ mod tests {
             scope: Scope::Source("alpha".into()),
             ..grant
         }]));
+    }
+
+    #[test]
+    fn only_a_stored_inactive_grant_may_be_expired() {
+        let expired = |scope| Grant {
+            role: Role::Auditor,
+            scope,
+            expires_at: Some(Utc::now()),
+        };
+        let inactive = [expired(Scope::Source("alpha".into()))];
+        assert!(validate_grants(&inactive, &inactive).is_ok());
+        assert!(validate_grants(&inactive, &[]).is_err());
+        let repeated = [inactive[0].clone(), inactive[0].clone()];
+        assert!(validate_grants(&repeated, &inactive).is_err());
+        let active = [expired(Scope::Global)];
+        assert!(validate_grants(&active, &active).is_err());
     }
 }

@@ -288,7 +288,9 @@ async fn role_audit_rechecks_global_access_and_paginates_tied_timestamps() {
             }],
         )
     };
-    assert!(assign(0, Scope::Source("alpha".into())).await.unwrap());
+    assert!(assign(0, Scope::Source("alpha".into())).await.is_err());
+    env.seed_source_auditor("reader", "alpha", "2099-12-02T00:00:00Z")
+        .await;
     assert!(!read(None).await.status_code().is_success());
     assert!(assign(1, Scope::Global).await.unwrap());
     let page = read(None).await.json::<AuditPage>();
@@ -479,14 +481,8 @@ async fn global_audit_follows_requests_across_actions_and_rechecks_every_page() 
     assert!(!all(None).await.status_code().is_success());
     let read = |before| all(before).add_cookie(cookie.clone());
     assert!(!read(None).await.status_code().is_success());
-    assert!(roles
-        .replace_for_user(
-            "reader",
-            0,
-            vec![grant(Role::Auditor, Scope::Source("infra".into()))]
-        )
-        .await
-        .unwrap());
+    env.seed_source_auditor("reader", "infra", "2099-12-02T00:00:00Z")
+        .await;
     assert!(!read(None).await.status_code().is_success());
     assert!(roles
         .replace_for_user("reader", 1, vec![grant(Role::Auditor, Scope::Global)])

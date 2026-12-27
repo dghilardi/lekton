@@ -1,0 +1,29 @@
+# Hybrid retrieval followed by a cross-encoder reranker.
+#
+# Compare it with hybrid-rrf to see what the reranker adds: the candidates are
+# the same, so the pre-rerank metrics match and only the later stages change.
+#
+# Start the reranker with `docker compose up -d infinity`. The first start
+# downloads the model, and on a CPU each query takes seconds.
+
+name        = "hybrid-reranker"
+description = "Vector + Meilisearch RRF · chunk=256/64 · reranker"
+
+qdrant_url = "http://localhost:6334"
+
+embedding_url        = "http://localhost:11434/v1"
+embedding_model      = "nomic-embed-text"
+embedding_dimensions = 768
+embedding_api_key    = ""
+
+chunk_size_tokens    = 256
+chunk_overlap_tokens = 64
+
+hybrid_search_enabled = true
+meilisearch_url       = "http://localhost:7700"
+meilisearch_api_key   = ""
+
+reranker_url   = "http://localhost:7997/rerank"
+reranker_model = "BAAI/bge-reranker-v2-m3"
+
+expand_to_parent = false

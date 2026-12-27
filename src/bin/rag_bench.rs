@@ -1,12 +1,14 @@
 //! Multi-config RAG benchmark with automated document ingest.
 //!
 //! For each config file in `<bench-dir>/configs/`, this tool:
-//! 1. Creates a fresh, isolated Qdrant collection.
+//! 1. Creates a fresh, isolated Qdrant collection, and a Meilisearch index
+//!    when the config enables hybrid search.
 //! 2. Ingests every Markdown document from `<bench-dir>/docs/`.
 //! 3. Runs all queries from the queries JSONL file.
 //! 4. Writes a per-config JSON report to `<output-dir>/<config-name>.json`.
 //! 5. After all configs, writes a comparative Markdown report.
-//! 6. Drops the ephemeral collections (unless `--keep-collections` is set).
+//! 6. Drops the ephemeral collections and indexes (unless `--keep-collections`
+//!    is set).
 //!
 //! # Usage
 //!
@@ -65,19 +67,20 @@ mod ssr {
     use std::collections::HashMap;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
 
     use chrono::Utc;
     use clap::Parser;
     use serde::{Deserialize, Serialize};
-    use uuid::Uuid;
 
-    use lekton::config::{ChatStepConfig, LlmConfig, LlmStepConfig, RagConfig, SearchConfig};
+    use lekton::config::{ChatStepConfig, LlmConfig, LlmStepConfig, RagConfig};
+    use lekton::db::models::Document;
     use lekton::rag::eval::{
-        admin_context, mean_metrics, read_queries, score, EvalQuery, Metrics, RagEvalContext,
-        RetrievedChunk,
+        read_queries, Aggregate, EvalQuery, Metrics, QueryReport, RagEvalContext,
     };
     use lekton::rag::service::{DefaultRagService, RagService};
     use lekton::rag::vectorstore::{QdrantVectorStore, VectorStore};
+    use lekton::search::client::{build_search_document, MeilisearchService, SearchService};
 
     // ── CLI ───────────────────────────────────────────────────────────────────
 
@@ -106,7 +109,8 @@ mod ssr {
         #[arg(short, long)]
         output_dir: Option<PathBuf>,
 
-        /// Keep ephemeral Qdrant collections after the run (useful for debugging).
+        /// Keep the ephemeral Qdrant collections and Meilisearch indexes after the
+        /// run (useful for debugging).
         #[arg(long)]
         keep_collections: bool,
 
@@ -201,11 +205,29 @@ mod ssr {
     }
 
     impl BenchConfig {
+        fn default_index_name(&self) -> String {
+            let safe = self.name.replace([' ', '-', '/'], "_");
+            format!("lekton_bench_{safe}")
+        }
+
         fn collection_name(&self) -> String {
-            self.qdrant_collection.clone().unwrap_or_else(|| {
-                let safe = self.name.replace([' ', '-', '/'], "_");
-                format!("lekton_bench_{safe}")
-            })
+            self.qdrant_collection
+                .clone()
+                .unwrap_or_else(|| self.default_index_name())
+        }
+
+        /// The Meilisearch index of this config, when it searches one. Never
+        /// named by the config: the run deletes it.
+        fn search_index(&self) -> Result<Option<Arc<MeilisearchService>>, String> {
+            if !self.hybrid_search_enabled {
+                return Ok(None);
+            }
+            let api_key = Some(self.meilisearch_api_key.as_str()).filter(|key| !key.is_empty());
+            let service = MeilisearchService::new(&self.meilisearch_url, api_key)
+                .map_err(|e| format!("[{}] failed to build Meilisearch client: {e}", self.name))?;
+            Ok(Some(Arc::new(
+                service.with_index_name(self.default_index_name()),
+            )))
         }
 
         /// Reject obviously broken configs early with an actionable message.
@@ -297,13 +319,6 @@ mod ssr {
                 attachment_page_text_threshold: 100,
             }
         }
-
-        fn to_search_config(&self) -> SearchConfig {
-            SearchConfig {
-                url: self.meilisearch_url.clone(),
-                api_key: self.meilisearch_api_key.clone(),
-            }
-        }
     }
 
     // ── Document loading ──────────────────────────────────────────────────────
@@ -312,6 +327,37 @@ mod ssr {
         slug: String,
         title: String,
         content: String,
+    }
+
+    impl BenchDoc {
+        /// The document as the portal stores it, for the search index.
+        fn to_document(&self) -> Document {
+            Document {
+                slug: self.slug.clone(),
+                title: self.title.clone(),
+                summary: None,
+                s3_key: String::new(),
+                access_level: "public".into(),
+                is_draft: false,
+                service_owner: String::new(),
+                last_updated: Utc::now(),
+                tags: vec![],
+                links_out: vec![],
+                backlinks: vec![],
+                parent_slug: None,
+                order: 0,
+                is_hidden: false,
+                content_hash: None,
+                metadata_hash: None,
+                is_archived: false,
+                source_path: None,
+                source_id: None,
+                release: None,
+                is_latest: true,
+                needs_reindex: false,
+                skip_rag: false,
+            }
+        }
     }
 
     fn load_docs(docs_dir: &Path) -> Result<Vec<BenchDoc>, String> {
@@ -357,37 +403,26 @@ mod ssr {
     // ── Report types ──────────────────────────────────────────────────────────
 
     #[derive(Debug, Serialize)]
-    struct PerQueryReport {
-        id: String,
-        query: String,
-        expected_doc_slugs: Vec<String>,
-        expected_chunk_ids: Vec<String>,
-        expected_text_fragments: Vec<String>,
-        retrieved_pre: Vec<RetrievedChunk>,
-        retrieved_post: Vec<RetrievedChunk>,
-        metrics_pre: Metrics,
-        metrics_post: Metrics,
-    }
-
-    #[derive(Debug, Serialize)]
     struct ConfigReport {
         config_name: String,
         description: String,
         collection: String,
         top_k: usize,
         doc_count: usize,
-        queries: Vec<PerQueryReport>,
-        aggregate_pre: Metrics,
-        aggregate_post: Metrics,
+        queries: Vec<QueryReport>,
+        #[serde(flatten)]
+        aggregate: Aggregate,
     }
 
     // ── Run one config ────────────────────────────────────────────────────────
 
     /// Run the ingest + eval phases for one config. The caller is responsible
-    /// for collection cleanup so it always runs regardless of success or error.
+    /// for cleaning up the collection and the index, so it always runs regardless
+    /// of success or error.
     async fn run_config_inner(
         bench: &BenchConfig,
         vectorstore: &QdrantVectorStore,
+        search: Option<Arc<MeilisearchService>>,
         docs: &[BenchDoc],
         queries: &[EvalQuery],
         top_k: usize,
@@ -405,6 +440,16 @@ mod ssr {
             .ensure_collection(bench.embedding_dimensions)
             .await
             .map_err(|e| format!("[{}] ensure_collection: {e}", bench.name))?;
+        if let Some(search) = &search {
+            search
+                .delete_index()
+                .await
+                .map_err(|e| format!("[{}] delete_index: {e}", bench.name))?;
+            search
+                .configure_index()
+                .await
+                .map_err(|e| format!("[{}] configure_index: {e}", bench.name))?;
+        }
 
         // Ingest all documents. Benchmark uses a fixed access_level/is_draft/tags
         // because the eval treats every doc as part of the corpus regardless of
@@ -428,58 +473,29 @@ mod ssr {
                 )
                 .await
                 .map_err(|e| format!("[{}] index_document '{}': {e}", bench.name, doc.slug))?;
+            if let Some(search) = &search {
+                search
+                    .index_document(&build_search_document(&doc.to_document(), &doc.content))
+                    .await
+                    .map_err(|e| format!("[{}] Meilisearch '{}': {e}", bench.name, doc.slug))?;
+            }
         }
         eprintln!("[{}] ingest complete", bench.name);
 
-        // Build retrieval context. Hybrid search needs Meilisearch; otherwise None.
-        let search_config = bench.to_search_config();
-        let search_opt = if bench.hybrid_search_enabled && !bench.meilisearch_url.is_empty() {
-            Some(&search_config)
-        } else {
-            None
-        };
-        let ctx = RagEvalContext::from_rag_config(&rag_config, search_opt)
+        let search = search.map(|service| service as Arc<dyn SearchService>);
+        let ctx = RagEvalContext::from_rag_config(&rag_config, search, None)
             .await
             .map_err(|e| format!("[{}] RagEvalContext init: {e}", bench.name))?;
 
-        let user_ctx = admin_context();
-        let mut query_reports: Vec<PerQueryReport> = Vec::with_capacity(queries.len());
-
+        let mut query_reports: Vec<QueryReport> = Vec::with_capacity(queries.len());
         for (idx, q) in queries.iter().enumerate() {
             let qid = q.id.clone().unwrap_or_else(|| format!("Q{:03}", idx + 1));
-            let session_id = format!("rag-bench-{}", Uuid::new_v4());
-
-            let retrieval = ctx
-                .chat_service
-                .retrieve_only(
-                    &user_ctx,
-                    &q.query,
-                    &[],
-                    &session_id,
-                    // Evaluation measures the full pipeline, never a degraded one.
-                    lekton::rag::retrieval::RetrievalMode::Full,
-                )
+            let report = ctx
+                .evaluate(qid.clone(), q, top_k)
                 .await
-                .map_err(|e| format!("[{}] retrieve_only {qid}: {e}", bench.name))?;
-
-            let pre = score(&retrieval.pre_rerank, q, top_k);
-            let post = score(&retrieval.post_rerank, q, top_k);
-
-            query_reports.push(PerQueryReport {
-                id: qid,
-                query: q.query.clone(),
-                expected_doc_slugs: q.expected_doc_slugs.clone(),
-                expected_chunk_ids: q.expected_chunk_ids.clone(),
-                expected_text_fragments: q.expected_text_fragments.clone(),
-                retrieved_pre: pre.retrieved,
-                retrieved_post: post.retrieved,
-                metrics_pre: pre.metrics,
-                metrics_post: post.metrics,
-            });
+                .map_err(|e| format!("[{}] evaluate {qid}: {e}", bench.name))?;
+            query_reports.push(report);
         }
-
-        let aggregate_pre = mean_metrics(query_reports.iter().map(|r| &r.metrics_pre));
-        let aggregate_post = mean_metrics(query_reports.iter().map(|r| &r.metrics_post));
 
         Ok(ConfigReport {
             config_name: bench.name.clone(),
@@ -487,14 +503,13 @@ mod ssr {
             collection,
             top_k,
             doc_count: docs.len(),
+            aggregate: Aggregate::of(&query_reports),
             queries: query_reports,
-            aggregate_pre,
-            aggregate_post,
         })
     }
 
-    /// Wrap [`run_config_inner`] so the collection is always dropped on the way
-    /// out — even when ingest or retrieval fails partway through.
+    /// Wrap [`run_config_inner`] so the collection and the search index are always
+    /// dropped on the way out — even when ingest or retrieval fails partway through.
     async fn run_config(
         bench: &BenchConfig,
         docs: &[BenchDoc],
@@ -514,7 +529,10 @@ mod ssr {
         let vectorstore = QdrantVectorStore::new(&bench.qdrant_url, &collection)
             .map_err(|e| format!("[{}] failed to build Qdrant client: {e}", bench.name))?;
 
-        let result = run_config_inner(bench, &vectorstore, docs, queries, top_k).await;
+        let search = bench.search_index()?;
+
+        let result =
+            run_config_inner(bench, &vectorstore, search.clone(), docs, queries, top_k).await;
 
         if !keep_collections {
             // Best-effort cleanup: never override the original error if we have one,
@@ -526,6 +544,14 @@ mod ssr {
                 );
             } else {
                 eprintln!("[{}] dropped collection '{collection}'", bench.name);
+            }
+            if let Some(search) = search {
+                if let Err(e) = search.delete_index().await {
+                    eprintln!(
+                        "[{}] cleanup warning (search index may leak): {e}",
+                        bench.name
+                    );
+                }
             }
         }
 
@@ -562,9 +588,9 @@ mod ssr {
                 "| `{}` | {} | {:.3} | {:.3} | {:.3} |\n",
                 r.config_name,
                 markdown_table_cell(&r.description),
-                r.aggregate_post.recall_at_k,
-                r.aggregate_post.mrr,
-                r.aggregate_post.ndcg_at_k,
+                r.aggregate.post.recall_at_k,
+                r.aggregate.post.mrr,
+                r.aggregate.post.ndcg_at_k,
             ));
         }
         md.push('\n');
@@ -579,9 +605,27 @@ mod ssr {
             md.push_str(&format!(
                 "| `{}` | {:.3} | {:.3} | {:.3} |\n",
                 r.config_name,
-                r.aggregate_pre.recall_at_k,
-                r.aggregate_pre.mrr,
-                r.aggregate_pre.ndcg_at_k,
+                r.aggregate.pre.recall_at_k,
+                r.aggregate.pre.mrr,
+                r.aggregate.pre.ndcg_at_k,
+            ));
+        }
+        md.push('\n');
+
+        // What the model reads, with its price in characters.
+        md.push_str("## Aggregate Metrics (model context)\n\n");
+        md.push_str(&format!(
+            "| Config | Recall@{top_k} | MRR | nDCG@{top_k} | Mean characters |\n"
+        ));
+        md.push_str("|--------|-----------|-----|----------|-----------------|\n");
+        for r in reports {
+            md.push_str(&format!(
+                "| `{}` | {:.3} | {:.3} | {:.3} | {} |\n",
+                r.config_name,
+                r.aggregate.context.recall_at_k,
+                r.aggregate.context.mrr,
+                r.aggregate.context.ndcg_at_k,
+                r.aggregate.mean_context_chars,
             ));
         }
         md.push('\n');
@@ -594,19 +638,23 @@ mod ssr {
                 md.push_str(&format!("{}\n\n", r.description));
             }
             md.push_str(&format!(
-                "| ID | Query | pre R@{top_k} | pre MRR | post R@{top_k} | post MRR |\n"
+                "| ID | Query | pre R@{top_k} | pre MRR | post R@{top_k} | post MRR | context R@{top_k} | context MRR |\n"
             ));
-            md.push_str("|-----|-------|----------|---------|----------|----------|\n");
+            md.push_str(
+                "|-----|-------|----------|---------|----------|----------|----------|----------|\n",
+            );
             for q in &r.queries {
                 let query_short = truncate_chars(&q.query, 60);
                 md.push_str(&format!(
-                    "| {} | {} | {:.3} | {:.3} | {:.3} | {:.3} |\n",
+                    "| {} | {} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} |\n",
                     q.id,
                     markdown_table_cell(&query_short),
                     q.metrics_pre.recall_at_k,
                     q.metrics_pre.mrr,
                     q.metrics_post.recall_at_k,
                     q.metrics_post.mrr,
+                    q.metrics_context.recall_at_k,
+                    q.metrics_context.mrr,
                 ));
             }
             md.push('\n');
@@ -717,13 +765,17 @@ mod ssr {
                 run_config(bench, &docs, &queries, args.top_k, args.keep_collections).await?;
 
             // Print aggregate to stdout.
+            let line = |m: &Metrics| {
+                format!(
+                    "R@{}={:.3}  MRR={:.3}  nDCG={:.3}",
+                    args.top_k, m.recall_at_k, m.mrr, m.ndcg_at_k
+                )
+            };
             println!(
-                "{:<20} post R@{}={:.3}  MRR={:.3}  nDCG={:.3}",
+                "{:<20} post {}   context {}",
                 bench.name,
-                args.top_k,
-                report.aggregate_post.recall_at_k,
-                report.aggregate_post.mrr,
-                report.aggregate_post.ndcg_at_k,
+                line(&report.aggregate.post),
+                line(&report.aggregate.context),
             );
 
             // Write per-config JSON report.

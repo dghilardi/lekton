@@ -809,7 +809,7 @@ async fn decomposition_and_hyde_only_expand_queries_and_filter_attachments_befor
 async fn invalid_evaluation_budgets_fail_before_backend_initialization() {
     let mut config = config();
     config.context_chunk_limit = 0;
-    let error = crate::rag::eval::RagEvalContext::from_rag_config(&config, None)
+    let error = crate::rag::eval::RagEvalContext::from_rag_config(&config, None, None)
         .await
         .err()
         .unwrap();

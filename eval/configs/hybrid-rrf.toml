@@ -4,13 +4,9 @@
 # rare proper nouns, acronyms, or exact tokens that embeddings tend to blur
 # (e.g. CLI flag names, error codes, API endpoint paths).
 #
-# ⚠ Caveat: rag-bench only manages the Qdrant lifecycle. The Meilisearch
-# index is *not* reset or populated by the bench, so the lexical half of the
-# hybrid retrieval will only work if the configured Meilisearch already
-# contains the same corpus you put in `eval/docs/`. The simplest way is to
-# point this at a Meilisearch instance previously fed by the live Lekton
-# server (e.g. via `demo/load_demo.sh`). If Meilisearch is empty or out of
-# sync, the bench falls back to vector-only and emits a warning.
+# rag-bench fills its own index on this Meilisearch, `lekton_bench_hybrid_rrf`,
+# and deletes it at the end. The index of a Lekton server on the same instance
+# is not touched.
 
 name        = "hybrid-rrf"
 description = "Vector + Meilisearch RRF · chunk=256/64"

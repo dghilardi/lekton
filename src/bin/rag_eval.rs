@@ -1,8 +1,8 @@
 //! Offline retrieval evaluation harness.
 //!
-//! Reads a JSONL eval set, runs `ChatService::retrieve_only` against an
-//! already-indexed Qdrant collection, and reports Recall@k, MRR and nDCG@k
-//! for both the pre-rerank and post-rerank candidate sets.
+//! Reads a JSONL eval set, runs the retrieval of a chat turn against an
+//! already-indexed Qdrant collection, and reports Recall@k, MRR and nDCG@k at
+//! three stages: before the reranker, after it, and in the model's context.
 //!
 //! Configuration is loaded from the standard Lekton config stack (env vars +
 //! `config/lekton.toml`). The collection must already be indexed; this tool
@@ -39,12 +39,9 @@ mod ssr {
 
     use clap::Parser;
     use serde::Serialize;
-    use uuid::Uuid;
 
     use lekton::config::AppConfig;
-    use lekton::rag::eval::{
-        admin_context, mean_metrics, read_queries, score, Metrics, RagEvalContext, RetrievedChunk,
-    };
+    use lekton::rag::eval::{read_queries, Aggregate, Metrics, QueryReport, RagEvalContext};
 
     #[derive(Parser)]
     #[command(
@@ -68,24 +65,18 @@ mod ssr {
     }
 
     #[derive(Debug, Serialize)]
-    struct PerQueryReport {
-        id: String,
-        query: String,
-        expected_doc_slugs: Vec<String>,
-        expected_chunk_ids: Vec<String>,
-        expected_text_fragments: Vec<String>,
-        retrieved_pre: Vec<RetrievedChunk>,
-        retrieved_post: Vec<RetrievedChunk>,
-        metrics_pre: Metrics,
-        metrics_post: Metrics,
-    }
-
-    #[derive(Debug, Serialize)]
     struct RunReport {
         top_k: usize,
-        queries: Vec<PerQueryReport>,
-        aggregate_pre: Metrics,
-        aggregate_post: Metrics,
+        queries: Vec<QueryReport>,
+        #[serde(flatten)]
+        aggregate: Aggregate,
+    }
+
+    fn metrics_line(m: &Metrics, k: usize) -> String {
+        format!(
+            "R@{k}={:>5.3}  MRR={:>5.3}  nDCG={:>5.3}",
+            m.recall_at_k, m.mrr, m.ndcg_at_k
+        )
     }
 
     fn parse_top_k(value: &str) -> Result<usize, String> {
@@ -132,84 +123,44 @@ mod ssr {
             args.queries.display()
         );
 
-        let user_ctx = admin_context();
-        let mut reports: Vec<PerQueryReport> = Vec::with_capacity(queries.len());
+        let k = args.top_k;
+        let mut reports: Vec<QueryReport> = Vec::with_capacity(queries.len());
 
         for (idx, q) in queries.iter().enumerate() {
             let qid = q.id.clone().unwrap_or_else(|| format!("Q{:03}", idx + 1));
-            let session_id = format!("rag-eval-{}", Uuid::new_v4());
-
-            let retrieval = ctx
-                .chat_service
-                .retrieve_only(
-                    &user_ctx,
-                    &q.query,
-                    &[],
-                    &session_id,
-                    // Evaluation measures the full pipeline, never a degraded one.
-                    lekton::rag::retrieval::RetrievalMode::Full,
-                )
+            let report = ctx
+                .evaluate(qid.clone(), q, k)
                 .await
-                .map_err(|e| format!("retrieve_only failed for {qid}: {e}"))?;
-
-            let pre = score(&retrieval.pre_rerank, q, args.top_k);
-            let post = score(&retrieval.post_rerank, q, args.top_k);
-
+                .map_err(|e| format!("evaluation failed for {qid}: {e}"))?;
             println!(
-                "{qid:<10} pre  R@{k}={:>5.3}  MRR={:>5.3}  nDCG={:>5.3}   \
-                 post R@{k}={:>5.3}  MRR={:>5.3}  nDCG={:>5.3}",
-                pre.metrics.recall_at_k,
-                pre.metrics.mrr,
-                pre.metrics.ndcg_at_k,
-                post.metrics.recall_at_k,
-                post.metrics.mrr,
-                post.metrics.ndcg_at_k,
-                k = args.top_k,
+                "{qid:<10} pre  {}   post {}   context {}",
+                metrics_line(&report.metrics_pre, k),
+                metrics_line(&report.metrics_post, k),
+                metrics_line(&report.metrics_context, k),
             );
-
-            reports.push(PerQueryReport {
-                id: qid,
-                query: q.query.clone(),
-                expected_doc_slugs: q.expected_doc_slugs.clone(),
-                expected_chunk_ids: q.expected_chunk_ids.clone(),
-                expected_text_fragments: q.expected_text_fragments.clone(),
-                retrieved_pre: pre.retrieved,
-                retrieved_post: post.retrieved,
-                metrics_pre: pre.metrics,
-                metrics_post: post.metrics,
-            });
+            reports.push(report);
         }
 
-        let aggregate_pre = mean_metrics(reports.iter().map(|r| &r.metrics_pre));
-        let aggregate_post = mean_metrics(reports.iter().map(|r| &r.metrics_post));
+        let aggregate = Aggregate::of(&reports);
 
         println!();
         println!(
-            "─── aggregate over {} queries (top-k={}) ───",
-            reports.len(),
-            args.top_k
+            "─── aggregate over {} queries (top-k={k}) ───",
+            reports.len()
         );
+        println!("pre-rerank   {}", metrics_line(&aggregate.pre, k));
+        println!("post-rerank  {}", metrics_line(&aggregate.post, k));
         println!(
-            "pre-rerank   R@{k}={:>5.3}  MRR={:>5.3}  nDCG={:>5.3}",
-            aggregate_pre.recall_at_k,
-            aggregate_pre.mrr,
-            aggregate_pre.ndcg_at_k,
-            k = args.top_k,
-        );
-        println!(
-            "post-rerank  R@{k}={:>5.3}  MRR={:>5.3}  nDCG={:>5.3}",
-            aggregate_post.recall_at_k,
-            aggregate_post.mrr,
-            aggregate_post.ndcg_at_k,
-            k = args.top_k,
+            "context      {}  ({} characters on average)",
+            metrics_line(&aggregate.context, k),
+            aggregate.mean_context_chars
         );
 
         if let Some(path) = &args.json_output {
             let report = RunReport {
                 top_k: args.top_k,
                 queries: reports,
-                aggregate_pre,
-                aggregate_post,
+                aggregate,
             };
             let mut file = File::create(path)
                 .map_err(|e| format!("failed to create {}: {e}", path.display()))?;

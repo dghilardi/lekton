@@ -46,7 +46,6 @@ fn mcp_server(env: &TestEnv) -> TestServer {
         PermissionGuard::from_state(state),
         state.audit_repo.clone(),
         None,
-        None,
         state.features,
     );
     let service = StreamableHttpService::new(

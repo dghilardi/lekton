@@ -3,7 +3,7 @@
 //! Documentation tools exposed to MCP clients:
 //!
 //! - **`get_index`** — legacy helper that returns the document tree with slugs, titles, and resource URIs.
-//! - **`search_documents`** — semantic search via Qdrant vector store.
+//! - **`search_documents`** — the retrieval pipeline of the chat, without its LLM steps.
 //!
 //! Documentation is exposed primarily as native MCP resources under the
 //! `lekton://docs/` URI scheme, so clients can enumerate and read full documents
@@ -50,8 +50,7 @@ use crate::db::source_models::DocumentSource;
 use crate::db::source_repository::DocumentSourceRepository;
 use crate::db::user_prompt_preference_repository::UserPromptPreferenceRepository;
 use crate::error::AppError;
-use crate::rag::embedding::EmbeddingService;
-use crate::rag::vectorstore::VectorStore;
+use crate::rag::retrieval::{RetrievalEngine, RetrievalMode};
 use crate::storage::client::StorageClient;
 
 // ── Tool parameter schemas ──────────────────────────────────────────────────
@@ -358,8 +357,7 @@ pub struct LektonMcpServer {
     audit_repo: Arc<dyn AuditRepository>,
     /// Present only when the RAG feature is enabled — the `search_documents`
     /// tool requires it and is hidden otherwise.
-    embedding_service: Option<Arc<dyn EmbeddingService>>,
-    vector_store: Option<Arc<dyn VectorStore>>,
+    retrieval: Option<Arc<RetrievalEngine>>,
     /// Resolved feature flags: control which tools are advertised and callable.
     features: FeatureFlags,
     #[allow(dead_code)]
@@ -378,8 +376,7 @@ impl LektonMcpServer {
         storage_client: Arc<dyn StorageClient>,
         permissions: PermissionGuard,
         audit_repo: Arc<dyn AuditRepository>,
-        embedding_service: Option<Arc<dyn EmbeddingService>>,
-        vector_store: Option<Arc<dyn VectorStore>>,
+        retrieval: Option<Arc<RetrievalEngine>>,
         features: FeatureFlags,
     ) -> Self {
         Self {
@@ -392,8 +389,7 @@ impl LektonMcpServer {
             storage_client,
             permissions,
             audit_repo,
-            embedding_service,
-            vector_store,
+            retrieval,
             features,
             tool_router: Self::tool_router(),
         }
@@ -404,9 +400,7 @@ impl LektonMcpServer {
     /// `call_tool`. Document tools (`get_index`) are always available.
     fn tool_enabled(&self, name: &str) -> bool {
         match name {
-            "search_documents" => {
-                self.features.rag && self.embedding_service.is_some() && self.vector_store.is_some()
-            }
+            "search_documents" => self.features.rag && self.retrieval.is_some(),
             "list_schemas"
             | "search_schemas"
             | "get_schema_detail"
@@ -1218,7 +1212,7 @@ impl LektonMcpServer {
         Ok(CallToolResult::success(vec![Content::text(json)]))
     }
 
-    /// Performs semantic search across documentation.
+    /// Searches the documentation with the retrieval pipeline of the chat.
     #[tool(
         name = "search_documents",
         description = "Searches documentation using semantic similarity. Returns relevant text fragments together with the corresponding lekton://docs/ resource URI to read the full document."
@@ -1229,40 +1223,32 @@ impl LektonMcpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let user_ctx = user_context(&ctx)?;
-        let (levels, include_draft) = user_ctx.document_visibility();
-
-        // RAG-dependent: requires embedding + vector store. Disabled otherwise.
-        let (embedding_service, vector_store) = match (&self.embedding_service, &self.vector_store)
-        {
-            (Some(emb), Some(vs)) => (emb, vs),
-            _ => {
-                return Err(McpError::invalid_params(
-                    "search_documents is unavailable: the RAG feature is disabled",
-                    None,
-                ))
-            }
+        let Some(retrieval) = &self.retrieval else {
+            return Err(McpError::invalid_params(
+                "search_documents is unavailable: the RAG feature is disabled",
+                None,
+            ));
         };
+        let query = params.query.trim().to_string();
+        if query.is_empty() {
+            return Err(McpError::invalid_params("query must not be empty", None));
+        }
 
-        let limit = params.limit.clamp(1, 20);
-
-        // Embed the query
-        let vectors = embedding_service
-            .embed(&user_ctx.usage_key(), std::slice::from_ref(&params.query))
+        // No rewriting, analysis or HyDE: the caller is already an LLM that
+        // can rephrase and split its own questions.
+        let results = retrieval
+            .search(
+                &user_ctx,
+                vec![query.clone()],
+                vec![query],
+                params.limit.clamp(1, 20),
+                RetrievalMode::Full,
+            )
             .await
-            .map_err(app_err)?;
+            .map_err(app_err)?
+            .post_rerank;
 
-        let query_vector = vectors
-            .into_iter()
-            .next()
-            .ok_or_else(|| McpError::internal_error("Embedding returned no vectors", None))?;
-
-        // Search Qdrant with access-level filtering
-        let results = vector_store
-            .search(query_vector, limit, levels.as_deref(), include_draft)
-            .await
-            .map_err(app_err)?;
-
-        // Cosine search returns top-k even for off-topic queries, so a low
+        // Vector search returns top-k even for off-topic queries, so a low
         // best score (not an empty list) is the signal for a documentation gap.
         match results.iter().map(|r| r.score).reduce(f32::max) {
             Some(top) => metrics::histogram!("lekton_mcp_search_top_score").record(top as f64),

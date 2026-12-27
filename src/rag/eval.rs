@@ -21,6 +21,7 @@ use crate::error::AppError;
 use crate::rag::chat::ChatService;
 use crate::rag::embedding::{build_embedding_service, EmbeddingService};
 use crate::rag::reranker::build_reranker;
+use crate::rag::retrieval::RetrievalEngine;
 use crate::rag::vectorstore::{QdrantVectorStore, VectorSearchResult, VectorStore};
 use crate::search::attachment_search::{AttachmentSearchService, MeilisearchAttachmentService};
 use crate::search::client::{MeilisearchService, SearchService};
@@ -302,17 +303,16 @@ impl RagEvalContext {
 
         let chat_repo: Arc<dyn ChatRepository> = Arc::new(NoopChatRepository);
 
-        let chat_service = ChatService::from_rag_config(
+        let engine = RetrievalEngine::from_rag_config(
             rag,
-            chat_repo,
             embedding.clone(),
             vectorstore.clone(),
             search_service,
             attachment_search,
             reranker,
             true, // include attachments in offline evaluation
-        )
-        .await?;
+        );
+        let chat_service = ChatService::from_rag_config(rag, chat_repo, Arc::new(engine)).await?;
 
         Ok(Self {
             chat_service: Arc::new(chat_service),

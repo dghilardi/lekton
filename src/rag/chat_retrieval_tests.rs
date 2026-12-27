@@ -3,11 +3,17 @@ use super::*;
 use crate::auth::models::AuthenticatedUser;
 use crate::config::{AppConfig, LlmStepConfig};
 use crate::rag::analyzer::Complexity;
+use crate::rag::embedding::EmbeddingService;
+use crate::rag::reranker::Reranker;
+use crate::rag::retrieval::{chunk_identity, per_document_cap, select_candidates, select_context};
 use crate::rag::service::AttachmentPage;
-use crate::rag::vectorstore::VectorPoint;
+use crate::rag::vectorstore::{VectorPoint, VectorStore};
 use crate::search::attachment_search::AttachmentSearchHit;
+use crate::search::attachment_search::AttachmentSearchService;
+use crate::search::client::SearchService;
 use crate::search::client::{SearchDocument, SearchHit};
 use async_trait::async_trait;
+use std::collections::HashSet;
 use std::sync::Mutex;
 
 mockall::mock! { Repo {}
@@ -371,18 +377,18 @@ async fn service(
     reranker: Option<Arc<dyn Reranker>>,
     attachments: bool,
 ) -> ChatService {
-    ChatService::from_rag_config(
+    let engine = RetrievalEngine::from_rag_config(
         config,
-        Arc::new(MockRepo::new()),
         embedding,
         Arc::new(store),
         search,
         None,
         reranker,
         attachments,
-    )
-    .await
-    .unwrap()
+    );
+    ChatService::from_rag_config(config, Arc::new(MockRepo::new()), Arc::new(engine))
+        .await
+        .unwrap()
 }
 async fn retrieve(service: &ChatService, mode: RetrievalMode) -> RetrievalOutput {
     service
@@ -848,18 +854,19 @@ async fn attachment_pages_found_by_lexical_search_reach_the_context() {
             ("notes.txt".into(), None),
             vec![page_passage("txt", "notes.txt", None)],
         );
-        let chat = ChatService::from_rag_config(
+        let engine = RetrievalEngine::from_rag_config(
             &config,
-            Arc::new(MockRepo::new()),
             Arc::<RecordingEmbedding>::default(),
             Arc::new(backend),
             Some(search),
             Some(attachment_search.clone()),
             None,
             attachments,
-        )
-        .await
-        .unwrap();
+        );
+        let chat =
+            ChatService::from_rag_config(&config, Arc::new(MockRepo::new()), Arc::new(engine))
+                .await
+                .unwrap();
         let result = retrieve(&chat, RetrievalMode::Full).await;
 
         let found: Vec<_> = result
@@ -1494,22 +1501,22 @@ async fn a_turn_gives_the_model_and_the_reader_the_reranked_passages_in_order() 
         Ok(())
     });
     // p3 has the lowest similarity score; the reranker puts it first.
+    let engine = RetrievalEngine::from_rag_config(
+        &config,
+        Arc::<RecordingEmbedding>::default(),
+        Arc::new(store(vec![(0..4).map(chunk).collect()], 50)),
+        None,
+        None,
+        Some(Arc::new(RecordingReranker {
+            promote: "p3".into(),
+            ..Default::default()
+        })),
+        true,
+    );
     let chat = Arc::new(
-        ChatService::from_rag_config(
-            &config,
-            Arc::new(repo),
-            Arc::<RecordingEmbedding>::default(),
-            Arc::new(store(vec![(0..4).map(chunk).collect()], 50)),
-            None,
-            None,
-            Some(Arc::new(RecordingReranker {
-                promote: "p3".into(),
-                ..Default::default()
-            })),
-            true,
-        )
-        .await
-        .unwrap(),
+        ChatService::from_rag_config(&config, Arc::new(repo), Arc::new(engine))
+            .await
+            .unwrap(),
     );
     let events: Vec<ChatEvent> = chat
         .stream_response(&user(), None, "original question".into())

@@ -457,7 +457,7 @@ mod ssr {
                     &[],
                     &session_id,
                     // Evaluation measures the full pipeline, never a degraded one.
-                    lekton::rag::chat::RetrievalMode::Full,
+                    lekton::rag::retrieval::RetrievalMode::Full,
                 )
                 .await
                 .map_err(|e| format!("[{}] retrieve_only {qid}: {e}", bench.name))?;

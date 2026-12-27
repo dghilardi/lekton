@@ -31,6 +31,7 @@ use crate::rag::provider::LlmProvider;
 use crate::rag::query_rewriter::QueryRewriter;
 use crate::rag::reranker::Reranker;
 use crate::rag::vectorstore::{SourceKind, VectorSearchResult, VectorStore};
+use crate::search::attachment_search::AttachmentSearchService;
 use crate::search::client::SearchService;
 use crate::usage;
 use crate::usage::UsageKey;
@@ -104,6 +105,9 @@ pub struct ChatService {
     /// Optional Meilisearch service used for hybrid search (RRF). `None` when
     /// hybrid search is disabled or Meilisearch is not configured.
     search_service: Option<Arc<dyn SearchService>>,
+    /// Lexical search over attachment pages for the hybrid branch. `None` when
+    /// attachments are excluded from retrieval or not searchable.
+    attachment_search: Option<Arc<dyn AttachmentSearchService>>,
     /// Optional cross-encoder reranker applied after retrieval. `None` when
     /// both URL and Google project are empty.
     reranker: Option<Arc<dyn Reranker>>,
@@ -259,6 +263,7 @@ impl ChatService {
         embedding: Arc<dyn EmbeddingService>,
         vectorstore: Arc<dyn VectorStore>,
         search_service: Option<Arc<dyn SearchService>>,
+        attachment_search: Option<Arc<dyn AttachmentSearchService>>,
         reranker: Option<Arc<dyn Reranker>>,
         include_attachments: bool,
     ) -> Result<Self, AppError> {
@@ -346,6 +351,7 @@ impl ChatService {
             retrieval_candidate_limit: config.retrieval_candidate_limit,
             context_chunk_limit: config.context_chunk_limit,
             search_service: hybrid_search_service,
+            attachment_search: attachment_search.filter(|_| include_attachments),
             reranker,
             analyzer,
             hyde,
@@ -1188,7 +1194,7 @@ impl ChatService {
 
         // Vector retrieval and lexical document discovery run concurrently.
         // Lexical discovery independently resolves relevant, visible passages
-        // from its documents, even when global vector search missed them.
+        // from its documents and attachment pages, even when global vector search missed them.
         let vector_searches = all_vectors.iter().cloned().map(|vector| {
             self.vectorstore.search(
                 vector,
@@ -1201,12 +1207,12 @@ impl ChatService {
             if let Some(search) = hybrid {
                 super::hybrid::lexical_candidates(
                     search.as_ref(),
+                    self.attachment_search.as_deref(),
                     self.vectorstore.as_ref(),
                     &natural_queries,
                     &all_vectors,
                     allowed_levels.as_deref(),
                     include_draft,
-                    self.include_attachments,
                 )
                 .await
             } else {

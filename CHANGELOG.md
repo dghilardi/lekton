@@ -26,6 +26,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- With hybrid search on, chat also finds exact terms, such as part numbers and error codes, inside PDF and text attachments. Before, the keyword half of the search covered only pages. Nothing needs to be indexed again.
+
 - `POST /api/v1/rag/chat` starts its event stream before searching, so a proxy with a short timeout no longer cuts slow questions. A search that fails is now reported as an `error` event inside the stream instead of an HTTP error, and leaves an unfinished answer that can be regenerated. Refusals for the usage limits are still HTTP 429.
 
 - A chat question is answered even when the optional query rewriting fails. Query rewriting, query analysis and HyDE are now skipped if they take longer than 15 seconds. Before, an unhealthy model could hold an answer for up to 15 minutes at each step.

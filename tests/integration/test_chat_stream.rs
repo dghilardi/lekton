@@ -77,6 +77,7 @@ async fn a_turn_streams_before_retrieval_ends_and_frees_its_slot_when_stopped_or
         Arc::new(QdrantVectorStore::new("http://localhost:6334", "unused").unwrap()),
         None,
         None,
+        None,
         true,
     )
     .await

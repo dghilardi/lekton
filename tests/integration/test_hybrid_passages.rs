@@ -175,4 +175,27 @@ async fn lexical_document_passages_are_relevance_ranked_and_visibility_filtered_
     assert_eq!(attachment.source_kind, SourceKind::Attachment);
     assert_eq!(attachment.attachment_key.as_deref(), Some("manual.pdf"));
     assert_eq!(attachment.source_page, Some(2));
+
+    // Attachment passages are resolved by key and page under the same
+    // visibility.
+    let page = |page, levels| {
+        store.search_attachment_chunks(vec![1.0, 0.0], "manual.pdf", page, 3, levels)
+    };
+    for lookup in [
+        page(Some(2), Some(&public[..])),
+        page(None, Some(&public[..])),
+        page(Some(2), None),
+    ] {
+        let found = lookup.await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].point_id, point_id(603));
+    }
+    let private = ["private".to_string()];
+    for lookup in [
+        page(Some(3), Some(&public[..])),
+        page(Some(2), Some(&private[..])),
+        page(Some(2), Some(&[])),
+    ] {
+        assert!(lookup.await.unwrap().is_empty());
+    }
 }

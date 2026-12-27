@@ -948,6 +948,7 @@ async fn main() {
                             query_embedding,
                             vectorstore.clone(),
                             search_service.clone(),
+                            attachment_search_service.clone(),
                             reranker,
                             config.features.attachment_indexing,
                         )

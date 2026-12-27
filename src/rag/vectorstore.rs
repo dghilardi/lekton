@@ -171,6 +171,23 @@ pub trait VectorStore: Send + Sync {
         include_attachments: bool,
     ) -> Result<Vec<VectorSearchResult>, AppError>;
 
+    /// Select relevant passages from a lexically discovered attachment, ranked
+    /// by the supplied query vector and limited to `page` when it is known.
+    /// Must reapply visibility, like [`search_document_chunks`]. Defaults to
+    /// nothing, for stores that hold no attachments.
+    ///
+    /// [`search_document_chunks`]: Self::search_document_chunks
+    async fn search_attachment_chunks(
+        &self,
+        _vector: Vec<f32>,
+        _attachment_key: &str,
+        _page: Option<u32>,
+        _limit: usize,
+        _access_levels: Option<&[String]>,
+    ) -> Result<Vec<VectorSearchResult>, AppError> {
+        Ok(Vec::new())
+    }
+
     /// Return all chunks that belong to the given document section.
     async fn get_section_chunks(
         &self,
@@ -469,23 +486,25 @@ impl VectorStore for QdrantVectorStore {
             )));
         }
 
-        // Hybrid passage lookups search inside a single document. Without a
-        // payload index, such a selective filter can make HNSW return fewer
-        // passages than exist. Creating an existing index is a no-op.
-        if let Err(e) = self
-            .client
-            .create_field_index(CreateFieldIndexCollectionBuilder::new(
-                &self.collection,
-                "document_slug",
-                FieldType::Keyword,
-            ))
-            .await
-        {
-            tracing::warn!(
-                collection = %self.collection,
-                error = %e,
-                "could not create the document_slug payload index"
-            );
+        // Hybrid passage lookups search inside a single document or attachment.
+        // Without a payload index, such a selective filter can make HNSW return
+        // fewer passages than exist. Creating an existing index is a no-op.
+        for field in ["document_slug", "attachment_key"] {
+            if let Err(e) = self
+                .client
+                .create_field_index(CreateFieldIndexCollectionBuilder::new(
+                    &self.collection,
+                    field,
+                    FieldType::Keyword,
+                ))
+                .await
+            {
+                tracing::warn!(
+                    collection = %self.collection,
+                    error = %e,
+                    "could not create the {field} payload index"
+                );
+            }
         }
 
         Ok(())
@@ -735,6 +754,29 @@ impl VectorStore for QdrantVectorStore {
             Err(_) => return Ok(Vec::new()),
         };
         self.search_filtered(vector, limit, filter).await
+    }
+
+    async fn search_attachment_chunks(
+        &self,
+        vector: Vec<f32>,
+        attachment_key: &str,
+        page: Option<u32>,
+        limit: usize,
+        access_levels: Option<&[String]>,
+    ) -> Result<Vec<VectorSearchResult>, AppError> {
+        // Attachment chunks are never drafts.
+        let Ok(mut must) = Self::visibility_conditions(access_levels, false) else {
+            return Ok(Vec::new());
+        };
+        must.push(Condition::matches(
+            "attachment_key",
+            attachment_key.to_string(),
+        ));
+        if let Some(page) = page {
+            must.push(Condition::matches("source_page", i64::from(page)));
+        }
+        self.search_filtered(vector, limit, Filter::must(must))
+            .await
     }
 
     async fn get_section_chunks(

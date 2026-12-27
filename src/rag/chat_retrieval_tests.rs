@@ -3,7 +3,9 @@ use super::*;
 use crate::auth::models::AuthenticatedUser;
 use crate::config::{AppConfig, LlmStepConfig};
 use crate::rag::analyzer::Complexity;
+use crate::rag::service::AttachmentPage;
 use crate::rag::vectorstore::VectorPoint;
+use crate::search::attachment_search::AttachmentSearchHit;
 use crate::search::client::{SearchDocument, SearchHit};
 use async_trait::async_trait;
 use std::sync::Mutex;
@@ -47,6 +49,8 @@ struct TestStore {
     lexical_calls: LexicalCalls,
     lexical_failure: bool,
     lexical_hang: bool,
+    /// Passages of each `(attachment key, page)`.
+    pages: HashMap<(String, Option<u32>), Vec<VectorSearchResult>>,
 }
 #[async_trait]
 impl VectorStore for TestStore {
@@ -113,6 +117,18 @@ impl VectorStore for TestStore {
             .take(limit)
             .cloned()
             .collect())
+    }
+    async fn search_attachment_chunks(
+        &self,
+        _vector: Vec<f32>,
+        key: &str,
+        page: Option<u32>,
+        limit: usize,
+        levels: Option<&[String]>,
+    ) -> Result<Vec<VectorSearchResult>, AppError> {
+        assert!(levels.is_some_and(|levels| levels.iter().any(|l| l == "engineering")));
+        let passages = self.pages.get(&(key.into(), page)).cloned();
+        Ok(passages.into_iter().flatten().take(limit).collect())
     }
     async fn get_section_chunks(
         &self,
@@ -189,6 +205,61 @@ impl SearchService for TestSearch {
         } else {
             Ok(self.query_hits.get(query).unwrap_or(&self.hits).clone())
         }
+    }
+}
+/// Attachment index whose every search finds these pages.
+#[derive(Default)]
+struct TestAttachmentSearch {
+    pages: Vec<(String, Option<u32>)>,
+    fail: bool,
+    calls: std::sync::atomic::AtomicUsize,
+}
+#[async_trait]
+impl AttachmentSearchService for TestAttachmentSearch {
+    async fn index_pages(
+        &self,
+        _attachment_key: &str,
+        _filename: &str,
+        _document_slug: &str,
+        _document_title: &str,
+        _pages: &[AttachmentPage],
+        _access_levels: &[String],
+    ) -> Result<(), AppError> {
+        unreachable!("not used in retrieval-only tests")
+    }
+    async fn delete_attachment(&self, _attachment_key: &str) -> Result<(), AppError> {
+        unreachable!("not used in retrieval-only tests")
+    }
+    async fn update_reference(
+        &self,
+        _attachment_key: &str,
+        _document_slug: &str,
+        _document_title: &str,
+        _access_levels: &[String],
+    ) -> Result<(), AppError> {
+        unreachable!("not used in retrieval-only tests")
+    }
+    async fn search(
+        &self,
+        _query: &str,
+        _allowed_levels: Option<&[String]>,
+    ) -> Result<Vec<AttachmentSearchHit>, AppError> {
+        unreachable!("retrieval only discovers pages")
+    }
+    async fn discover(
+        &self,
+        _query: &str,
+        levels: Option<&[String]>,
+    ) -> Result<Vec<(String, Option<u32>)>, AppError> {
+        assert!(levels.is_some_and(|levels| levels.iter().any(|l| l == "engineering")));
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.fail {
+            return Err(AppError::Internal("mock attachment index down".into()));
+        }
+        Ok(self.pages.clone())
+    }
+    async fn configure_index(&self) -> Result<(), AppError> {
+        unreachable!("not used in retrieval-only tests")
     }
 }
 #[derive(Default)]
@@ -289,6 +360,7 @@ fn store(lists: Vec<Vec<VectorSearchResult>>, expected_limit: usize) -> TestStor
         lexical_calls: Default::default(),
         lexical_failure: false,
         lexical_hang: false,
+        pages: HashMap::new(),
     }
 }
 async fn service(
@@ -305,6 +377,7 @@ async fn service(
         embedding,
         Arc::new(store),
         search,
+        None,
         reranker,
         attachments,
     )
@@ -737,6 +810,119 @@ fn hit(slug: &str) -> SearchHit {
     }
 }
 
+fn page_passage(id: &str, key: &str, page: Option<u32>) -> VectorSearchResult {
+    VectorSearchResult {
+        source_page: page,
+        ..attached_copy(id, key, &format!("{key} passage {id}"), 0.1)
+    }
+}
+
+#[tokio::test]
+async fn attachment_pages_found_by_lexical_search_reach_the_context() {
+    let mut config = config();
+    config.hybrid_search_enabled = true;
+    for (attachments, index_down) in [(true, false), (true, true), (false, false)] {
+        let search = Arc::new(TestSearch {
+            hits: vec![hit("lexical-only")],
+            ..Default::default()
+        });
+        let attachment_search = Arc::new(TestAttachmentSearch {
+            pages: vec![("manual.pdf".into(), Some(7)), ("notes.txt".into(), None)],
+            fail: index_down,
+            ..Default::default()
+        });
+        let mut backend = store(vec![(0..80).map(chunk).collect()], 15);
+        let mut lexical = chunk(99);
+        lexical.document_slug = "lexical-only".into();
+        backend.lexical.insert("lexical-only".into(), vec![lexical]);
+        backend.pages.insert(
+            ("manual.pdf".into(), Some(7)),
+            vec![
+                page_passage("pdf-7", "manual.pdf", Some(7)),
+                // A backend that ignores the filters is not trusted.
+                page_passage("pdf-8", "manual.pdf", Some(8)),
+                page_passage("other", "secret.pdf", Some(7)),
+            ],
+        );
+        backend.pages.insert(
+            ("notes.txt".into(), None),
+            vec![page_passage("txt", "notes.txt", None)],
+        );
+        let chat = ChatService::from_rag_config(
+            &config,
+            Arc::new(MockRepo::new()),
+            Arc::<RecordingEmbedding>::default(),
+            Arc::new(backend),
+            Some(search),
+            Some(attachment_search.clone()),
+            None,
+            attachments,
+        )
+        .await
+        .unwrap();
+        let result = retrieve(&chat, RetrievalMode::Full).await;
+
+        let found: Vec<_> = result
+            .pre_rerank
+            .iter()
+            .filter(|c| c.source_kind == SourceKind::Attachment)
+            .map(|c| c.point_id.as_str())
+            .collect();
+        let expected: &[&str] = if attachments && !index_down {
+            &["pdf-7", "txt"]
+        } else {
+            &[]
+        };
+        assert_eq!(found, expected);
+        assert_eq!(
+            attachment_search
+                .calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            usize::from(attachments),
+            "the attachment index is not queried when attachments are excluded"
+        );
+        // Documents keep their place either way.
+        assert_eq!(ids(&result.pre_rerank[..2]), ["p0", "p99"]);
+        if !found.is_empty() {
+            assert!(ids(&result.post_rerank).contains(&"pdf-7"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn attachment_page_lookups_are_bounded_and_alternate_with_documents() {
+    let search = TestSearch {
+        hits: (0..20).map(|i| hit(&format!("doc-{i}"))).collect(),
+        ..Default::default()
+    };
+    let attachment_search = TestAttachmentSearch {
+        pages: (0..20).map(|i| ("manual.pdf".into(), Some(i))).collect(),
+        ..Default::default()
+    };
+    let mut backend = store(vec![], 0);
+    for i in 0..20 {
+        backend.lexical.insert(format!("doc-{i}"), vec![chunk(i)]);
+        backend.pages.insert(
+            ("manual.pdf".into(), Some(i as u32)),
+            vec![page_passage(&format!("a{i}"), "manual.pdf", Some(i as u32))],
+        );
+    }
+    let candidates = super::super::hybrid::lexical_candidates(
+        &search,
+        Some(&attachment_search),
+        &backend,
+        &["question".into()],
+        &[vec![0.0]],
+        Some(&user().document_visibility().0.unwrap()),
+        false,
+    )
+    .await;
+    assert_eq!(
+        ids(&candidates),
+        ["p0", "a0", "p1", "a1", "p2", "a2", "p3", "a3", "p4", "p5", "p6", "p7"]
+    );
+}
+
 #[test]
 fn natural_query_fanout_is_bounded_deduplicated_and_keeps_identifiers() {
     let original = "TP-200 POST /api/v1/devices ERR_DEVICE_42";
@@ -779,11 +965,11 @@ async fn lexical_queries_preserve_identifiers_and_document_passage_work_is_bound
     }
     let candidates = super::super::hybrid::lexical_candidates(
         search.as_ref(),
+        None,
         &backend,
         &queries,
         &vec![vec![0.0]; queries.len()],
         Some(&user().document_visibility().0.unwrap()),
-        false,
         false,
     )
     .await;
@@ -1314,6 +1500,7 @@ async fn a_turn_gives_the_model_and_the_reader_the_reranked_passages_in_order() 
             Arc::new(repo),
             Arc::<RecordingEmbedding>::default(),
             Arc::new(store(vec![(0..4).map(chunk).collect()], 50)),
+            None,
             None,
             Some(Arc::new(RecordingReranker {
                 promote: "p3".into(),

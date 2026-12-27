@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 
 - `--lekton-code-scheme: dark` now switches the syntax colours in the light theme too, so a theme with dark code blocks stays readable. Browsers without `light-dark()` (before Chrome 123, Firefox 120 and Safari 17.5) show code in a single colour.
 - Long schema names wrap inside their Schema Registry card instead of covering the next one.
+- Document and section pages no longer scroll sideways because of the hidden tooltips of the copy buttons.
 
 ### Security
 

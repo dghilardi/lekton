@@ -1,0 +1,107 @@
+name: RAG Regression
+
+# Retrieval quality on the public suite in eval/, against eval/baseline/.
+# Runs only when something that can change it does: it needs a real embedding
+# model, which takes a few minutes.
+on:
+  push:
+    branches: [main]
+    paths:
+      - eval/**
+      - src/rag/**
+      - src/search/**
+      - src/bin/rag_bench.rs
+      - .github/workflows/rag-regression.yml
+  pull_request:
+    branches: [main]
+    paths:
+      - eval/**
+      - src/rag/**
+      - src/search/**
+      - src/bin/rag_bench.rs
+      - .github/workflows/rag-regression.yml
+
+concurrency:
+  group: rag-regression-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  retrieval:
+    runs-on: ubuntu-latest
+
+    services:
+      qdrant:
+        image: qdrant/qdrant:v1.19.1
+        ports:
+          - 6334:6334
+
+      meilisearch:
+        image: getmeili/meilisearch:v1.54.3
+        ports:
+          - 7700:7700
+        env:
+          MEILI_NO_ANALYTICS: "true"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Install libpdfium
+        uses: ./.github/actions/install-pdfium
+
+      - name: Build rag-bench
+        run: cargo build --features rag-tools --bin rag-bench --locked
+
+      # The release archive and not the image, which is over 3 GB: most of both
+      # is GPU libraries, left out here.
+      - name: Start the embedding model
+        env:
+          OLLAMA_RELEASE: v0.40.26
+          OLLAMA_SHA256: af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP"
+          gh release download "$OLLAMA_RELEASE" --repo ollama/ollama \
+            --pattern ollama-linux-amd64.tar.zst --output ollama.tar.zst
+          echo "${OLLAMA_SHA256}  ollama.tar.zst" | sha256sum -c -
+          mkdir ollama
+          tar --zstd -xf ollama.tar.zst -C ollama --exclude='*cuda*' --exclude='*vulkan*'
+          rm ollama.tar.zst
+          nohup ollama/bin/ollama serve > ollama.log 2>&1 &
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://localhost:11434/api/version
+          ollama/bin/ollama pull embeddinggemma:300m
+
+      # The first 3 results: among the first 10 a good model finds almost
+      # everything in so few pages, and a worse pipeline scores the same.
+      - name: Compare with the baseline
+        run: |
+          target/debug/rag-bench --bench-dir eval --only hybrid-multilingual --top-k 3 \
+            --baseline eval/baseline
+
+      - name: Show the report
+        if: ${{ !cancelled() }}
+        run: cat eval/reports/comparative.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: rag-reports
+          path: eval/reports/

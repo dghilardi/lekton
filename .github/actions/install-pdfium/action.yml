@@ -1,0 +1,29 @@
+name: Install libpdfium
+description: The library that reads PDF attachments, for the steps that follow
+
+runs:
+  using: composite
+  steps:
+    # Same libpdfium as the Dockerfile; keep the release and checksum in sync.
+    - name: Download and unpack libpdfium
+      shell: bash
+      env:
+        PDFIUM_RELEASE: "8125"
+        PDFIUM_SHA256: e1c3ce6e270cb5e0c20816b379ad9f2c1309972697c505f508de92bf5e7d6659
+        # gh fetches the asset through the authenticated release-asset API.
+        # The anonymous download URL has failed with 504 for every attempt
+        # while that API kept serving the same file.
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        # Five attempts with exponential backoff (1, 2, 4, 8 s between them).
+        for attempt in 1 2 3 4 5; do
+          gh release download "chromium/${PDFIUM_RELEASE}" --repo bblanchon/pdfium-binaries \
+            --pattern pdfium-linux-x64.tgz --output "$RUNNER_TEMP/pdfium.tgz" --clobber && break
+          [ "$attempt" -eq 5 ] && exit 1
+          sleep $((2 ** (attempt - 1)))
+        done
+        echo "${PDFIUM_SHA256}  $RUNNER_TEMP/pdfium.tgz" | sha256sum -c -
+        mkdir -p "$RUNNER_TEMP/pdfium"
+        tar -xzf "$RUNNER_TEMP/pdfium.tgz" -C "$RUNNER_TEMP/pdfium" lib/libpdfium.so
+        echo "LD_LIBRARY_PATH=$RUNNER_TEMP/pdfium/lib" >> "$GITHUB_ENV"
+        echo "LEKTON_REQUIRE_PDFIUM=1" >> "$GITHUB_ENV"

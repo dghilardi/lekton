@@ -1,0 +1,27 @@
+{
+  "config_name": "hybrid-multilingual",
+  "description": "Vector + Meilisearch RRF · chunk=256/64 · multilingual embeddings",
+  "collection": "lekton_bench_hybrid_multilingual",
+  "profile": "chat",
+  "top_k": 3,
+  "doc_count": 27,
+  "attachment_count": 3,
+  "aggregate_pre": {
+    "recall_at_k": 0.9396135265700485,
+    "mrr": 0.9396135265700485,
+    "ndcg_at_k": 0.908426094461221
+  },
+  "aggregate_post": {
+    "recall_at_k": 0.9396135265700485,
+    "mrr": 0.9396135265700485,
+    "ndcg_at_k": 0.908426094461221
+  },
+  "aggregate_context": {
+    "recall_at_k": 0.9396135265700485,
+    "mrr": 0.9396135265700485,
+    "ndcg_at_k": 0.908426094461221
+  },
+  "mean_context_chars": 4061,
+  "unanswerable_queries": 12,
+  "false_positive_rate": 1.0
+}

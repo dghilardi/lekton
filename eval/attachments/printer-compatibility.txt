@@ -1,0 +1,22 @@
+AURORA LOGISTICS - LABEL PRINTER COMPATIBILITY LIST
+Last review: October 2026
+
+Tested and supported
+  Tavira T420     203 dpi   firmware 6.2 or later
+  Tavira T430     300 dpi   firmware 6.2 or later
+  Ostro ZX-10     300 dpi   firmware 3.18 or later
+  Ostro ZX-10R    300 dpi   firmware 3.18 or later, ribbon only
+
+Supported with limits
+  Tavira M200     203 dpi   portable, labels up to 80 mm wide
+  Kestrel K5      203 dpi   set LABEL_FORMAT=pdf, it does not read ZPL
+
+Not supported
+  Kestrel K3      drops the last line of the barcode
+  Any inkjet printer: the ink smudges in the cold
+
+Notes
+  The Ostro ZX-10 with firmware 3.16 prints a blank label after each job.
+  Update it before you connect it to a station.
+  Direct thermal labels fade after about 6 months. For parcels stored longer
+  use a ribbon printer.

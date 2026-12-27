@@ -3,11 +3,13 @@
 //! For each config file in `<bench-dir>/configs/`, this tool:
 //! 1. Creates a fresh, isolated Qdrant collection, and a Meilisearch index
 //!    when the config enables hybrid search.
-//! 2. Ingests every Markdown document from `<bench-dir>/docs/`.
+//! 2. Ingests every page of `<bench-dir>/docs/` and every file of
+//!    `<bench-dir>/attachments/`.
 //! 3. Runs all queries from the queries JSONL file.
 //! 4. Writes a per-config JSON report to `<output-dir>/<config-name>.json`.
 //! 5. After all configs, writes a comparative Markdown report.
-//! 6. Drops the ephemeral collections and indexes (unless `--keep-collections`
+//! 6. With `--baseline`, fails if a config is worse than in an earlier run.
+//! 7. Drops the ephemeral collections and indexes (unless `--keep-collections`
 //!    is set).
 //!
 //! # Usage
@@ -45,7 +47,8 @@
 //! Each `.md` file in the `docs/` directory becomes a document.
 //! The slug is derived from the filename (without extension).
 //! The title is taken from the first `# Heading` in the file, or falls back
-//! to the slug with hyphens replaced by spaces.
+//! to the slug with hyphens replaced by spaces. Access level, draft state, tags,
+//! source and release can be given in TOML between two `+++` lines at the start.
 
 #[cfg(not(feature = "ssr"))]
 fn main() {
@@ -74,13 +77,17 @@ mod ssr {
     use serde::{Deserialize, Serialize};
 
     use lekton::config::{ChatStepConfig, LlmConfig, LlmStepConfig, RagConfig};
-    use lekton::db::models::Document;
+    use lekton::error::AppError;
     use lekton::rag::eval::{
-        read_queries, Aggregate, EvalQuery, Metrics, QueryReport, RagEvalContext,
+        read_queries, Aggregate, EvalQuery, Metrics, Profile, QueryReport, RagEvalContext,
     };
-    use lekton::rag::service::{DefaultRagService, RagService};
+    use lekton::rag::eval_corpus::Corpus;
+    use lekton::rag::service::DefaultRagService;
     use lekton::rag::vectorstore::{QdrantVectorStore, VectorStore};
-    use lekton::search::client::{build_search_document, MeilisearchService, SearchService};
+    use lekton::search::attachment_search::{
+        AttachmentSearchService, MeilisearchAttachmentService,
+    };
+    use lekton::search::client::{MeilisearchService, SearchService};
 
     // ── CLI ───────────────────────────────────────────────────────────────────
 
@@ -113,6 +120,15 @@ mod ssr {
         /// run (useful for debugging).
         #[arg(long)]
         keep_collections: bool,
+
+        /// What to evaluate: a chat turn, or the MCP tool `search_documents`.
+        #[arg(long, value_enum, default_value_t = Profile::Chat)]
+        profile: Profile,
+
+        /// Directory with the reports of an earlier run. Fails when an average
+        /// is lower than there.
+        #[arg(long)]
+        baseline: Option<PathBuf>,
 
         /// Run only the named config(s), comma-separated. Defaults to all configs.
         #[arg(long, value_delimiter = ',')]
@@ -184,6 +200,29 @@ mod ssr {
         analyzer: Option<LlmStepConfig>,
         #[serde(default)]
         hyde: Option<LlmStepConfig>,
+        #[serde(default)]
+        rewriter: Option<LlmStepConfig>,
+    }
+
+    /// The search indexes filled for one config.
+    #[derive(Clone)]
+    struct SearchIndexes {
+        pages: Arc<MeilisearchService>,
+        attachments: Arc<MeilisearchAttachmentService>,
+    }
+
+    impl SearchIndexes {
+        async fn delete(&self) -> Result<(), AppError> {
+            self.pages.delete_index().await?;
+            self.attachments.delete_index().await
+        }
+
+        /// Start from empty indexes, whatever an interrupted run left.
+        async fn reset(&self) -> Result<(), AppError> {
+            self.delete().await?;
+            self.pages.configure_index().await?;
+            self.attachments.configure_index().await
+        }
     }
 
     fn default_chunk_size() -> u32 {
@@ -216,18 +255,24 @@ mod ssr {
                 .unwrap_or_else(|| self.default_index_name())
         }
 
-        /// The Meilisearch index of this config, when it searches one. Never
-        /// named by the config: the run deletes it.
-        fn search_index(&self) -> Result<Option<Arc<MeilisearchService>>, String> {
+        /// The Meilisearch indexes of this config, when it searches them. Never
+        /// named by the config: the run deletes them.
+        fn search_indexes(&self) -> Result<Option<SearchIndexes>, String> {
             if !self.hybrid_search_enabled {
                 return Ok(None);
             }
-            let api_key = Some(self.meilisearch_api_key.as_str()).filter(|key| !key.is_empty());
-            let service = MeilisearchService::new(&self.meilisearch_url, api_key)
-                .map_err(|e| format!("[{}] failed to build Meilisearch client: {e}", self.name))?;
-            Ok(Some(Arc::new(
-                service.with_index_name(self.default_index_name()),
-            )))
+            let key = Some(self.meilisearch_api_key.as_str()).filter(|key| !key.is_empty());
+            let failed = |e| format!("[{}] failed to build Meilisearch client: {e}", self.name);
+            let pages = MeilisearchService::new(&self.meilisearch_url, key)
+                .map_err(failed)?
+                .with_index_name(self.default_index_name());
+            let attachments = MeilisearchAttachmentService::new(&self.meilisearch_url, key)
+                .map_err(failed)?
+                .with_index_name(format!("{}_attachments", self.default_index_name()));
+            Ok(Some(SearchIndexes {
+                pages: Arc::new(pages),
+                attachments: Arc::new(attachments),
+            }))
         }
 
         /// Reject obviously broken configs early with an actionable message.
@@ -314,90 +359,11 @@ mod ssr {
                 },
                 analyzer: self.analyzer.clone(),
                 hyde: self.hyde.clone(),
-                rewriter: None,
+                rewriter: self.rewriter.clone(),
                 vlm: None,
                 attachment_page_text_threshold: 100,
             }
         }
-    }
-
-    // ── Document loading ──────────────────────────────────────────────────────
-
-    struct BenchDoc {
-        slug: String,
-        title: String,
-        content: String,
-    }
-
-    impl BenchDoc {
-        /// The document as the portal stores it, for the search index.
-        fn to_document(&self) -> Document {
-            Document {
-                slug: self.slug.clone(),
-                title: self.title.clone(),
-                summary: None,
-                s3_key: String::new(),
-                access_level: "public".into(),
-                is_draft: false,
-                service_owner: String::new(),
-                last_updated: Utc::now(),
-                tags: vec![],
-                links_out: vec![],
-                backlinks: vec![],
-                parent_slug: None,
-                order: 0,
-                is_hidden: false,
-                content_hash: None,
-                metadata_hash: None,
-                is_archived: false,
-                source_path: None,
-                source_id: None,
-                release: None,
-                is_latest: true,
-                needs_reindex: false,
-                skip_rag: false,
-            }
-        }
-    }
-
-    fn load_docs(docs_dir: &Path) -> Result<Vec<BenchDoc>, String> {
-        let mut docs = Vec::new();
-        let entries = fs::read_dir(docs_dir)
-            .map_err(|e| format!("cannot read docs dir {}: {e}", docs_dir.display()))?;
-
-        for entry in entries {
-            let entry = entry.map_err(|e| format!("directory entry error: {e}"))?;
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("md") {
-                continue;
-            }
-            let slug = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .ok_or_else(|| format!("invalid filename: {}", path.display()))?
-                .to_string();
-            let content = fs::read_to_string(&path)
-                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-            let title = extract_title(&content).unwrap_or_else(|| slug.replace('-', " "));
-            docs.push(BenchDoc {
-                slug,
-                title,
-                content,
-            });
-        }
-
-        if docs.is_empty() {
-            return Err(format!("no .md files found in {}", docs_dir.display()));
-        }
-        docs.sort_by(|a, b| a.slug.cmp(&b.slug));
-        Ok(docs)
-    }
-
-    fn extract_title(content: &str) -> Option<String> {
-        content
-            .lines()
-            .find(|l| l.starts_with("# "))
-            .map(|l| l.trim_start_matches("# ").trim().to_string())
     }
 
     // ── Report types ──────────────────────────────────────────────────────────
@@ -407,9 +373,20 @@ mod ssr {
         config_name: String,
         description: String,
         collection: String,
+        profile: Profile,
         top_k: usize,
         doc_count: usize,
+        attachment_count: usize,
         queries: Vec<QueryReport>,
+        #[serde(flatten)]
+        aggregate: Aggregate,
+    }
+
+    /// What `--baseline` needs of an earlier [`ConfigReport`].
+    #[derive(Deserialize)]
+    struct BaselineReport {
+        profile: Profile,
+        top_k: usize,
         #[serde(flatten)]
         aggregate: Aggregate,
     }
@@ -422,10 +399,11 @@ mod ssr {
     async fn run_config_inner(
         bench: &BenchConfig,
         vectorstore: &QdrantVectorStore,
-        search: Option<Arc<MeilisearchService>>,
-        docs: &[BenchDoc],
+        search: Option<SearchIndexes>,
+        corpus: &Corpus,
         queries: &[EvalQuery],
         top_k: usize,
+        profile: Profile,
     ) -> Result<ConfigReport, String> {
         let rag_config = bench.to_rag_config();
         let collection = bench.collection_name();
@@ -442,48 +420,40 @@ mod ssr {
             .map_err(|e| format!("[{}] ensure_collection: {e}", bench.name))?;
         if let Some(search) = &search {
             search
-                .delete_index()
+                .reset()
                 .await
-                .map_err(|e| format!("[{}] delete_index: {e}", bench.name))?;
-            search
-                .configure_index()
-                .await
-                .map_err(|e| format!("[{}] configure_index: {e}", bench.name))?;
+                .map_err(|e| format!("[{}] Meilisearch indexes: {e}", bench.name))?;
         }
 
-        // Ingest all documents. Benchmark uses a fixed access_level/is_draft/tags
-        // because the eval treats every doc as part of the corpus regardless of
-        // production metadata; this keeps recall numbers comparable across configs.
-        eprintln!("[{}] ingesting {} documents…", bench.name, docs.len());
+        eprintln!(
+            "[{}] ingesting {} pages and {} attachments…",
+            bench.name,
+            corpus.page_count(),
+            corpus.attachment_count()
+        );
         let rag_service = DefaultRagService::from_rag_config(&rag_config)
             .await
             .map_err(|e| format!("[{}] DefaultRagService init: {e}", bench.name))?;
-
-        for doc in docs {
-            rag_service
-                .index_document(
-                    &doc.slug,
-                    &doc.title,
-                    &doc.content,
-                    "public",
-                    false,
-                    &[],
-                    None,
-                    None,
-                )
-                .await
-                .map_err(|e| format!("[{}] index_document '{}': {e}", bench.name, doc.slug))?;
-            if let Some(search) = &search {
-                search
-                    .index_document(&build_search_document(&doc.to_document(), &doc.content))
-                    .await
-                    .map_err(|e| format!("[{}] Meilisearch '{}': {e}", bench.name, doc.slug))?;
-            }
-        }
+        let indexes = search.as_ref().map(|indexes| {
+            (
+                indexes.pages.as_ref() as &dyn SearchService,
+                indexes.attachments.as_ref() as &dyn AttachmentSearchService,
+            )
+        });
+        corpus
+            .ingest(&rag_service, indexes)
+            .await
+            .map_err(|e| format!("[{}] {e}", bench.name))?;
         eprintln!("[{}] ingest complete", bench.name);
 
-        let search = search.map(|service| service as Arc<dyn SearchService>);
-        let ctx = RagEvalContext::from_rag_config(&rag_config, search, None)
+        let (pages, attachments) = match search {
+            Some(indexes) => (
+                Some(indexes.pages as Arc<dyn SearchService>),
+                Some(indexes.attachments as Arc<dyn AttachmentSearchService>),
+            ),
+            None => (None, None),
+        };
+        let ctx = RagEvalContext::from_rag_config(&rag_config, pages, attachments)
             .await
             .map_err(|e| format!("[{}] RagEvalContext init: {e}", bench.name))?;
 
@@ -491,9 +461,15 @@ mod ssr {
         for (idx, q) in queries.iter().enumerate() {
             let qid = q.id.clone().unwrap_or_else(|| format!("Q{:03}", idx + 1));
             let report = ctx
-                .evaluate(qid.clone(), q, top_k)
+                .evaluate(qid.clone(), q, top_k, profile)
                 .await
                 .map_err(|e| format!("[{}] evaluate {qid}: {e}", bench.name))?;
+            if let Some(source) = corpus.leaked_source(&q.reader(), &report) {
+                return Err(format!(
+                    "[{}] {qid} returned '{source}', which its reader cannot see",
+                    bench.name
+                ));
+            }
             query_reports.push(report);
         }
 
@@ -501,8 +477,10 @@ mod ssr {
             config_name: bench.name.clone(),
             description: bench.description.clone(),
             collection,
+            profile,
             top_k,
-            doc_count: docs.len(),
+            doc_count: corpus.page_count(),
+            attachment_count: corpus.attachment_count(),
             aggregate: Aggregate::of(&query_reports),
             queries: query_reports,
         })
@@ -512,12 +490,12 @@ mod ssr {
     /// dropped on the way out — even when ingest or retrieval fails partway through.
     async fn run_config(
         bench: &BenchConfig,
-        docs: &[BenchDoc],
+        corpus: &Corpus,
         queries: &[EvalQuery],
-        top_k: usize,
-        keep_collections: bool,
+        args: &Args,
     ) -> Result<ConfigReport, String> {
         bench.validate()?;
+        let top_k = args.top_k;
         if top_k > bench.context_chunk_limit {
             eprintln!(
                 "[{}] warning: --top-k {} exceeds context_chunk_limit {}; post-rerank metrics are limited by the final context budget. Use a smaller --top-k or raise context_chunk_limit for comparable pre/post metrics.",
@@ -529,12 +507,20 @@ mod ssr {
         let vectorstore = QdrantVectorStore::new(&bench.qdrant_url, &collection)
             .map_err(|e| format!("[{}] failed to build Qdrant client: {e}", bench.name))?;
 
-        let search = bench.search_index()?;
+        let search = bench.search_indexes()?;
 
-        let result =
-            run_config_inner(bench, &vectorstore, search.clone(), docs, queries, top_k).await;
+        let result = run_config_inner(
+            bench,
+            &vectorstore,
+            search.clone(),
+            corpus,
+            queries,
+            top_k,
+            args.profile,
+        )
+        .await;
 
-        if !keep_collections {
+        if !args.keep_collections {
             // Best-effort cleanup: never override the original error if we have one,
             // but warn on cleanup failure so leaked collections are visible.
             if let Err(e) = vectorstore.delete_collection().await {
@@ -546,7 +532,7 @@ mod ssr {
                 eprintln!("[{}] dropped collection '{collection}'", bench.name);
             }
             if let Some(search) = search {
-                if let Err(e) = search.delete_index().await {
+                if let Err(e) = search.delete().await {
                     eprintln!(
                         "[{}] cleanup warning (search index may leak): {e}",
                         bench.name
@@ -572,8 +558,10 @@ mod ssr {
         md.push_str("# RAG Benchmark — Comparative Report\n\n");
         md.push_str(&format!("Run at: {run_at}  \n"));
         md.push_str(&format!(
-            "Documents: {}  |  Queries: {}  |  Top-k: {top_k}\n\n",
+            "Profile: {}  |  Pages: {}  |  Attachments: {}  |  Queries: {}  |  Top-k: {top_k}\n\n",
+            reports.first().map_or("", |r| r.profile.name()),
             reports.first().map(|r| r.doc_count).unwrap_or(0),
+            reports.first().map(|r| r.attachment_count).unwrap_or(0),
             reports.first().map(|r| r.queries.len()).unwrap_or(0),
         ));
 
@@ -630,6 +618,18 @@ mod ssr {
         }
         md.push('\n');
 
+        // Kept apart: an unanswerable query has nothing to recall.
+        md.push_str("## Unanswerable Queries\n\n");
+        md.push_str("| Config | Queries | False positive rate |\n");
+        md.push_str("|--------|---------|---------------------|\n");
+        for r in reports {
+            md.push_str(&format!(
+                "| `{}` | {} | {:.3} |\n",
+                r.config_name, r.aggregate.unanswerable_queries, r.aggregate.false_positive_rate,
+            ));
+        }
+        md.push('\n');
+
         // Per-config, per-query detail.
         md.push_str("## Per-Query Detail\n\n");
         for r in reports {
@@ -643,7 +643,7 @@ mod ssr {
             md.push_str(
                 "|-----|-------|----------|---------|----------|----------|----------|----------|\n",
             );
-            for q in &r.queries {
+            for q in r.queries.iter().filter(|q| !q.unanswerable) {
                 let query_short = truncate_chars(&q.query, 60);
                 md.push_str(&format!(
                     "| {} | {} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} |\n",
@@ -668,6 +668,34 @@ mod ssr {
         })?;
         eprintln!("rag-bench: comparative report → {}", path.display());
         Ok(())
+    }
+
+    /// Fail when a config is worse than in the report of an earlier run.
+    fn compare_with_baseline(baseline: &Path, reports: &[ConfigReport]) -> Result<(), String> {
+        let mut worse = Vec::new();
+        for report in reports {
+            let path = baseline.join(format!("{}.json", report.config_name));
+            let text = fs::read_to_string(&path)
+                .map_err(|e| format!("cannot read the baseline {}: {e}", path.display()))?;
+            let before: BaselineReport = serde_json::from_str(&text)
+                .map_err(|e| format!("parse error in {}: {e}", path.display()))?;
+            if (before.profile, before.top_k) != (report.profile, report.top_k) {
+                return Err(format!(
+                    "{} is for --profile {} --top-k {}",
+                    path.display(),
+                    before.profile.name(),
+                    before.top_k
+                ));
+            }
+            for change in report.aggregate.regressions(&before.aggregate) {
+                worse.push(format!("[{}] {change}", report.config_name));
+            }
+        }
+        if worse.is_empty() {
+            println!("no regression against {}", baseline.display());
+            return Ok(());
+        }
+        Err(format!("worse than the baseline:\n{}", worse.join("\n")))
     }
 
     fn truncate_chars(value: &str, max_chars: usize) -> String {
@@ -699,7 +727,6 @@ mod ssr {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let configs_dir = args.bench_dir.join("configs");
-        let docs_dir = args.bench_dir.join("docs");
         let queries_path = args
             .queries
             .clone()
@@ -741,14 +768,18 @@ mod ssr {
             return Err("no configs to run (check --only filter)".into());
         }
 
-        // Load docs and queries.
-        let docs = load_docs(&docs_dir)?;
-        let queries = read_queries(&queries_path)?;
+        // Load the corpus and the queries.
+        let corpus = Corpus::load(&args.bench_dir)?;
+        let mut queries = read_queries(&queries_path)?;
+        if args.profile == Profile::Mcp {
+            // An agent writes complete questions, not follow-ups.
+            queries.retain(|q| q.history.is_empty());
+        }
 
         eprintln!(
-            "rag-bench: {} config(s), {} doc(s), {} quer(ies), top-k={}",
+            "rag-bench: {} config(s), {} page(s), {} quer(ies), top-k={}",
             configs.len(),
-            docs.len(),
+            corpus.page_count(),
             queries.len(),
             args.top_k
         );
@@ -761,8 +792,7 @@ mod ssr {
 
         for bench in &configs {
             eprintln!("\n=== config: {} ===", bench.name);
-            let report =
-                run_config(bench, &docs, &queries, args.top_k, args.keep_collections).await?;
+            let report = run_config(bench, &corpus, &queries, &args).await?;
 
             // Print aggregate to stdout.
             let line = |m: &Metrics| {
@@ -793,6 +823,9 @@ mod ssr {
         write_comparative_report(&output_dir, &all_reports, args.top_k, &run_at)?;
 
         eprintln!("\nrag-bench: done — reports in {}", output_dir.display());
-        Ok(())
+        match &args.baseline {
+            Some(baseline) => compare_with_baseline(baseline, &all_reports),
+            None => Ok(()),
+        }
     }
 }

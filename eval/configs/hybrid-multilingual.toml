@@ -1,0 +1,25 @@
+# Hybrid retrieval with a multilingual embedding model.
+#
+# The pages and questions in this directory are in English and Italian, which
+# `nomic-embed-text` does not cover. This is the config that CI compares with
+# `eval/baseline/`, so change it together with the baseline.
+
+name        = "hybrid-multilingual"
+description = "Vector + Meilisearch RRF · chunk=256/64 · multilingual embeddings"
+
+qdrant_url = "http://localhost:6334"
+
+embedding_url        = "http://localhost:11434/v1"
+embedding_model      = "embeddinggemma:300m"
+embedding_dimensions = 768
+embedding_api_key    = ""
+
+chunk_size_tokens    = 256
+chunk_overlap_tokens = 64
+
+hybrid_search_enabled = true
+meilisearch_url       = "http://localhost:7700"
+meilisearch_api_key   = ""
+
+expand_to_parent = false
+reranker_url     = ""

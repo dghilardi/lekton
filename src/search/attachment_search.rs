@@ -17,8 +17,8 @@ use crate::error::AppError;
 use crate::rag::service::AttachmentPage;
 #[cfg(feature = "ssr")]
 use crate::search::client::{
-    apply_settings, formatted_field, preview_or_body_snippet, wait_for_task, HIGHLIGHT_END,
-    HIGHLIGHT_START, SNIPPET_WORDS,
+    apply_settings, delete_index, formatted_field, preview_or_body_snippet, wait_for_task,
+    HIGHLIGHT_END, HIGHLIGHT_START, SNIPPET_WORDS,
 };
 #[cfg(feature = "ssr")]
 use async_trait::async_trait;
@@ -275,6 +275,11 @@ impl MeilisearchAttachmentService {
     pub fn with_index_name(mut self, name: impl Into<String>) -> Self {
         self.index_name = name.into();
         self
+    }
+
+    /// Drop the whole index, if it exists.
+    pub async fn delete_index(&self) -> Result<(), AppError> {
+        delete_index(&self.client, self.index()).await
     }
 
     fn index(&self) -> meilisearch_sdk::indexes::Index {

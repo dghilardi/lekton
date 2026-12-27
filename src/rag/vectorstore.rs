@@ -98,6 +98,8 @@ pub struct VectorSearchResult {
     /// Relevance score from the reranker (`None` when none ranked this hit).
     /// Its scale depends on the provider, so never compare it with `score`.
     pub rerank_score: Option<f32>,
+    /// Reciprocal rank fusion score, when more than one ranking was fused.
+    pub fusion_score: Option<f32>,
     /// Whether this hit comes from a document body or an attachment.
     pub source_kind: SourceKind,
     /// Asset key of the originating attachment (`None` for document hits).
@@ -421,6 +423,7 @@ impl QdrantVectorStore {
                     section_anchor,
                     score: scored.score,
                     rerank_score: None,
+                    fusion_score: None,
                     source_kind,
                     attachment_key,
                     source_page,

@@ -41,7 +41,9 @@ mod ssr {
     use serde::Serialize;
 
     use lekton::config::AppConfig;
-    use lekton::rag::eval::{read_queries, Aggregate, Metrics, QueryReport, RagEvalContext};
+    use lekton::rag::eval::{
+        read_queries, Aggregate, Metrics, Profile, QueryReport, RagEvalContext,
+    };
 
     #[derive(Parser)]
     #[command(
@@ -59,6 +61,10 @@ mod ssr {
         #[arg(short = 'k', long, default_value_t = 10, value_parser = parse_top_k)]
         top_k: usize,
 
+        /// What to evaluate: a chat turn, or the MCP tool `search_documents`.
+        #[arg(long, value_enum, default_value_t = Profile::Chat)]
+        profile: Profile,
+
         /// Write a full JSON report to this path (optional).
         #[arg(short, long)]
         json_output: Option<PathBuf>,
@@ -66,6 +72,7 @@ mod ssr {
 
     #[derive(Debug, Serialize)]
     struct RunReport {
+        profile: Profile,
         top_k: usize,
         queries: Vec<QueryReport>,
         #[serde(flatten)]
@@ -113,7 +120,11 @@ mod ssr {
             .await
             .map_err(|e| format!("RagEvalContext init failed: {e}"))?;
 
-        let queries = read_queries(&args.queries)?;
+        let mut queries = read_queries(&args.queries)?;
+        if args.profile == Profile::Mcp {
+            // An agent writes complete questions, not follow-ups.
+            queries.retain(|q| q.history.is_empty());
+        }
         if queries.is_empty() {
             return Err(format!("no queries found in {}", args.queries.display()));
         }
@@ -129,9 +140,15 @@ mod ssr {
         for (idx, q) in queries.iter().enumerate() {
             let qid = q.id.clone().unwrap_or_else(|| format!("Q{:03}", idx + 1));
             let report = ctx
-                .evaluate(qid.clone(), q, k)
+                .evaluate(qid.clone(), q, k, args.profile)
                 .await
                 .map_err(|e| format!("evaluation failed for {qid}: {e}"))?;
+            if report.unanswerable {
+                let found = report.retrieved_context.len();
+                println!("{qid:<10} unanswerable, {found} passages");
+                reports.push(report);
+                continue;
+            }
             println!(
                 "{qid:<10} pre  {}   post {}   context {}",
                 metrics_line(&report.metrics_pre, k),
@@ -146,7 +163,7 @@ mod ssr {
         println!();
         println!(
             "─── aggregate over {} queries (top-k={k}) ───",
-            reports.len()
+            reports.len() - aggregate.unanswerable_queries
         );
         println!("pre-rerank   {}", metrics_line(&aggregate.pre, k));
         println!("post-rerank  {}", metrics_line(&aggregate.post, k));
@@ -155,9 +172,14 @@ mod ssr {
             metrics_line(&aggregate.context, k),
             aggregate.mean_context_chars
         );
+        println!(
+            "unanswerable {} queries, false positive rate {:.3}",
+            aggregate.unanswerable_queries, aggregate.false_positive_rate
+        );
 
         if let Some(path) = &args.json_output {
             let report = RunReport {
+                profile: args.profile,
                 top_k: args.top_k,
                 queries: reports,
                 aggregate,

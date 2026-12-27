@@ -15,26 +15,29 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::models::{AuthenticatedUser, UserContext};
 use crate::config::{AppConfig, RagConfig};
-use crate::db::chat_models::{ChatMessage, ChatSession};
+use crate::db::chat_models::{ChatMessage, ChatMessageStatus, ChatSession};
 use crate::db::chat_repository::ChatRepository;
 use crate::error::AppError;
+use crate::mcp::server::DEFAULT_SEARCH_LIMIT;
 use crate::rag::chat::ChatService;
-use crate::rag::embedding::{build_embedding_service, EmbeddingService};
+use crate::rag::embedding::build_embedding_service;
 use crate::rag::reranker::build_reranker;
 use crate::rag::retrieval::{RetrievalEngine, RetrievalMode};
-use crate::rag::vectorstore::{QdrantVectorStore, VectorSearchResult, VectorStore};
+use crate::rag::vectorstore::{QdrantVectorStore, SearchFilter, VectorSearchResult};
 use crate::search::attachment_search::{AttachmentSearchService, MeilisearchAttachmentService};
 use crate::search::client::{MeilisearchService, SearchService};
 
 // ── Shared eval types ─────────────────────────────────────────────────────────
 
 /// One record from a JSONL eval set.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EvalQuery {
     #[serde(default)]
     pub id: Option<String>,
     pub query: String,
-    /// Document slugs that must appear in the top-k results.
+    /// Sources that must appear in the top-k results: page slugs, or the key of
+    /// an attachment.
     #[serde(default)]
     pub expected_doc_slugs: Vec<String>,
     /// Specific Qdrant point ids that must appear in the top-k. Prefer slugs
@@ -46,9 +49,84 @@ pub struct EvalQuery {
     /// recall expectation (adds 1 to the denominator).
     #[serde(default)]
     pub expected_text_fragments: Vec<String>,
+    /// Nothing the reader can see answers this. Scored apart: see
+    /// [`Aggregate::false_positive_rate`].
+    #[serde(default)]
+    pub unanswerable: bool,
+    /// Ask as a reader with these access levels on top of the ones everybody
+    /// has. `None` asks as an administrator, who sees everything.
+    #[serde(default)]
+    pub access_levels: Option<Vec<String>>,
+    /// Whether that reader also sees drafts.
+    #[serde(default)]
+    pub can_read_draft: bool,
+    /// The conversation before this question, oldest message first.
+    #[serde(default)]
+    pub history: Vec<HistoryMessage>,
 }
 
-#[derive(Debug, Default, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryMessage {
+    /// `user` or `assistant`.
+    pub role: String,
+    pub content: String,
+}
+
+impl EvalQuery {
+    /// Who asks this question.
+    pub fn reader(&self) -> UserContext {
+        let is_admin = self.access_levels.is_none();
+        UserContext {
+            user: AuthenticatedUser {
+                user_id: "rag-eval".into(),
+                email: "rag-eval@local".into(),
+                name: Some("rag-eval".into()),
+                is_admin,
+            },
+            effective_access_levels: self.access_levels.clone().unwrap_or_default(),
+            budget_plan: None,
+            can_write: false,
+            can_read_draft: is_admin || self.can_read_draft,
+            can_write_draft: false,
+        }
+    }
+
+    fn chat_history(&self) -> Vec<ChatMessage> {
+        let messages = self.history.iter().map(|message| ChatMessage {
+            id: String::new(),
+            session_id: String::new(),
+            role: message.role.clone(),
+            content: message.content.clone(),
+            sources: None,
+            status: ChatMessageStatus::Complete,
+            cited_sources: None,
+            created_at: chrono::Utc::now(),
+        });
+        messages.collect()
+    }
+}
+
+/// Which use of the retrieval pipeline to evaluate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Profile {
+    /// A chat turn, with the LLM steps that are configured.
+    Chat,
+    /// `search_documents` of the MCP server with its default parameters.
+    Mcp,
+}
+
+impl Profile {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Mcp => "mcp",
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Metrics {
     pub recall_at_k: f64,
     pub mrr: f64,
@@ -60,9 +138,27 @@ pub struct RetrievedChunk {
     pub rank: usize,
     pub point_id: String,
     pub document_slug: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_page: Option<u32>,
     pub chunk_text: String,
+    /// Similarity of the vectors.
     pub score: f32,
+    /// `null` when a single ranking was used.
+    pub fusion_score: Option<f32>,
+    /// `null` before the reranker, or without one.
+    pub rerank_score: Option<f32>,
     pub relevant: bool,
+}
+
+impl RetrievedChunk {
+    /// The page or attachment it comes from.
+    pub fn source(&self) -> &str {
+        self.attachment_key
+            .as_deref()
+            .unwrap_or(&self.document_slug)
+    }
 }
 
 pub struct ScoredCandidates {
@@ -85,7 +181,7 @@ enum Expectation<'a> {
 ///
 /// A chunk is relevant when:
 /// - its `point_id` is in `expected_chunk_ids`, OR
-/// - its `document_slug` is in `expected_doc_slugs`, OR
+/// - its page or attachment is in `expected_doc_slugs`, OR
 /// - its `chunk_text` contains any entry from `expected_text_fragments`
 ///   (case-insensitive substring).
 ///
@@ -127,7 +223,8 @@ pub fn score(
     for (i, c) in topk.iter().enumerate() {
         let rank = i + 1;
         let id_match = !c.point_id.is_empty() && expected_ids.contains(c.point_id.as_str());
-        let slug_match = expected_slugs.contains(c.document_slug.as_str());
+        let source = c.attachment_key.as_deref().unwrap_or(&c.document_slug);
+        let slug_match = expected_slugs.contains(source);
         let chunk_lower = c.chunk_text.to_lowercase();
         let fragment_matches: Vec<usize> = fragments_lower
             .iter()
@@ -141,7 +238,7 @@ pub fn score(
             first_relevant_rank = Some(rank);
         }
         let id = id_match.then_some(Expectation::ChunkId(c.point_id.as_str()));
-        let slug = slug_match.then_some(Expectation::Slug(c.document_slug.as_str()));
+        let slug = slug_match.then_some(Expectation::Slug(source));
         let fragments = fragment_matches.into_iter().map(Expectation::Fragment);
         met.push(id.into_iter().chain(slug).chain(fragments).collect());
 
@@ -149,8 +246,12 @@ pub fn score(
             rank,
             point_id: c.point_id.clone(),
             document_slug: c.document_slug.clone(),
+            attachment_key: c.attachment_key.clone(),
+            source_page: c.source_page,
             chunk_text: c.chunk_text.clone(),
             score: c.score,
+            fusion_score: c.fusion_score,
+            rerank_score: c.rerank_score,
             relevant,
         });
     }
@@ -245,7 +346,8 @@ pub fn mean_metrics<'a>(it: impl Iterator<Item = &'a Metrics>) -> Metrics {
     }
 }
 
-/// One query scored at each stage of the pipeline.
+/// One query scored at each stage of the pipeline. The metrics of an
+/// unanswerable one are all zero and mean nothing.
 #[derive(Debug, Serialize)]
 pub struct QueryReport {
     pub id: String,
@@ -253,6 +355,7 @@ pub struct QueryReport {
     pub expected_doc_slugs: Vec<String>,
     pub expected_chunk_ids: Vec<String>,
     pub expected_text_fragments: Vec<String>,
+    pub unanswerable: bool,
     /// Candidates, before the reranker.
     pub retrieved_pre: Vec<RetrievedChunk>,
     /// Passages selected after the reranker.
@@ -267,8 +370,9 @@ pub struct QueryReport {
     pub context_chars: usize,
 }
 
-/// The averages over a set of queries.
-#[derive(Debug, Serialize)]
+/// The averages over a set of queries: the metrics over those with an answer,
+/// the false positives over the others.
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Aggregate {
     #[serde(rename = "aggregate_pre")]
     pub pre: Metrics,
@@ -277,34 +381,58 @@ pub struct Aggregate {
     #[serde(rename = "aggregate_context")]
     pub context: Metrics,
     pub mean_context_chars: usize,
+    pub unanswerable_queries: usize,
+    /// Share of the unanswerable queries that still found some passage.
+    pub false_positive_rate: f64,
 }
+
+/// How much an average can fall before it counts as a regression. In the public
+/// suite, one query that finds nothing moves recall by about 0.014.
+const TOLERANCE: f64 = 0.01;
 
 impl Aggregate {
     pub fn of(reports: &[QueryReport]) -> Self {
-        let chars: usize = reports.iter().map(|r| r.context_chars).sum();
+        let (unanswerable, answerable): (Vec<_>, Vec<_>) =
+            reports.iter().partition(|r| r.unanswerable);
+        let chars: usize = answerable.iter().map(|r| r.context_chars).sum();
+        let answered = unanswerable
+            .iter()
+            .filter(|r| !r.retrieved_context.is_empty())
+            .count();
         Self {
-            pre: mean_metrics(reports.iter().map(|r| &r.metrics_pre)),
-            post: mean_metrics(reports.iter().map(|r| &r.metrics_post)),
-            context: mean_metrics(reports.iter().map(|r| &r.metrics_context)),
-            mean_context_chars: chars / reports.len().max(1),
+            pre: mean_metrics(answerable.iter().map(|r| &r.metrics_pre)),
+            post: mean_metrics(answerable.iter().map(|r| &r.metrics_post)),
+            context: mean_metrics(answerable.iter().map(|r| &r.metrics_context)),
+            mean_context_chars: chars / answerable.len().max(1),
+            unanswerable_queries: unanswerable.len(),
+            false_positive_rate: answered as f64 / unanswerable.len().max(1) as f64,
         }
     }
-}
 
-/// Build an admin [`UserContext`] suitable for evaluation (unrestricted access).
-pub fn admin_context() -> UserContext {
-    UserContext {
-        user: AuthenticatedUser {
-            user_id: "rag-eval".into(),
-            email: "rag-eval@local".into(),
-            name: Some("rag-eval".into()),
-            is_admin: true,
-        },
-        effective_access_levels: vec![],
-        budget_plan: None,
-        can_write: true,
-        can_read_draft: true,
-        can_write_draft: true,
+    /// The averages that are worse than in `baseline`, one line each.
+    pub fn regressions(&self, baseline: &Self) -> Vec<String> {
+        let stages = [
+            ("pre-rerank", &self.pre, &baseline.pre),
+            ("post-rerank", &self.post, &baseline.post),
+            ("context", &self.context, &baseline.context),
+        ];
+        let mut worse = Vec::new();
+        for (stage, now, before) in stages {
+            for (metric, now, before) in [
+                ("recall", now.recall_at_k, before.recall_at_k),
+                ("MRR", now.mrr, before.mrr),
+                ("nDCG", now.ndcg_at_k, before.ndcg_at_k),
+            ] {
+                if now < before - TOLERANCE {
+                    worse.push(format!("{stage} {metric}: {before:.3} -> {now:.3}"));
+                }
+            }
+        }
+        let (now, before) = (self.false_positive_rate, baseline.false_positive_rate);
+        if now > before + TOLERANCE {
+            worse.push(format!("false positive rate: {before:.3} -> {now:.3}"));
+        }
+        worse
     }
 }
 
@@ -320,13 +448,14 @@ pub fn read_queries(path: &Path) -> Result<Vec<EvalQuery>, String> {
         }
         let q: EvalQuery = serde_json::from_str(trimmed)
             .map_err(|e| format!("parse error on line {}: {e}", n + 1))?;
-        if q.expected_doc_slugs.is_empty()
+        let expects_nothing = q.expected_doc_slugs.is_empty()
             && q.expected_chunk_ids.is_empty()
-            && q.expected_text_fragments.is_empty()
-        {
+            && q.expected_text_fragments.is_empty();
+        if expects_nothing != q.unanswerable {
             return Err(format!(
                 "line {}: query must specify at least one of \
-                 expected_doc_slugs, expected_chunk_ids, or expected_text_fragments",
+                 expected_doc_slugs, expected_chunk_ids, or expected_text_fragments, \
+                 or else be marked as unanswerable",
                 n + 1
             ));
         }
@@ -340,9 +469,8 @@ pub fn read_queries(path: &Path) -> Result<Vec<EvalQuery>, String> {
 /// A wired-up retrieval stack ready to [`evaluate`](Self::evaluate) queries
 /// without any chat persistence.
 pub struct RagEvalContext {
-    pub chat_service: Arc<ChatService>,
-    pub embedding: Arc<dyn EmbeddingService>,
-    pub vectorstore: Arc<dyn VectorStore>,
+    chat_service: ChatService,
+    engine: Arc<RetrievalEngine>,
 }
 
 impl RagEvalContext {
@@ -378,58 +506,83 @@ impl RagEvalContext {
             ));
         }
 
-        let embedding: Arc<dyn EmbeddingService> = build_embedding_service(rag).await?;
+        let embedding = build_embedding_service(rag).await?;
 
-        let vectorstore: Arc<dyn VectorStore> = Arc::new(QdrantVectorStore::from_rag_config(rag)?);
+        let vectorstore = Arc::new(QdrantVectorStore::from_rag_config(rag)?);
 
         let reranker = build_reranker(rag).await?;
 
         let chat_repo: Arc<dyn ChatRepository> = Arc::new(NoopChatRepository);
 
-        let engine = RetrievalEngine::from_rag_config(
+        let engine = Arc::new(RetrievalEngine::from_rag_config(
             rag,
-            embedding.clone(),
-            vectorstore.clone(),
+            embedding,
+            vectorstore,
             search_service,
             attachment_search,
             reranker,
             true, // include attachments in offline evaluation
-        );
-        let chat_service = ChatService::from_rag_config(rag, chat_repo, Arc::new(engine)).await?;
+        ));
+        let chat_service = ChatService::from_rag_config(rag, chat_repo, engine.clone()).await?;
 
         Ok(Self {
-            chat_service: Arc::new(chat_service),
-            embedding,
-            vectorstore,
+            chat_service,
+            engine,
         })
     }
 
-    /// Run one query through the pipeline of a chat turn, up to the prompt, and
-    /// score each stage.
+    /// Run one query through the pipeline, up to what the model reads, and score
+    /// each stage. The MCP profile leaves out the history: there, the agent
+    /// writes complete questions.
     pub async fn evaluate(
         &self,
         id: String,
         query: &EvalQuery,
         top_k: usize,
+        profile: Profile,
     ) -> Result<QueryReport, AppError> {
-        let user_ctx = admin_context();
-        let retrieval = self
-            .chat_service
-            .retrieve_only(
-                &user_ctx,
-                &query.query,
-                &[],
-                &format!("eval-{id}"),
-                // Evaluation measures the full pipeline, never a degraded one.
-                RetrievalMode::Full,
-            )
-            .await?;
-        let pre = score(&retrieval.pre_rerank, query, top_k);
-        let post = score(&retrieval.post_rerank, query, top_k);
-        let (context, passages) = self
-            .chat_service
-            .build_context(&user_ctx, retrieval.post_rerank)
-            .await?;
+        let reader = query.reader();
+        // Evaluation measures the full pipeline, never a degraded one.
+        let mode = RetrievalMode::Full;
+        let (pre, post, passages, context_chars) = match profile {
+            Profile::Chat => {
+                let found = self
+                    .chat_service
+                    .retrieve_only(
+                        &reader,
+                        &query.query,
+                        &query.chat_history(),
+                        &format!("eval-{id}"),
+                        mode,
+                    )
+                    .await?;
+                let post = score(&found.post_rerank, query, top_k);
+                let (context, passages) = self
+                    .chat_service
+                    .build_context(&reader, found.post_rerank)
+                    .await?;
+                (found.pre_rerank, post, passages, context.chars().count())
+            }
+            Profile::Mcp => {
+                let question = vec![query.query.clone()];
+                let found = self
+                    .engine
+                    .search(
+                        &reader,
+                        question.clone(),
+                        question,
+                        DEFAULT_SEARCH_LIMIT,
+                        mode,
+                        &SearchFilter::default(),
+                    )
+                    .await?;
+                let post = score(&found.post_rerank, query, top_k);
+                let passages = found.post_rerank;
+                let chars = passages.iter().map(|p| p.chunk_text.chars().count()).sum();
+                (found.pre_rerank, post, passages, chars)
+            }
+        };
+        let pre = score(&pre, query, top_k);
         let read = score(&passages, query, top_k);
 
         Ok(QueryReport {
@@ -438,13 +591,14 @@ impl RagEvalContext {
             expected_doc_slugs: query.expected_doc_slugs.clone(),
             expected_chunk_ids: query.expected_chunk_ids.clone(),
             expected_text_fragments: query.expected_text_fragments.clone(),
+            unanswerable: query.unanswerable,
             retrieved_pre: pre.retrieved,
             retrieved_post: post.retrieved,
             retrieved_context: read.retrieved,
             metrics_pre: pre.metrics,
             metrics_post: post.metrics,
             metrics_context: read.metrics,
-            context_chars: context.chars().count(),
+            context_chars,
         })
     }
 }
@@ -525,11 +679,9 @@ mod tests {
 
     fn query(slugs: &[&str]) -> EvalQuery {
         EvalQuery {
-            id: None,
             query: "irrelevant".into(),
             expected_doc_slugs: slugs.iter().map(|s| s.to_string()).collect(),
-            expected_chunk_ids: vec![],
-            expected_text_fragments: vec![],
+            ..Default::default()
         }
     }
 
@@ -693,11 +845,8 @@ mod tests {
             vsr("p1", "docs/y", "unrelated content", 0.8),
         ];
         let q = EvalQuery {
-            id: None,
-            query: "irrelevant".into(),
-            expected_doc_slugs: vec![],
-            expected_chunk_ids: vec![],
             expected_text_fragments: vec!["rbac system".into()],
+            ..query(&[])
         };
         let s = score(&candidates, &q, 10);
         assert!((s.metrics.recall_at_k - 1.0).abs() < 1e-9);
@@ -711,13 +860,79 @@ mod tests {
         // Two fragments, only one found → recall = 0.5
         let candidates = vec![vsr("p0", "docs/x", "The RBAC system controls access", 0.9)];
         let q = EvalQuery {
-            id: None,
-            query: "irrelevant".into(),
-            expected_doc_slugs: vec![],
-            expected_chunk_ids: vec![],
             expected_text_fragments: vec!["rbac system".into(), "jwt token".into()],
+            ..query(&[])
         };
         let s = score(&candidates, &q, 10);
         assert!((s.metrics.recall_at_k - 0.5).abs() < 1e-9);
+    }
+    #[test]
+    fn an_attachment_is_expected_by_its_key() {
+        let page = vsr("p0", "", "11 V", 0.9);
+        let page = VectorSearchResult {
+            attachment_key: Some("datasheet.pdf".into()),
+            ..page
+        };
+        let found = score(&[page], &query(&["datasheet.pdf"]), 10);
+        assert_eq!(found.metrics.recall_at_k, 1.0);
+        assert_eq!(found.retrieved[0].source(), "datasheet.pdf");
+    }
+
+    fn report(slug: &str, unanswerable: bool, found: &[VectorSearchResult]) -> QueryReport {
+        let scored = || score(found, &query(&[slug]), 10);
+        QueryReport {
+            id: slug.into(),
+            query: String::new(),
+            expected_doc_slugs: vec![],
+            expected_chunk_ids: vec![],
+            expected_text_fragments: vec![],
+            unanswerable,
+            retrieved_pre: scored().retrieved,
+            retrieved_post: scored().retrieved,
+            retrieved_context: scored().retrieved,
+            metrics_pre: scored().metrics,
+            metrics_post: scored().metrics,
+            metrics_context: scored().metrics,
+            context_chars: 100,
+        }
+    }
+
+    #[test]
+    fn unanswerable_queries_do_not_lower_the_averages() {
+        let hit = [vsr("p0", "docs/a", "x", 0.9)];
+        let all = Aggregate::of(&[
+            report("docs/a", false, &hit),
+            report("none", true, &hit),
+            report("none", true, &[]),
+        ]);
+        assert_eq!(all.post.recall_at_k, 1.0);
+        assert_eq!(all.mean_context_chars, 100);
+        assert_eq!(all.unanswerable_queries, 2);
+        assert_eq!(all.false_positive_rate, 0.5);
+    }
+
+    #[test]
+    fn a_lower_average_is_a_regression_and_a_higher_one_is_not() {
+        let hit = [vsr("p0", "docs/a", "x", 0.9)];
+        let good = Aggregate::of(&[report("docs/a", false, &hit)]);
+        let bad = Aggregate::of(&[report("docs/a", false, &[]), report("none", true, &hit)]);
+        assert!(good.regressions(&good).is_empty());
+        assert!(good.regressions(&bad).is_empty());
+        let worse = bad.regressions(&good);
+        assert_eq!(worse.len(), 10, "{worse:?}");
+        assert_eq!(worse[0], "pre-rerank recall: 1.000 -> 0.000");
+        assert_eq!(worse[9], "false positive rate: 0.000 -> 1.000");
+    }
+
+    #[test]
+    fn a_query_without_access_levels_is_asked_by_an_administrator() {
+        assert_eq!(query(&[]).reader().document_visibility(), (None, true));
+        let restricted = EvalQuery {
+            access_levels: Some(vec!["internal".into()]),
+            ..query(&[])
+        };
+        let (levels, drafts) = restricted.reader().document_visibility();
+        assert_eq!(levels.unwrap(), ["internal", "public", "loggeduser"]);
+        assert!(!drafts);
     }
 }

@@ -1247,6 +1247,9 @@ mod tests {
         async fn pending_reindex(&self, _: &str) -> Result<Vec<String>, AppError> {
             Ok(vec![])
         }
+        async fn sources_pending_reindex(&self) -> Result<Vec<String>, AppError> {
+            Ok(vec![])
+        }
         async fn clear_reindex_pending(&self, _: &str, _: &str) -> Result<(), AppError> {
             Ok(())
         }

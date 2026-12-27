@@ -20,6 +20,8 @@ All notable changes to this project will be documented in this file.
 
 - A database error while publishing the first release of a source no longer leaves it live but missing from search and chat until the next promotion. Publishing the same release again now completes the update.
 
+- A search and chat update interrupted by a server restart, or that failed for some pages, resumes at the next start. Before, those pages stayed out of date until the source was promoted again.
+
 - Search and chat drop the pages that a source's first release no longer contains. Before, they kept showing them until a full re-index.
 
 - Chat no longer loses a page that is indexed twice at the same time, as could happen when publishing a first release with `--latest`.

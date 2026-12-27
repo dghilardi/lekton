@@ -699,6 +699,9 @@ impl ReleaseRepository for UnreadableBacklog {
             None => self.0.pending_reindex(source_id).await,
         }
     }
+    async fn sources_pending_reindex(&self) -> Result<Vec<String>, AppError> {
+        self.0.sources_pending_reindex().await
+    }
     async fn clear_reindex_pending(&self, source_id: &str, slug: &str) -> Result<(), AppError> {
         self.0.clear_reindex_pending(source_id, slug).await
     }
@@ -756,6 +759,46 @@ async fn retrying_a_first_release_interrupted_after_moving_latest_completes_it()
     wait_until_search_holds(&env, &["api/auth"]).await;
     let page = env.repo.find_all_by_slug("api/auth").await.unwrap();
     assert!(page[0].is_latest);
+}
+
+/// A server stopped while search was being updated leaves the backlog behind.
+/// The next start finishes it, and leaves nothing for the one after.
+#[tokio::test]
+async fn a_restart_resumes_the_search_update_of_a_release() {
+    let env = common::TestEnv::start().await;
+    stage_first_release(&env).await;
+    // Nothing re-indexes here, as if the server had stopped right after.
+    finalize(&env, "1.0.0").await;
+    let sources = env.release_repo.sources_pending_reindex().await.unwrap();
+    assert_eq!(sources, ["assets-manager"]);
+
+    lekton::api::releases::resume_promotion_reindexes(&env.app_state).await;
+
+    wait_until_search_holds(&env, &["api/auth"]).await;
+    let sources = env.release_repo.sources_pending_reindex().await.unwrap();
+    assert!(sources.is_empty());
+}
+
+/// Stopped between moving the alias and the flags, the pages still belong to the
+/// old release. Indexing them would clear the backlog a retry relies on.
+#[tokio::test]
+async fn a_restart_leaves_a_promotion_stopped_halfway_to_its_retry() {
+    let env = common::TestEnv::start().await;
+    stage_first_release(&env).await;
+    let slugs = ["api/auth".to_string()];
+    env.release_repo
+        .set_latest_with_pending("assets-manager", "1.0.0", &slugs)
+        .await
+        .unwrap();
+
+    lekton::api::releases::resume_promotion_reindexes(&env.app_state).await;
+    let pending = env.release_repo.pending_reindex("assets-manager").await;
+    assert_eq!(pending.unwrap(), slugs);
+
+    finalize_over_http(&env, env.release_repo.clone())
+        .await
+        .assert_status_ok();
+    wait_until_search_holds(&env, &["api/auth"]).await;
 }
 
 /// A finalization retried while another release is promoted: whichever comes

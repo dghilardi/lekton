@@ -542,7 +542,9 @@ an archiving sync, finalize or promote a release.
 * Unpinned reads, full-text search, and RAG resolve one `latest` copy per slug.
   Promotion reconciliation is persisted on the alias and acknowledged slug by
   slug only after search/RAG succeeds, so failed deletes remain retryable across
-  restarts.
+  restarts. The server resumes the remaining slugs at startup, unless an enabled
+  index is unavailable. A promotion that stopped before its pages became `latest`
+  is left to a retry of the same release.
 * Older releases remain readable through repeated `v=source:release` query
   parameters. All internal documentation navigation preserves the complete pin
   set and URL fragments.

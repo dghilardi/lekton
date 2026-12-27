@@ -122,6 +122,9 @@ pub trait ReleaseRepository: Send + Sync {
     /// Slugs still awaiting search/RAG reconciliation for this source.
     async fn pending_reindex(&self, source_id: &str) -> Result<Vec<String>, AppError>;
 
+    /// Sources with slugs still awaiting search/RAG reconciliation.
+    async fn sources_pending_reindex(&self) -> Result<Vec<String>, AppError>;
+
     /// Acknowledge one successfully reconciled slug.
     async fn clear_reindex_pending(&self, source_id: &str, slug: &str) -> Result<(), AppError>;
 }
@@ -301,6 +304,22 @@ impl ReleaseRepository for MongoReleaseRepository {
             .map_err(|e| AppError::Database(format!("find promotion reindex backlog: {e}")))?
             .map(|alias| alias.reindex_pending)
             .unwrap_or_default())
+    }
+
+    async fn sources_pending_reindex(&self) -> Result<Vec<String>, AppError> {
+        use mongodb::bson::doc;
+
+        Ok(self
+            .aliases
+            .distinct(
+                "source_id",
+                doc! { "reindex_pending.0": { "$exists": true } },
+            )
+            .await
+            .map_err(|e| AppError::Database(format!("list promotion reindex backlogs: {e}")))?
+            .into_iter()
+            .filter_map(|id| id.as_str().map(str::to_owned))
+            .collect())
     }
 
     async fn clear_reindex_pending(&self, source_id: &str, slug: &str) -> Result<(), AppError> {

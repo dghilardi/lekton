@@ -207,7 +207,7 @@ async fn sync_archive_missing_sets_flag() {
         panic!("expected publication details");
     };
     assert_eq!(publication.source_id.as_deref(), Some("test-source"));
-    let counts = publication.counts.unwrap();
+    let counts = publication.counts.as_ref().unwrap();
     assert_eq!(
         (counts.unchanged, counts.archived, counts.archive_candidates),
         (1, 1, 1)

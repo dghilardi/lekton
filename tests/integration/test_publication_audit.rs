@@ -12,6 +12,8 @@ const FINALIZE: &str = "/api/v1/releases/finalize";
 const PROMOTE: &str = "/api/v1/releases/promote";
 const SCHEMA: &str = "/api/v1/schemas";
 const PROMPT: &str = "/api/v1/prompts/ingest";
+const SCHEMA_SYNC: &str = "/api/v1/schemas/sync";
+const PROMPT_SYNC: &str = "/api/v1/prompts/sync";
 
 async fn setup() -> (TestEnv, axum_test::TestServer) {
     let env = TestEnv::start().await;
@@ -23,6 +25,8 @@ async fn setup() -> (TestEnv, axum_test::TestServer) {
             .route(PROMOTE, post(releases::promote_release_handler))
             .route(SCHEMA, post(schemas::ingest_schema_handler))
             .route(PROMPT, post(prompts::prompt_ingest_handler))
+            .route(SCHEMA_SYNC, post(schemas::schema_sync_handler))
+            .route(PROMPT_SYNC, post(prompts::prompt_sync_handler))
             .with_state(state),
     );
     // Different sources make the first release's implicit promotion independent
@@ -117,6 +121,7 @@ async fn check_pair(
         assert_eq!(
             publication
                 .counts
+                .as_ref()
                 .map(|c| (c.saved, c.unchanged, c.indexed)),
             saved.map(|v| (usize::from(v), usize::from(!v), None))
         );
@@ -360,4 +365,135 @@ async fn releases_refused_while_imports_are_pending_are_recorded() {
     }
     // A refusal is one event: nothing was requested.
     assert_eq!(history(&env).await.len(), 2);
+}
+
+/// Publishes the schemas and prompts `ops/a` and `ops/b`. Returns the syncs that
+/// name neither, with their operation and what they archive.
+async fn publish_artifacts(
+    app: &axum_test::TestServer,
+) -> [(&'static str, Value, PublicationOperation, [&'static str; 2]); 2] {
+    for name in ["ops/a", "ops/b"] {
+        for (path, mut body, _) in requests("test-token").into_iter().skip(2) {
+            let key = if path == SCHEMA { "name" } else { "slug" };
+            body[key] = json!(name);
+            app.post(path).json(&body).await.assert_status_ok();
+        }
+    }
+    [
+        (
+            SCHEMA_SYNC,
+            json!({"service_token":"test-token", "schemas":[], "archive_missing":true}),
+            PublicationOperation::SyncSchemas,
+            ["ops/a@2.0", "ops/b@2.0"],
+        ),
+        (
+            PROMPT_SYNC,
+            json!({"service_token":"test-token", "prompts":[], "archive_missing":true}),
+            PublicationOperation::SyncPrompts,
+            ["ops/a", "ops/b"],
+        ),
+    ]
+}
+
+fn archived(
+    event: &AuditRecord,
+    expected: &PublicationOperation,
+) -> Option<(usize, usize, Vec<String>)> {
+    let AuditDetails::Publication { publication } = &event.details else {
+        panic!("expected publication")
+    };
+    assert_eq!(&publication.operation, expected);
+    let counts = publication.counts.clone()?;
+    Some((
+        counts.archived,
+        counts.archive_candidates,
+        counts.archived_names,
+    ))
+}
+
+#[tokio::test]
+async fn archiving_schemas_and_prompts_names_what_was_archived() {
+    let (env, app) = setup().await;
+    let reader = env
+        .create_service_token("reader", vec!["ops/*".into()], false)
+        .await;
+    for (path, mut body, operation, names) in publish_artifacts(&app).await {
+        let before = history(&env).await.len();
+
+        // A comparison writes nothing, so it leaves no event.
+        body["archive_missing"] = json!(false);
+        let plan: Value = app.post(path).json(&body).await.json();
+        assert_eq!(plan["to_archive"], json!(names));
+        assert_eq!(history(&env).await.len(), before);
+
+        body["archive_missing"] = json!(true);
+        body["service_token"] = json!(reader);
+        app.post(path).json(&body).await.assert_status_forbidden();
+        let events = history(&env).await;
+        assert_eq!(events.len(), before + 1);
+        assert_eq!(events[0].outcome, Outcome::Denied);
+        assert_eq!(archived(&events[0], &operation), None);
+
+        body["service_token"] = json!("test-token");
+        app.post(path).json(&body).await.assert_status_ok();
+        let events = history(&env).await;
+        assert_eq!(events.len(), before + 3);
+        assert_eq!(events[1].outcome, Outcome::Requested);
+        assert_eq!(events[0].outcome, Outcome::Applied);
+        assert_eq!(events[0].request_id, events[1].request_id);
+        assert_eq!(
+            archived(&events[0], &operation),
+            Some((2, 2, names.map(String::from).to_vec()))
+        );
+
+        // Nothing left to archive.
+        app.post(path).json(&body).await.assert_status_ok();
+        assert_eq!(history(&env).await.len(), before + 3);
+    }
+}
+
+#[tokio::test]
+async fn archiving_that_stops_halfway_names_what_was_done() {
+    let (env, app) = setup().await;
+    let syncs = publish_artifacts(&app).await;
+    for (collection, key) in [("schemas", "name"), ("prompts", "slug")] {
+        env.db
+            .run_command(doc! {"collMod":collection, "validator":{key:{"$ne":"ops/b"}}})
+            .await
+            .unwrap();
+    }
+    for (path, body, operation, names) in syncs {
+        app.post(path)
+            .json(&body)
+            .await
+            .assert_status_internal_server_error();
+        let events = history(&env).await;
+        assert_eq!(events[0].outcome, Outcome::Unknown);
+        assert_eq!(
+            archived(&events[0], &operation),
+            Some((1, 2, vec![names[0].to_string()]))
+        );
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_archived_when_the_request_cannot_be_recorded() {
+    let (env, app) = setup().await;
+    let syncs = publish_artifacts(&app).await;
+    env.db
+        .run_command(doc! {"collMod":"audit_events", "validator":{"outcome":{"$ne":"requested"}}})
+        .await
+        .unwrap();
+    for (path, body, ..) in syncs {
+        app.post(path)
+            .json(&body)
+            .await
+            .assert_status_internal_server_error();
+    }
+    for name in ["ops/a", "ops/b"] {
+        let schema = env.schema_repo.find_by_name(name).await.unwrap().unwrap();
+        assert!(!schema.versions[0].is_archived);
+        let prompt = env.prompt_repo.find_by_slug(name).await.unwrap().unwrap();
+        assert!(!prompt.is_archived);
+    }
 }

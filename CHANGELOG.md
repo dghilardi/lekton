@@ -8,6 +8,8 @@ All notable changes to this project will be documented in this file.
 
 - The **CI publications** audit filter now includes release finalization and promotion by source ID and release, schema ingest by name and version, and prompt ingest by slug. Schema and prompt outcomes show whether content was saved or unchanged.
 
+- The Audit Log records which schemas and prompts `lekton-sync` archives, with the service token that did it, and lists the names of archived pages, prompts and schema versions, up to 100 for each sync. A schema or prompt sync with nothing to archive leaves no event.
+
 ### Changed
 
 - Integration tests now start MongoDB, MinIO and Meilisearch once per process. Each test keeps its own database, bucket and search indexes.

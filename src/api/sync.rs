@@ -336,10 +336,12 @@ async fn process_authorized_sync(
     // for the plan only — `to_archive` is still reported so the caller can show
     // what would happen.
     if request.archive_missing && !request.dry_run {
+        // The Audit Log lists only the first names: make them predictable.
+        to_archive.sort();
         for slug in &to_archive {
             repo.set_archived(slug, request.release.as_deref(), true)
                 .await?;
-            counts.archived += 1;
+            counts.archive(slug);
             let archived_was_latest = server_by_slug
                 .get(slug)
                 .is_some_and(|(_, _, _, is_latest, _)| *is_latest);
@@ -459,13 +461,20 @@ async fn resolve_writable_token(
     )
     .await?;
 
-    if !resolved.can_write {
+    ensure_writable(&resolved)?;
+    Ok(resolved)
+}
+
+#[cfg(feature = "ssr")]
+pub(crate) fn ensure_writable(
+    token: &crate::api::token_validation::ResolvedServiceToken,
+) -> Result<(), AppError> {
+    if !token.can_write {
         return Err(AppError::Forbidden(
             "Token does not have write permission".into(),
         ));
     }
-
-    Ok(resolved)
+    Ok(())
 }
 
 /// Check if a slug matches any of the given scopes.

@@ -258,21 +258,47 @@ pub async fn process_prompt_sync(
     repo: &dyn crate::db::prompt_repository::PromptRepository,
     service_token_repo: &dyn crate::db::service_token_repository::ServiceTokenRepository,
     legacy_token: Option<&str>,
+    audit_repo: &dyn crate::db::audit_repository::AuditRepository,
     request: PromptSyncRequest,
 ) -> Result<PromptSyncResponse, AppError> {
+    use super::publication_audit::PublicationAudit;
+    use crate::db::audit_repository::{Outcome, PublicationCounts, PublicationOperation};
     use std::collections::HashMap;
 
-    let scopes =
-        validate_sync_token(service_token_repo, legacy_token, &request.service_token).await?;
-
-    for entry in &request.prompts {
-        if !slug_matches_scopes(&entry.slug, &scopes) {
-            return Err(AppError::Forbidden(format!(
+    let token = crate::api::token_validation::resolve_service_token(
+        service_token_repo,
+        legacy_token,
+        &request.service_token,
+    )
+    .await?;
+    // Only archiving writes. Without it a sync is a comparison.
+    let audit = request.archive_missing.then(|| {
+        PublicationAudit::sync(
+            audit_repo,
+            token.id.as_deref().unwrap_or("legacy"),
+            PublicationOperation::SyncPrompts,
+        )
+    });
+    let allowed = crate::api::sync::ensure_writable(&token).and_then(|()| {
+        match request
+            .prompts
+            .iter()
+            .find(|entry| !slug_matches_scopes(&entry.slug, &token.scopes))
+        {
+            Some(entry) => Err(AppError::Forbidden(format!(
                 "Token does not have access to slug '{}'",
                 entry.slug
-            )));
+            ))),
+            None => Ok(()),
         }
+    });
+    if let Err(error) = allowed {
+        if let Some(audit) = &audit {
+            audit.finish(Outcome::Denied, None).await;
+        }
+        return Err(error);
     }
+    let scopes = token.scopes;
 
     let mut server_prompts: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
     for scope in &scopes {
@@ -331,15 +357,34 @@ pub async fn process_prompt_sync(
         }
     }
 
-    if request.archive_missing {
-        for slug in &to_archive {
-            repo.set_archived(slug, true).await?;
-        }
-    }
-
     to_upload.sort();
     unchanged.sort();
     to_archive.sort();
+
+    if let Some(audit) = audit.filter(|_| !to_archive.is_empty()) {
+        audit.request().await?;
+        let mut counts = PublicationCounts {
+            pending_upload: to_upload.len(),
+            unchanged: unchanged.len(),
+            archive_candidates: to_archive.len(),
+            ..Default::default()
+        };
+        let mut result = Ok(());
+        for slug in &to_archive {
+            result = repo.set_archived(slug, true).await;
+            if result.is_err() {
+                break;
+            }
+            counts.archive(slug);
+        }
+        let outcome = if result.is_ok() {
+            Outcome::Applied
+        } else {
+            Outcome::Unknown
+        };
+        audit.finish(outcome, Some(counts)).await;
+        result?;
+    }
 
     Ok(PromptSyncResponse {
         to_upload,
@@ -457,30 +502,6 @@ async fn resolve_prompt_token_name(ctx: &PromptIngestContext<'_>, raw_token: &st
     }
 }
 
-/// Validate the token for prompt sync (a write precursor) and return its scopes.
-/// Requires `can_write`; a read-only token is rejected.
-#[cfg(feature = "ssr")]
-async fn validate_sync_token(
-    service_token_repo: &dyn crate::db::service_token_repository::ServiceTokenRepository,
-    legacy_token: Option<&str>,
-    raw_token: &str,
-) -> Result<Vec<String>, AppError> {
-    let resolved = crate::api::token_validation::resolve_service_token(
-        service_token_repo,
-        legacy_token,
-        raw_token,
-    )
-    .await?;
-
-    if !resolved.can_write {
-        return Err(AppError::Forbidden(
-            "Token does not have write permission".into(),
-        ));
-    }
-
-    Ok(resolved.scopes)
-}
-
 #[cfg(feature = "ssr")]
 fn slug_matches_scopes(slug: &str, scopes: &[String]) -> bool {
     scopes.iter().any(|scope| {
@@ -523,6 +544,7 @@ pub async fn prompt_sync_handler(
         state.prompt_repo.as_ref(),
         state.service_token_repo.as_ref(),
         state.service_token.as_deref(),
+        state.audit_repo.as_ref(),
         request,
     )
     .await?;
@@ -948,6 +970,7 @@ mod tests {
             &repo,
             &tokens,
             None,
+            &crate::api::publication_audit::tests::AcceptAudit,
             PromptSyncRequest {
                 service_token: "test-token".into(),
                 prompts: vec![
@@ -996,6 +1019,7 @@ mod tests {
                 &repo,
                 &tokens,
                 None,
+                &crate::api::publication_audit::tests::AcceptAudit,
                 PromptSyncRequest {
                     service_token: "test-token".into(),
                     prompts,

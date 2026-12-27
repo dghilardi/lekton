@@ -59,6 +59,15 @@ impl<'a> PublicationAudit<'a> {
         )
     }
 
+    /// A sync of schemas or prompts, which have no source.
+    pub fn sync(
+        repo: &'a dyn AuditRepository,
+        actor_id: &str,
+        operation: PublicationOperation,
+    ) -> Self {
+        Self::with_target(repo, actor_id, operation, None, None)
+    }
+
     fn with_target(
         repo: &'a dyn AuditRepository,
         actor_id: &str,
@@ -149,7 +158,17 @@ fn error_outcome(error: &AppError) -> Outcome {
     }
 }
 
+/// Keeps an event readable, and far from MongoDB's size limit.
+const MAX_ARCHIVED_NAMES: usize = 100;
+
 impl PublicationCounts {
+    pub fn archive(&mut self, name: &str) {
+        self.archived += 1;
+        if self.archived_names.len() < MAX_ARCHIVED_NAMES {
+            self.archived_names.extend(audit_identifier(name));
+        }
+    }
+
     pub fn ingested(changed: bool) -> Self {
         Self {
             saved: usize::from(changed),
@@ -205,6 +224,18 @@ pub(crate) mod tests {
         ) -> Result<AuditPage, AppError> {
             unreachable!()
         }
+    }
+
+    #[test]
+    fn archived_names_are_bounded_and_the_total_is_not() {
+        let mut counts = PublicationCounts::default();
+        counts.archive("bad\nname");
+        for i in 0..150 {
+            counts.archive(&format!("docs/{i}"));
+        }
+        assert_eq!(counts.archived, 151);
+        assert_eq!(counts.archived_names.len(), MAX_ARCHIVED_NAMES);
+        assert_eq!(counts.archived_names[0], "docs/0");
     }
 
     #[test]

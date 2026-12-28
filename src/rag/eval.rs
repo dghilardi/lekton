@@ -9,6 +9,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -21,11 +22,13 @@ use crate::error::AppError;
 use crate::mcp::server::DEFAULT_SEARCH_LIMIT;
 use crate::rag::chat::ChatService;
 use crate::rag::embedding::build_embedding_service;
+use crate::rag::eval_answer::{millis, AnswerReport, Judge};
 use crate::rag::reranker::build_reranker;
 use crate::rag::retrieval::{RetrievalEngine, RetrievalMode};
 use crate::rag::vectorstore::{QdrantVectorStore, SearchFilter, VectorSearchResult};
 use crate::search::attachment_search::{AttachmentSearchService, MeilisearchAttachmentService};
 use crate::search::client::{MeilisearchService, SearchService};
+use crate::usage;
 
 // ── Shared eval types ─────────────────────────────────────────────────────────
 
@@ -368,6 +371,9 @@ pub struct QueryReport {
     pub metrics_context: Metrics,
     /// Size of the context, the price of what the last stage gains.
     pub context_chars: usize,
+    /// The written answer. Only with a [`Judge`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<AnswerReport>,
 }
 
 /// The averages over a set of queries: the metrics over those with an answer,
@@ -471,6 +477,7 @@ pub fn read_queries(path: &Path) -> Result<Vec<EvalQuery>, String> {
 pub struct RagEvalContext {
     chat_service: ChatService,
     engine: Arc<RetrievalEngine>,
+    judge: Option<Judge>,
 }
 
 impl RagEvalContext {
@@ -528,7 +535,15 @@ impl RagEvalContext {
         Ok(Self {
             chat_service,
             engine,
+            judge: None,
         })
+    }
+
+    /// Also write the answer to each query of the chat profile, and have `judge`
+    /// check it.
+    pub fn with_judge(mut self, judge: Judge) -> Self {
+        self.judge = Some(judge);
+        self
     }
 
     /// Run one query through the pipeline, up to what the model reads, and score
@@ -544,24 +559,45 @@ impl RagEvalContext {
         let reader = query.reader();
         // Evaluation measures the full pipeline, never a degraded one.
         let mode = RetrievalMode::Full;
+        let mut answer = None;
         let (pre, post, passages, context_chars) = match profile {
             Profile::Chat => {
+                let start = Instant::now();
+                let spent = usage::guard::total_spend_today();
+                let history = query.chat_history();
+                let session = format!("eval-{id}");
                 let found = self
                     .chat_service
-                    .retrieve_only(
-                        &reader,
-                        &query.query,
-                        &query.chat_history(),
-                        &format!("eval-{id}"),
-                        mode,
-                    )
+                    .retrieve_only(&reader, &query.query, &history, &session, mode)
                     .await?;
                 let post = score(&found.post_rerank, query, top_k);
                 let (context, passages) = self
                     .chat_service
                     .build_context(&reader, found.post_rerank)
                     .await?;
-                (found.pre_rerank, post, passages, context.chars().count())
+                let context_chars = context.chars().count();
+                if let Some(judge) = &self.judge {
+                    let (text, first_text) = self
+                        .chat_service
+                        .answer(&reader, &context, &query.query, &history, &session)
+                        .await?;
+                    let total_ms = millis(start.elapsed());
+                    // shortcut: the count restarts at midnight UTC, so the cost of
+                    // the question running then is wrong. Sum the calls if it matters.
+                    let credits = usage::guard::total_spend_today() - spent;
+                    let (verdict, judge_credits) =
+                        judge.check(&context, &history, &query.query, &text).await?;
+                    answer = Some(AnswerReport {
+                        text,
+                        context,
+                        first_text_ms: millis(first_text - start),
+                        total_ms,
+                        credits,
+                        judge_credits,
+                        verdict,
+                    });
+                }
+                (found.pre_rerank, post, passages, context_chars)
             }
             Profile::Mcp => {
                 let found = self
@@ -597,6 +633,7 @@ impl RagEvalContext {
             metrics_post: post.metrics,
             metrics_context: read.metrics,
             context_chars,
+            answer,
         })
     }
 }
@@ -892,6 +929,7 @@ mod tests {
             metrics_post: scored().metrics,
             metrics_context: scored().metrics,
             context_chars: 100,
+            answer: None,
         }
     }
 

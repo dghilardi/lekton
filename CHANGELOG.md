@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `rag-eval --judge-model <model>` also writes the answer to each question, as the chat does, and has a second model check it: how many facts the documents support, whether the citations are right, and whether the chat says so when the documentation has no answer. It also reports the time and cost of the answers.
+
 - `rag-bench` can measure retrieval as readers with different access levels, on pages and PDF or text attachments, and for the MCP search tool as well as for chat. Questions without an answer are scored apart. `--baseline` compares a run with an earlier one, and CI does so on a public set of 81 questions in English and Italian.
 
 ### Changed

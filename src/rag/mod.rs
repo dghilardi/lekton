@@ -13,6 +13,8 @@ pub mod embedding;
 #[cfg(feature = "ssr")]
 pub mod eval;
 #[cfg(feature = "ssr")]
+pub mod eval_answer;
+#[cfg(feature = "ssr")]
 pub mod eval_corpus;
 #[cfg(feature = "ssr")]
 pub mod extraction;

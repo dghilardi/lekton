@@ -28,6 +28,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- The usage credits, budgets and limits count the reasoning tokens of Vertex AI models, which Google bills as output. Before, they were left out, so models that reason looked cheaper than they are.
+
 - Badges and the table headers of a page keep upper and lower case as written. Before, they were all in capitals, so token scopes that differ only by case looked the same, and `basePath` read as "BASEPATH".
 
 - The warning about context cost in the Prompt Library can be read in the dark theme, and stars and "beta" badges are amber instead of mauve in the light one.

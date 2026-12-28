@@ -78,9 +78,12 @@ pub struct TokenUsage {
 
 impl From<&CompletionUsage> for TokenUsage {
     fn from(usage: &CompletionUsage) -> Self {
+        // Vertex bills reasoning as output but leaves it out of
+        // `completion_tokens`: only the total has it. OpenAI has it in both.
+        let output = usage.total_tokens.saturating_sub(usage.prompt_tokens);
         Self {
             prompt: u64::from(usage.prompt_tokens),
-            completion: u64::from(usage.completion_tokens),
+            completion: u64::from(usage.completion_tokens.max(output)),
             estimated: false,
         }
     }
@@ -239,6 +242,22 @@ mod tests {
                 estimated: false
             }
         );
+    }
+
+    #[test]
+    fn reasoning_left_out_of_the_completion_is_counted() {
+        // As reported by Vertex AI: 38 + 5 + 754 of reasoning.
+        let vertex = CompletionUsage {
+            total_tokens: 797,
+            ..completion_usage(38, 5)
+        };
+        assert_eq!(TokenUsage::from(&vertex).completion, 759);
+
+        let without_total = CompletionUsage {
+            total_tokens: 0,
+            ..completion_usage(38, 5)
+        };
+        assert_eq!(TokenUsage::from(&without_total).completion, 5);
     }
 
     #[test]

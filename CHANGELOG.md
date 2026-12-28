@@ -42,6 +42,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Pages are split better for chat and semantic search, from the next re-index. A heading no longer becomes a passage of its own, with no text: it stays with the text, table or diagram below it. Passages know the level 3 heading they are in, so that **Staging** and **Production** under one section can be told apart. Large code blocks no longer repeat lines or lose line breaks, and those over 1,024 tokens are split, because embedding models read only the beginning of a longer text.
+
 - Pages are indexed as documents on Vertex AI, as Google recommends, and only questions are embedded as questions. Before, `gemini-embedding-001` treated every page as a question. Line breaks and indentation of code and tables now reach the embedding model. **Re-index after the upgrade**: until then, pages saved after it rank a little higher than the others. The re-index computes every vector again, and the old embedding cache can then be deleted from **Data Maintenance**.
 
 - The usage credits, budgets and limits count the reasoning tokens of Vertex AI models, which Google bills as output. Before, they were left out, so models that reason looked cheaper than they are.

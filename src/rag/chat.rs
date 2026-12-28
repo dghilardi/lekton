@@ -25,7 +25,9 @@ use crate::rag::client::{bounded_step, format_llm_error};
 use crate::rag::hyde::HydeService;
 use crate::rag::provider::LlmProvider;
 use crate::rag::query_rewriter::QueryRewriter;
-use crate::rag::retrieval::{preview_text, RetrievalEngine, RetrievalMode, SearchText};
+use crate::rag::retrieval::{
+    preview_text, section_headings, RetrievalEngine, RetrievalMode, SearchText,
+};
 use crate::rag::vectorstore::{SearchFilter, SourceKind, VectorSearchResult};
 use crate::usage;
 use crate::usage::UsageKey;
@@ -1177,8 +1179,7 @@ fn build_source_references(
         let section_title = if is_attachment {
             result.source_page.map(|p| format!("p. {p}"))
         } else {
-            result
-                .section_path
+            section_headings(&result.section_path, &result.section_anchor)
                 .last()
                 .map(|heading| plain_text_line(heading))
                 .filter(|heading| !heading.is_empty())
@@ -1589,6 +1590,22 @@ mod tests {
             sources[1].section_anchor.as_deref(),
             Some("architecture-deployment")
         );
+    }
+
+    #[test]
+    fn a_source_is_named_after_the_section_it_links_to() {
+        // Two subsections of one section are one source, with its title.
+        let passage = |subsection: &str| VectorSearchResult {
+            document_slug: "docs/deploy".into(),
+            section_path: vec!["Deploy".into(), "Environments".into(), subsection.into()],
+            section_anchor: "environments".into(),
+            chunk_text: subsection.into(),
+            ..Default::default()
+        };
+        let sources = build_source_references(&[passage("Staging"), passage("Production")]);
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].section_title.as_deref(), Some("Environments"));
+        assert_eq!(sources[0].section_anchor.as_deref(), Some("environments"));
     }
 
     #[test]

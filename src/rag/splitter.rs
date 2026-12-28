@@ -1,20 +1,27 @@
 use super::splitter_blocks::{
-    markdown_blocks, merge_broken_blocks, protected_ranges, MarkdownBlockKind,
+    markdown_blocks, merge_broken_blocks, protected_ranges, split_code_block, MarkdownBlockKind,
 };
 use super::splitter_mermaid::split_mermaid_block;
-use super::splitter_sections::{merge_small_sections, split_into_sections, MIN_SECTION_CHARS};
+use super::splitter_sections::{
+    join_fragments, merge_small_sections, split_into_sections, subsections, MIN_SECTION_CHARS,
+};
 use super::splitter_table::split_table_block;
 use text_splitter::{ChunkConfig, MarkdownSplitter};
 use tiktoken_rs::cl100k_base;
+
+/// A code block up to this size stays in one chunk, whatever the chunk size. The
+/// embedding models in use read 2,048 tokens and ignore the rest.
+const MAX_CODE_TOKENS: usize = 1024;
 
 /// A chunk produced by splitting a Markdown document.
 #[derive(Debug, Clone)]
 pub struct SplitChunk {
     /// The raw text of this chunk (used as display text for injection into prompts).
     pub text: String,
-    /// Heading hierarchy above this chunk (e.g. `["Architecture", "Storage Layer"]`).
+    /// Heading hierarchy above this chunk (e.g. `["Architecture", "Storage Layer"]`),
+    /// down to the H3 that holds most of it, if any.
     pub section_path: Vec<String>,
-    /// The page id of the deepest heading, as the document renderer emits it
+    /// The page id of the deepest H1 or H2, as the document renderer emits it
     /// (e.g. `"storage-layer"`, or `"_flux"` for `## Flux {#_flux}`), so
     /// `/docs/{slug}#{anchor}` lands on the section.
     pub section_anchor: String,
@@ -34,6 +41,8 @@ pub struct SplitChunk {
 /// 1. Split by H1/H2 headings into sections; merge sections smaller than
 ///    `MIN_SECTION_CHARS` forward into the next section.
 /// 2. Apply a token-aware `MarkdownSplitter` (cl100k_base) with overlap to each section.
+///    Tables and diagrams are chunks of their own, and code blocks are kept whole
+///    up to `MAX_CODE_TOKENS`. A heading left alone joins the chunk after it.
 ///
 /// `chunk_size_tokens` and `chunk_overlap_tokens` come from `RagConfig` and are forwarded
 /// from `DefaultRagService`. Each chunk carries `section_path` and `section_anchor`
@@ -63,24 +72,26 @@ pub fn split_document(
         let section_anchor = section.anchor.clone();
 
         let split_regular = |segment: &str, base_offset: usize| -> Vec<(usize, String)> {
-            let protected = protected_ranges(segment);
-            let raw: Vec<(usize, String)> = splitter
+            let raw = splitter
                 .chunk_indices(segment)
                 .filter(|(_, t)| !t.trim().is_empty())
-                .map(|(off, t)| (off, t.to_string()))
-                .collect();
-            merge_broken_blocks(raw, &protected)
+                .map(|(off, t)| off..off + t.len());
+            merge_broken_blocks(raw, &protected_ranges(segment))
                 .into_iter()
-                .map(|(off, text)| (base_offset + off, text))
+                .map(|range| (base_offset + range.start, segment[range].to_string()))
                 .collect()
         };
 
-        let special_blocks = markdown_blocks(&section.text).into_iter().filter(|block| {
-            matches!(
-                block.kind,
-                MarkdownBlockKind::Table | MarkdownBlockKind::Mermaid
-            )
-        });
+        let count_tokens = |text: &str| tokenizer.encode_ordinary(text).len();
+        let max_code_tokens = MAX_CODE_TOKENS.max(chunk_size_tokens);
+        let special_blocks = markdown_blocks(&section.text)
+            .into_iter()
+            .filter(|block| match block.kind {
+                MarkdownBlockKind::Table | MarkdownBlockKind::Mermaid => true,
+                MarkdownBlockKind::Code => {
+                    count_tokens(&section.text[block.range.clone()]) > max_code_tokens
+                }
+            });
         let mut safe: Vec<(usize, String)> = Vec::new();
         let mut cursor = 0usize;
         for block in special_blocks {
@@ -105,7 +116,12 @@ pub fn split_document(
                         &tokenizer,
                     ));
                 }
-                MarkdownBlockKind::Code => {}
+                MarkdownBlockKind::Code => safe.extend(split_code_block(
+                    &section.text[block.range.clone()],
+                    block.range.start,
+                    max_code_tokens,
+                    count_tokens,
+                )),
             }
             cursor = block.range.end;
         }
@@ -113,7 +129,18 @@ pub fn split_document(
             safe.extend(split_regular(&section.text[cursor..], cursor));
         }
 
-        for (rel_offset, text) in safe {
+        let subsections = subsections(&section.text);
+        for (rel_offset, text) in join_fragments(safe) {
+            let range = rel_offset..rel_offset + text.len();
+            let subsection = subsections.iter().find(|(below, _)| {
+                let shared = below
+                    .end
+                    .min(range.end)
+                    .saturating_sub(below.start.max(range.start));
+                shared * 2 > text.len()
+            });
+            let mut section_path = section.heading_path.clone();
+            section_path.extend(subsection.map(|(_, title)| title.clone()));
             let abs_byte_offset = section.byte_offset + rel_offset;
             // Compute char_offset from two known-safe slices instead of
             // content[..abs_byte_offset]: merged sections add a '\n' separator
@@ -123,7 +150,7 @@ pub fn split_document(
                 + section.text[..rel_offset].chars().count();
             chunks.push(SplitChunk {
                 text,
-                section_path: section.heading_path.clone(),
+                section_path,
                 section_anchor: section_anchor.clone(),
                 byte_offset: abs_byte_offset,
                 char_offset,
@@ -299,6 +326,142 @@ mod tests {
     }
 
     #[test]
+    fn a_large_code_block_repeats_no_line_and_keeps_its_line_breaks() {
+        let lines: Vec<String> = (0..120).map(|i| format!("key_{i}: value {i}")).collect();
+        let block = format!("```yaml\n---\n{}\n```", lines.join("\n"));
+        let content = format!("# Config\n\nThe settings of the service.\n\n{block}\n");
+        let chunks = split_document(&content, TOKENS, OVERLAP);
+        let whole: Vec<_> = chunks.iter().filter(|c| c.text.contains(&block)).collect();
+        assert_eq!(whole.len(), 1, "the block is whole and as written");
+        for line in &lines {
+            let line = format!("{line}\n");
+            assert_eq!(
+                chunks
+                    .iter()
+                    .map(|c| c.text.matches(&line).count())
+                    .sum::<usize>(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn a_code_block_that_no_model_reads_whole_is_split() {
+        let body: String = (0..1500)
+            .map(|i| format!("key_{i}: value number {i}\n"))
+            .collect();
+        let content = format!("# Config\n\n```yaml\n{body}```\n");
+        let chunks = split_document(&content, TOKENS, OVERLAP);
+        let tokenizer = cl100k_base().unwrap();
+        assert!(chunks.len() > 5);
+        for chunk in &chunks {
+            assert!(tokenizer.encode_ordinary(&chunk.text).len() < MAX_CODE_TOKENS + 20);
+            assert!(chunk.text.contains("```yaml\n") && chunk.text.ends_with("```"));
+        }
+        for i in [0, 777, 1499] {
+            let line = format!("key_{i}: value number {i}\n");
+            assert_eq!(chunks.iter().filter(|c| c.text.contains(&line)).count(), 1);
+        }
+    }
+
+    /// Enough text to fill more than one chunk.
+    fn long_text(topic: &str) -> String {
+        format!("The {topic} cluster runs the service with its own settings. ").repeat(60)
+    }
+
+    #[test]
+    fn a_passage_names_the_h3_it_is_in_and_links_to_the_section_above() {
+        let content = format!(
+            "# Deploy\n\n## Environments\n\n{}\n\n### Staging\n\n{}\n\n### Production\n\n{}\n\n\
+             ```sh\n### not a heading\n```\n\n## Rollback\n\n{}",
+            long_text("shared"),
+            long_text("staging"),
+            long_text("production"),
+            long_text("previous"),
+        );
+        let html = crate::rendering::markdown::render_markdown(&content);
+        let chunks = split_document(&content, TOKENS, OVERLAP);
+        for (topic, path, anchor) in [
+            ("shared", vec!["Deploy", "Environments"], "environments"),
+            (
+                "staging",
+                vec!["Deploy", "Environments", "Staging"],
+                "environments",
+            ),
+            (
+                "production",
+                vec!["Deploy", "Environments", "Production"],
+                "environments",
+            ),
+            ("previous", vec!["Deploy", "Rollback"], "rollback"),
+        ] {
+            let about = format!("The {topic} cluster");
+            let mostly = |c: &&SplitChunk| {
+                c.text.matches(&about).count() * 2 > c.text.matches(" cluster runs").count()
+            };
+            let found: Vec<_> = chunks.iter().filter(mostly).collect();
+            assert!(found.len() > 1, "{topic}");
+            for chunk in found {
+                assert_eq!(chunk.section_path, path);
+                assert_eq!(chunk.section_anchor, anchor);
+                assert!(html.contains(&format!("id=\"{anchor}\"")));
+            }
+        }
+    }
+
+    #[test]
+    fn h3_headings_with_the_same_text_stay_in_their_own_section() {
+        let content = format!(
+            "# API\n\n## Create\n\n### Example\n\n{}\n\n## Delete\n\n### Example\n\n{}",
+            long_text("create"),
+            long_text("delete"),
+        );
+        let chunks = split_document(&content, TOKENS, OVERLAP);
+        for (topic, section, anchor) in [
+            ("create", "Create", "create"),
+            ("delete", "Delete", "delete"),
+        ] {
+            let about = format!("The {topic} cluster");
+            for chunk in chunks.iter().filter(|c| c.text.contains(&about)) {
+                assert_eq!(chunk.section_path, ["API", section, "Example"]);
+                assert_eq!(chunk.section_anchor, anchor);
+            }
+        }
+    }
+
+    #[test]
+    fn a_heading_is_never_a_chunk_of_its_own() {
+        let table: String = (0..60)
+            .map(|i| format!("| name-{i} | value-{i} |\n"))
+            .collect();
+        let content = format!(
+            "# Guide\n\n{0}\n\n## Settings\n\n### Ports\n\n| Name | Value |\n| --- | --- |\n{table}\n\
+             <!-- START -->\n\n### Limits\n\n{0}\n\n### Last\n",
+            long_text("main").replace(". ", ", "),
+        );
+        let chunks = split_document(&content, 80, 20);
+        for chunk in &chunks {
+            assert!(
+                chunk.text.chars().count() > 40,
+                "near empty: {:?}",
+                chunk.text
+            );
+        }
+        for heading in ["### Ports", "### Limits", "### Last"] {
+            assert_eq!(
+                chunks.iter().filter(|c| c.text.contains(heading)).count(),
+                1,
+                "{heading}"
+            );
+        }
+        let ports = chunks
+            .iter()
+            .find(|c| c.text.contains("### Ports"))
+            .unwrap();
+        assert!(ports.text.contains("| name-0 | value-0 |"));
+    }
+
+    #[test]
     fn small_sections_are_merged() {
         let content = "# A\n\nShort.\n\n# B\n\nAlso short.\n";
         let chunks = split_document(content, TOKENS, OVERLAP);
@@ -384,7 +547,8 @@ mod tests {
             .map(|i| format!("| val-{i} | data-{i} | info-{i} |\n"))
             .collect();
         let table = format!("{header}\n{delimiter}\n{rows}");
-        let content = format!("# Section\n\nIntro.\n\n{}\nOutro.\n", table);
+        let content =
+            format!("# Section\n\nAn introduction before the table.\n\n{table}\nOutro.\n");
         let chunks = split_document(&content, 80, 0);
         let table_chunks = table_chunks(&chunks, header);
         assert!(
@@ -426,7 +590,7 @@ mod tests {
         let header = "| Setting | Value |";
         let delimiter = "| --- | --- |";
         let content = format!(
-            "# Section\n\nIntro before.\n\n{header}\n{delimiter}\n| retries | 3 |\n\nOutro after.\n"
+            "# Section\n\nAn introduction before the block.\n\n{header}\n{delimiter}\n| retries | 3 |\n\nA closing remark after the block.\n"
         );
         let chunks = split_document(&content, TOKENS, OVERLAP);
         let table_chunks = table_chunks(&chunks, header);
@@ -434,21 +598,29 @@ mod tests {
         assert_eq!(table_chunks.len(), 1);
         assert_each_table_chunk_has_header(&table_chunks, header, delimiter);
         assert!(table_chunks[0].text.contains("| retries | 3 |"));
-        assert!(!table_chunks[0].text.contains("Intro before."));
-        assert!(!table_chunks[0].text.contains("Outro after."));
+        assert!(!table_chunks[0]
+            .text
+            .contains("An introduction before the block."));
+        assert!(!table_chunks[0]
+            .text
+            .contains("A closing remark after the block."));
     }
 
     #[test]
     fn small_mermaid_block_is_isolated_from_surrounding_text() {
         let content =
-            "# Section\n\nIntro before.\n\n```mermaid\nflowchart TD\nA --> B\n```\n\nOutro after.\n";
+            "# Section\n\nAn introduction before the block.\n\n```mermaid\nflowchart TD\nA --> B\n```\n\nA closing remark after the block.\n";
         let chunks = split_document(content, TOKENS, OVERLAP);
         let mermaid_chunks = mermaid_fenced_chunks(&chunks);
 
         assert_eq!(mermaid_chunks.len(), 1);
         assert!(mermaid_chunks[0].text.contains("flowchart TD"));
-        assert!(!mermaid_chunks[0].text.contains("Intro before."));
-        assert!(!mermaid_chunks[0].text.contains("Outro after."));
+        assert!(!mermaid_chunks[0]
+            .text
+            .contains("An introduction before the block."));
+        assert!(!mermaid_chunks[0]
+            .text
+            .contains("A closing remark after the block."));
         assert_mermaid_fence_balanced(mermaid_chunks[0]);
     }
 
@@ -483,7 +655,7 @@ mod tests {
     fn oversized_table_row_is_not_split() {
         let long_cell = "long-cell ".repeat(120);
         let content = format!(
-            "# Section\n\n| A | B |\n| --- | --- |\n| key | {} |\n",
+            "# Section\n\nAn introduction before the table.\n\n| A | B |\n| --- | --- |\n| key | {} |\n",
             long_cell
         );
         let chunks = split_document(&content, 40, 0);

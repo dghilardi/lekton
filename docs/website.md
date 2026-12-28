@@ -31,6 +31,8 @@ The gallery uses unedited PNG screenshots under `website/screens/`. To refresh
 them, load the repository demo with search enabled, sign in as the demo admin
 and capture both themes in Chromium at 1100 × 710 CSS pixels (device scale 1).
 The current captures come from the Linux x86_64 release of Lekton 0.48.0.
+The deployment guide and search views also include the payment guides
+and API example from the tutorials in the sidebar.
 
 | File prefix | Page or action |
 | --- | --- |

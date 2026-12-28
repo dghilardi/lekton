@@ -4,56 +4,30 @@ Welcome to **Lekton** — your Internal Developer Portal. This guide will get yo
 
 ## What is Lekton?
 
-Lekton is a dynamic documentation platform designed for engineering teams. Unlike static site generators, Lekton allows you to push documentation updates directly from your CI/CD pipeline — no rebuilds required.
+Lekton brings guides, API contracts and prompts from Git into one searchable portal. Your team reviews changes in Git and publishes them with `lekton-sync`.
 
-## Quick Start
+## Explore the demo
 
-### 1. Push Documentation
+Open **Payment Service API** in the registry and select version 2.0.0. Look for `POST /charges`. What happens if you reuse an idempotency key with a different request body?
 
-Use the Lekton Ingest API to publish docs from your CI/CD pipeline:
+## Publish a guide
+
+Follow [Publish your first guide from Git](https://dghilardi.github.io/lekton/docs/publish-from-git/) to add a retry policy. Give the import a stable source ID in `docs/.lekton.yml` and include `lekton-import: true` in the Markdown front matter.
+
+With `LEKTON_URL` and `LEKTON_TOKEN` set for your local demo, preview the changes, then publish.
 
 ```bash
-curl -X POST https://lekton.yourcompany.com/api/v1/ingest \
-  -H "Content-Type: application/json" \
-  -d '{
-    "service_token": "your-token",
-    "slug": "my-service/setup",
-    "title": "My Service Setup Guide",
-    "content": "# Setup\n\nFollow these steps...",
-    "access_level": "developer",
-    "service_owner": "backend-team",
-    "tags": ["setup", "my-service"]
-  }'
+lekton-sync --dry-run ./docs
+lekton-sync ./docs
 ```
 
-### 2. Browse Documentation
+## Check access
 
-Navigate the sidebar to explore documentation organized by team and topic. Use the search bar to find specific content.
+Sign in as `admin` to read the new guide. In a separate private window sign in as `public` and check the same URL. The guide requires the developer level, so the public reader should not see the text.
 
-### 3. Access Control
+## Publish from CI
 
-Documents are protected by **Role-Based Access Control (RBAC)**:
-
-| Role        | Access                                               |
-|-------------|------------------------------------------------------|
-| **Public**      | Publicly accessible documentation                    |
-| **Developer**   | Internal engineering docs                            |
-| **Architect**   | Architecture decision records, system design         |
-| **Admin**       | Full access including sensitive operational docs     |
-
-## GitHub Actions Integration
-
-Add this step to your workflow to auto-publish docs:
-
-```yaml
-- name: Publish to Lekton
-  run: |
-    curl -sf -X POST $LEKTON_URL/api/v1/ingest \
-      -H "Content-Type: application/json" \
-      -d @docs/lekton-payload.json
-  env:
-    LEKTON_URL: ${{ secrets.LEKTON_URL }}
-```
+Keep the service token in a CI secret and [run the CLI after review](https://dghilardi.github.io/lekton/docs/ci/). Use a personal token to [connect an MCP client](https://dghilardi.github.io/lekton/docs/mcp/).
 
 ## Next Steps
 

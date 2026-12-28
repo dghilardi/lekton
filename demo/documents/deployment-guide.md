@@ -1,6 +1,6 @@
 # Deployment Guide
 
-This guide covers deploying Lekton in production environments using Docker and Kubernetes.
+Run the Docker demo locally, then plan a separate production deployment with private storage and your own credentials.
 
 ## Prerequisites
 
@@ -11,7 +11,7 @@ This guide covers deploying Lekton in production environments using Docker and K
 
 ## Docker Compose Deployment
 
-The simplest way to deploy Lekton:
+Use an isolated machine. The demo exposes service ports and uses known credentials.
 
 ```bash
 # Clone the repository
@@ -19,7 +19,7 @@ git clone https://github.com/dghilardi/lekton.git
 cd lekton
 
 # Start all services
-docker compose up -d
+docker compose up -d --build lekton demo-loader
 
 # Check service health
 docker compose ps
@@ -29,16 +29,18 @@ docker compose ps
 
 | Variable            | Required | Description                        |
 |---------------------|----------|------------------------------------|
-| `MONGODB_URI`       | Yes      | MongoDB connection string          |
-| `S3_BUCKET`         | Yes      | S3 bucket for content storage      |
-| `S3_ENDPOINT`       | No       | Custom S3 endpoint (Garage, MinIO) |
-| `AWS_ACCESS_KEY_ID` | Yes      | S3 access key                      |
-| `AWS_SECRET_ACCESS_KEY` | Yes  | S3 secret key                      |
-| `SERVICE_TOKEN`     | Yes      | Token for ingestion API auth       |
-| `DEMO_MODE`         | No       | Enable demo auth (never in prod!)  |
-| `RUST_LOG`          | No       | Log level filter                   |
+| `LKN__DATABASE__URI`       | No       | MongoDB connection string (defaults to localhost)          |
+| `LKN__STORAGE__BUCKET`         | Yes      | S3 bucket for content storage      |
+| `LKN__STORAGE__ENDPOINT`       | No       | Custom S3 endpoint (Garage, MinIO) |
+| `AWS_ACCESS_KEY_ID` | No       | S3 access key if using static credentials                      |
+| `AWS_SECRET_ACCESS_KEY` | No   | S3 secret key if using static credentials                      |
+| `LKN__AUTH__SERVICE_TOKEN`     | No       | Legacy shared token. Prefer scoped service tokens.       |
+| `LKN__AUTH__DEMO_MODE`         | No       | Enable demo auth (never in prod!)  |
+| `LKN__SERVER__LOG_FILTER`          | No       | Log level filter                   |
 
 ## Kubernetes Deployment
+
+These excerpts illustrate the topology. Replace the image placeholder with a pinned build, provide the `lekton-secrets` Secret and configure [production sign-in](https://dghilardi.github.io/lekton/docs/authentication/) and TLS before exposing the service.
 
 ### Topology
 
@@ -75,10 +77,10 @@ metadata:
   name: lekton-config
   namespace: lekton
 data:
-  MONGODB_URI: "mongodb://mongo-svc.lekton:27017"
-  S3_BUCKET: "lekton-docs"
-  S3_ENDPOINT: "http://garage-svc.lekton:3900"
-  RUST_LOG: "lekton=info"
+  LKN__DATABASE__URI: "mongodb://mongo-svc.lekton:27017"
+  LKN__STORAGE__BUCKET: "lekton-docs"
+  LKN__STORAGE__ENDPOINT: "http://garage-svc.lekton:3900"
+  LKN__SERVER__LOG_FILTER: "lekton=info"
 ```
 
 ### Deployment
@@ -101,7 +103,7 @@ spec:
     spec:
       containers:
         - name: lekton
-          image: ghcr.io/dghilardi/lekton:latest
+          image: registry.example.com/lekton:0.48.0
           ports:
             - containerPort: 3000
           envFrom:
@@ -111,7 +113,7 @@ spec:
                 name: lekton-secrets
           readinessProbe:
             httpGet:
-              path: /
+              path: /health/ready
               port: 3000
             initialDelaySeconds: 5
             periodSeconds: 10
@@ -121,14 +123,14 @@ spec:
 
 Lekton exposes the following endpoints for monitoring:
 
-- `GET /` — Returns 200 when the application is ready
-- `GET /api/auth/me` — Validates auth layer is functional
+- `GET /health` — Checks process liveness
+- `GET /health/ready` — Checks readiness for traffic
 
 ## Upgrading
 
-1. Pull the latest image: `docker compose pull lekton`
-2. Restart: `docker compose up -d lekton`
-3. Verify health: `curl http://localhost:3000`
+1. Back up MongoDB and the bucket. Check the [upgrade guide](https://dghilardi.github.io/lekton/docs/production/#prepare-for-an-upgrade).
+2. Deploy the new server and its matching static assets together.
+3. Check `GET /health/ready`, a protected page and a test publication.
 
 > **Note:** Database migrations are handled automatically on startup.
 
@@ -144,10 +146,10 @@ The following assets are available for reference:
 ### Common Issues
 
 **Container fails to start:**
-- Verify MongoDB is reachable: `mongosh $MONGODB_URI`
-- Verify S3 is reachable: `curl $S3_ENDPOINT`
+- Verify MongoDB is reachable: `mongosh $LKN__DATABASE__URI`
+- Verify S3 is reachable: `curl $LKN__STORAGE__ENDPOINT`
 - Check logs: `docker compose logs lekton`
 
 **Documents not appearing:**
 - Verify the ingest API is working: check `docker compose logs demo-loader`
-- Verify the service token matches: compare `SERVICE_TOKEN` env var
+- Check the service token’s scope and the source’s publishing-token list.

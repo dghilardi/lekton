@@ -5,7 +5,7 @@ Lekton exposes a REST API for programmatic document management and authenticatio
 ## Base URL
 
 ```
-https://lekton.yourcompany.com/api
+https://lekton.example.com
 ```
 
 ## Authentication
@@ -22,7 +22,7 @@ For CI/CD integration, include the service token in the request body:
 
 ### Demo Mode (Web UI)
 
-When `DEMO_MODE=true`, use the web login:
+When `LKN__AUTH__DEMO_MODE=true`, use the web login:
 
 ```bash
 POST /api/auth/login
@@ -50,7 +50,7 @@ Ingest a document into Lekton. This creates or updates a document by slug.
 | `slug`         | string   | Yes      | URL-safe path (e.g., `team/doc`)     |
 | `title`        | string   | Yes      | Human-readable title                 |
 | `content`      | string   | Yes      | Raw Markdown content                 |
-| `access_level` | string   | Yes      | `public`, `developer`, `architect`, or `admin` |
+| `access_level` | string   | Yes      | An existing content access level |
 | `service_owner`| string   | Yes      | Team/service that owns this doc      |
 | `tags`         | string[] | No       | Tags for categorization              |
 
@@ -61,6 +61,8 @@ curl -X POST http://localhost:3000/api/v1/ingest \
   -H "Content-Type: application/json" \
   -d '{
     "service_token": "demo-ingest-token",
+    "source_id": "demo/backend",
+    "source_path": "docs/auth-guide.md",
     "slug": "backend/auth-guide",
     "title": "Authentication Guide",
     "content": "# Authentication\n\nThis guide covers...",
@@ -70,23 +72,7 @@ curl -X POST http://localhost:3000/api/v1/ingest \
   }'
 ```
 
-**Success Response (200):**
-
-```json
-{
-  "message": "Document ingested successfully",
-  "slug": "backend/auth-guide",
-  "s3_key": "docs/backend_auth-guide.md"
-}
-```
-
-**Error Responses:**
-
-| Status | Condition                        |
-|--------|----------------------------------|
-| 400    | Invalid access level or empty slug |
-| 401    | Invalid service token            |
-| 500    | Database or storage error        |
+A successful import returns the slug and storage key. For large imports, use the [long-polling workflow](https://dghilardi.github.io/lekton/docs/operations/#durable-document-imports). A queued job still needs to finish.
 
 ---
 
@@ -111,7 +97,8 @@ Authenticate with built-in credentials.
   "user": {
     "user_id": "demo-demo",
     "email": "demo@demo.lekton.dev",
-    "access_level": "Developer"
+    "name": "Demo User",
+    "is_admin": false
   }
 }
 ```
@@ -128,7 +115,8 @@ Returns the currently authenticated user from the session cookie.
 {
   "user_id": "demo-demo",
   "email": "demo@demo.lekton.dev",
-  "access_level": "Developer"
+  "name": "Demo User",
+  "is_admin": false
 }
 ```
 
@@ -144,4 +132,4 @@ Clears the session cookie.
 
 ## Rate Limits
 
-There are no built-in rate limits in the current release. For production deployments, use a reverse proxy (nginx, Caddy, etc.) to enforce rate limiting.
+Dynamic routes have a per-IP rate limit. AI calls also have a per-user limiter. Configure [trusted proxies and rate limits](https://dghilardi.github.io/lekton/docs/operations/#reverse-proxy-and-rate-limiting) before exposing the service.

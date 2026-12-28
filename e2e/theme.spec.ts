@@ -56,6 +56,20 @@ test.describe('Theme', () => {
     expect(themeAfterReload).toEqual(themeAfterToggle);
   });
 
+  test('the system theme follows the device without a reload', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.goto('/');
+    const html = page.locator('html');
+    await expect(html).toHaveAttribute('data-theme', 'light');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect(html).toHaveAttribute('data-theme', 'dark');
+    // A theme chosen by the reader stays.
+    await page.evaluate(() => localStorage.setItem('lekton-theme', 'dark'));
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForTimeout(200);
+    await expect(html).toHaveAttribute('data-theme', 'dark');
+  });
+
   test('syntax colours follow --lekton-code-scheme, not the page theme', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('lekton-theme', 'light'));
     await page.goto('/docs/mermaid-test');

@@ -114,7 +114,7 @@ keyed by `user:<id>`. Replacements must match the current revision, starting
 at zero for a missing record. Report a stale revision as a conflict before
 validating the grants. Revoking the final grant retains the revision.
 
-The User Management panel lets Super Admins edit another user's grants
+The Users panel lets Super Admins edit another user's grants
 independently of access levels. Save the whole set through the audited REST
 API. On revision conflict, keep the draft visible until explicit reload and
 never retry it against a newer revision.

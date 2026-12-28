@@ -11,7 +11,7 @@ Preview the complete checkout before publishing. If a different repository can w
 ## Assign a source maintainer
 
 Enable the registry with `LKN__FEATURES__SOURCES=true`. Assign **Source
-Maintainer** on an exact source ID, then open **Documentation Sources**
+Maintainer** on an exact source ID, then open **Sources**
 from the account menu. A global grant covers all sources. The web panel
 and MCP `list_sources` include discovered sources and saved entries with
 zero documents.

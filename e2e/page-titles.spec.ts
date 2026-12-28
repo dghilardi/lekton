@@ -51,7 +51,7 @@ test.describe('page titles', () => {
 
     await page.goto('/admin/tokens');
     await page.getByRole('link', { name: 'Users', exact: true }).click();
-    await expect(page).toHaveTitle('User Management · Admin · Lekton');
+    await expect(page).toHaveTitle('Users · Admin · Lekton');
     await page.getByRole('link', { name: 'Lekton home' }).click();
     await expect(page).toHaveTitle('Lekton — Internal Developer Portal');
   });

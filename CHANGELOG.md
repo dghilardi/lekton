@@ -18,6 +18,14 @@ All notable changes to this project will be documented in this file.
 
 - With Vertex AI, up to 8 passages are embedded at the same time, so a re-index takes a fraction of the time. Before, they were sent one by one.
 
+- The header, and the menu on phones, mark the section being visited.
+
+- The address of the chat follows the open conversation, so that it can be reloaded or bookmarked. An address of a conversation that was deleted says so. The two example questions about Lekton are gone: they did not suit the documentation of most portals.
+
+- The pages of the administration have the same name as in the menu. **Nav Ordering** no longer promises settings it does not have.
+
+- On a documentation page, the release selector, **Edit**, **Archive** and the link buttons are together at the end of the breadcrumb row, and move below it on phones when there is no room.
+
 - The Audit Log shows users by name and email in place of their internal ID, also in past events, and can be searched by email. The ID remains for accounts that no longer exist.
 
 - The page of a schema lists its versions from the newest. The row of badges that repeated the version selector is gone.
@@ -26,7 +34,7 @@ All notable changes to this project will be documented in this file.
 
 - **Nav Ordering** opens with the main sections only: each one opens to show what is inside it. **Save Order** stays in view at the bottom.
 
-- **Index Management** asks before a full re-index starts.
+- **Indexes** asks before a full re-index starts.
 
 - The **Custom CSS** page says that the portal can also have a theme file, `custom.css`, and links to it. Before, a portal with its theme there looked as if it had none.
 
@@ -43,6 +51,10 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - Pages are indexed as documents on Vertex AI, as Google recommends, and only questions are embedded as questions. Before, `gemini-embedding-001` treated every page as a question. Line breaks and indentation of code and tables now reach the embedding model. **Re-index after the upgrade**: until then, pages saved after it rank a little higher than the others. The re-index computes every vector again, and the old embedding cache can then be deleted from **Data Maintenance**.
+
+- The **System** theme follows the device when it switches between light and dark, without reloading the page.
+
+- A task list shows only its checkboxes. Before, each one had a bullet beside it.
 
 - The usage credits, budgets and limits count the reasoning tokens of Vertex AI models, which Google bills as output. Before, they were left out, so models that reason looked cheaper than they are.
 

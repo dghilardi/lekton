@@ -45,6 +45,10 @@ pub fn TopNavbarLinks() -> impl IntoView {
     let schema_enabled = crate::app::use_feature(|f| f.schema_registry);
     let learn_enabled = crate::app::use_feature(|f| f.learn);
 
+    let pathname = leptos_router::hooks::use_location().pathname;
+    let path = Signal::derive(move || pathname.get());
+    let area = move |prefix: &'static str| in_area(path, prefix);
+
     // How many tier-1 entries fit in the row; the rest move under "More".
     // Titles and the space left beside the search bar vary, so a fixed count
     // cannot work — measure in the browser. SSR shows them all (clipped).
@@ -92,6 +96,9 @@ pub fn TopNavbarLinks() -> impl IntoView {
                         .cloned()
                         .collect());
 
+                    let section = current_section(path, items.clone());
+                    let here = move |slug: &str| is_section(section, slug);
+
                     // Tier 1 max-items logic
                     let n_s = standalone.len();
                     let vis_s = n_s.min(MAX_DOCS_ITEMS);
@@ -104,6 +111,17 @@ pub fn TopNavbarLinks() -> impl IntoView {
                     let has_altro = !altro_standalone.is_empty() || !altro_groups.is_empty();
                     let n_t1 = vis_s + vis_g;
                     let show_more = move || has_altro || fit.get() < n_t1;
+                    let in_row: Vec<Vec<String>> = t1_standalone
+                        .iter()
+                        .map(|item| vec![item.slug.clone()])
+                        .chain(t1_groups.iter().map(|group| group.items.clone()))
+                        .collect();
+                    let more_current = move || {
+                        section
+                            .get()
+                            .is_some_and(|slug| !in_row.iter().take(fit.get()).any(|entry| entry.contains(&slug)))
+                            .then_some("true")
+                    };
 
                     // Clones for each tier
                     let t2_standalone = standalone.clone();
@@ -123,7 +141,7 @@ pub fn TopNavbarLinks() -> impl IntoView {
                             <div node_ref=row_ref class="flex flex-1 items-center gap-2 min-w-0 overflow-x-clip">
                             {t1_standalone.into_iter().enumerate().map(|(idx, item)| {
                                 view! {
-                                    <a href=crate::components::pinned_doc_href(&format!("/docs/{}", item.slug))
+                                    <a href=crate::components::pinned_doc_href(&format!("/docs/{}", item.slug)) aria-current=here(&item.slug)
                                        class:invisible=Signal::derive(move || idx >= fit.get())
                                        class="btn btn-ghost btn-sm font-normal lekton-header-link">
                                         {item.title}
@@ -140,17 +158,24 @@ pub fn TopNavbarLinks() -> impl IntoView {
                                 if group_items.is_empty() {
                                     return view! { <span></span> }.into_any();
                                 }
+                                let members = group.items;
+                                let group_current = move || {
+                                    section
+                                        .get()
+                                        .is_some_and(|slug| members.contains(&slug))
+                                        .then_some("true")
+                                };
                                 view! {
                                     <div class="dropdown dropdown-hover dropdown-bottom"
                                          class:invisible=Signal::derive(move || idx >= fit.get())>
-                                        <div tabindex="0" role="button" aria-haspopup="menu"
+                                        <div tabindex="0" role="button" aria-current=group_current aria-haspopup="menu"
                                              class="btn btn-ghost btn-sm font-normal lekton-header-link m-1">
                                             {group.title.clone()}
                                             <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ml-1 opacity-60"><path d="m6 9 6 6 6-6"/></svg>
                                         </div>
                                         <ul tabindex="0" class="dropdown-content z-[1] menu p-2 shadow bg-base-100 rounded-box w-52 border border-base-200">
                                             {group_items.into_iter().map(|i| view! {
-                                                <li><a href=crate::components::pinned_doc_href(&format!("/docs/{}", i.slug)) class="active:!bg-primary active:!text-primary-content">{i.title.clone()}</a></li>
+                                                <li><a href=crate::components::pinned_doc_href(&format!("/docs/{}", i.slug)) aria-current=here(&i.slug) class="active:!bg-primary active:!text-primary-content">{i.title.clone()}</a></li>
                                             }).collect::<Vec<_>>()}
                                         </ul>
                                     </div>
@@ -165,7 +190,7 @@ pub fn TopNavbarLinks() -> impl IntoView {
                                 view! {
                                     <div class="dropdown dropdown-hover dropdown-bottom shrink-0"
                                          class:hidden=move || !show_more()>
-                                        <div tabindex="0" role="button" aria-haspopup="menu"
+                                        <div tabindex="0" role="button" aria-current=more_current aria-haspopup="menu"
                                              class="btn btn-ghost btn-sm font-normal lekton-header-link m-1">
                                             "More"
                                             <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ml-1 opacity-60"><path d="m6 9 6 6 6-6"/></svg>
@@ -173,7 +198,7 @@ pub fn TopNavbarLinks() -> impl IntoView {
                                         <ul tabindex="0" class="dropdown-content z-[1] menu p-2 shadow bg-base-100 rounded-box w-52 border border-base-200">
                                             // Tier-1 entries that did not fit in the row.
                                             {more_standalone.into_iter().enumerate().map(|(idx, item)| view! {
-                                                <li class:hidden=move || idx < fit.get()><a href=crate::components::pinned_doc_href(&format!("/docs/{}", item.slug)) class="active:!bg-primary active:!text-primary-content">{item.title}</a></li>
+                                                <li class:hidden=move || idx < fit.get()><a href=crate::components::pinned_doc_href(&format!("/docs/{}", item.slug)) aria-current=here(&item.slug) class="active:!bg-primary active:!text-primary-content">{item.title}</a></li>
                                             }).collect::<Vec<_>>()}
                                             {more_groups.into_iter().enumerate().flat_map(|(j, group)| {
                                                 let idx = vis_s + j;
@@ -185,12 +210,12 @@ pub fn TopNavbarLinks() -> impl IntoView {
                                                     view! { <li class="menu-title" class:hidden=move || idx < fit.get()>{group.title}</li> }.into_any()
                                                 ];
                                                 all.extend(gis.into_iter().map(|i| view! {
-                                                    <li class:hidden=move || idx < fit.get()><a href=crate::components::pinned_doc_href(&format!("/docs/{}", i.slug)) class="active:!bg-primary active:!text-primary-content">{i.title}</a></li>
+                                                    <li class:hidden=move || idx < fit.get()><a href=crate::components::pinned_doc_href(&format!("/docs/{}", i.slug)) aria-current=here(&i.slug) class="active:!bg-primary active:!text-primary-content">{i.title}</a></li>
                                                 }.into_any()));
                                                 all
                                             }).collect::<Vec<_>>()}
                                             {altro_standalone.into_iter().map(|item| view! {
-                                                <li><a href=crate::components::pinned_doc_href(&format!("/docs/{}", item.slug)) class="active:!bg-primary active:!text-primary-content">{item.title}</a></li>
+                                                <li><a href=crate::components::pinned_doc_href(&format!("/docs/{}", item.slug)) aria-current=here(&item.slug) class="active:!bg-primary active:!text-primary-content">{item.title}</a></li>
                                             }).collect::<Vec<_>>()}
                                             {altro_groups.into_iter().flat_map(|group| {
                                                 let gis: Vec<_> = items_altro.iter()
@@ -201,7 +226,7 @@ pub fn TopNavbarLinks() -> impl IntoView {
                                                     view! { <li class="menu-title">{group.title}</li> }.into_any()
                                                 ];
                                                 all.extend(gis.into_iter().map(|i| view! {
-                                                    <li><a href=crate::components::pinned_doc_href(&format!("/docs/{}", i.slug)) class="active:!bg-primary active:!text-primary-content">{i.title}</a></li>
+                                                    <li><a href=crate::components::pinned_doc_href(&format!("/docs/{}", i.slug)) aria-current=here(&i.slug) class="active:!bg-primary active:!text-primary-content">{i.title}</a></li>
                                                 }.into_any()));
                                                 all
                                             }).collect::<Vec<_>>()}
@@ -214,7 +239,7 @@ pub fn TopNavbarLinks() -> impl IntoView {
 
                             <div class="flex items-center gap-2 shrink-0">
                             {move || if schema_enabled.get() { view! {
-                            <a href="/schemas" class="btn btn-ghost btn-sm font-normal lekton-header-link">
+                            <a href="/schemas" aria-current=area("/schemas") class="btn btn-ghost btn-sm font-normal lekton-header-link">
                                 "Registry"
                             </a>
                             }.into_any() } else { view! { <span></span> }.into_any() }}
@@ -222,7 +247,7 @@ pub fn TopNavbarLinks() -> impl IntoView {
                                 let logged_in = current_user.map(|sig| sig.get().is_some()).unwrap_or(false);
                                 let rag_enabled = is_rag.map(|sig| sig.0.get()).unwrap_or(false);
                                 if logged_in && rag_enabled {
-                                    view! { <a href="/chat" class="btn btn-ghost btn-sm font-normal lekton-header-link">"Chat"</a> }.into_any()
+                                    view! { <a href="/chat" aria-current=area("/chat") class="btn btn-ghost btn-sm font-normal lekton-header-link">"Chat"</a> }.into_any()
                                 } else {
                                     view! { <span></span> }.into_any()
                                 }
@@ -230,14 +255,14 @@ pub fn TopNavbarLinks() -> impl IntoView {
                             {move || {
                                 let logged_in = current_user.map(|sig| sig.get().is_some()).unwrap_or(false);
                                 if logged_in && learn_enabled.get() {
-                                    view! { <a href="/learn" class="btn btn-ghost btn-sm font-normal lekton-header-link">"Learn"</a> }.into_any()
+                                    view! { <a href="/learn" aria-current=area("/learn") class="btn btn-ghost btn-sm font-normal lekton-header-link">"Learn"</a> }.into_any()
                                 } else {
                                     view! { <span></span> }.into_any()
                                 }
                             }}
                             {move || {
                                 if let Some(href) = admin_href(current_user, navigation, features) {
-                                    view! { <a href=href class="btn btn-ghost btn-sm font-normal lekton-header-link">"Admin"</a> }.into_any()
+                                    view! { <a href=href aria-current=area("/admin") class="btn btn-ghost btn-sm font-normal lekton-header-link">"Admin"</a> }.into_any()
                                 } else {
                                     view! { <span></span> }.into_any()
                                 }
@@ -249,14 +274,14 @@ pub fn TopNavbarLinks() -> impl IntoView {
                         <div class="hidden lg:flex xl:hidden w-full items-center gap-3 min-w-0">
                             <div class="flex flex-1 items-center min-w-0 overflow-x-clip">
                             <div class="dropdown dropdown-hover dropdown-bottom">
-                                <div tabindex="0" role="button" aria-haspopup="menu"
+                                <div tabindex="0" role="button" aria-current=area("/docs") aria-haspopup="menu"
                                      class="btn btn-ghost btn-sm font-normal lekton-header-link m-1">
                                     "Docs"
                                     <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ml-1 opacity-60"><path d="m6 9 6 6 6-6"/></svg>
                                 </div>
                                 <ul tabindex="0" class="dropdown-content z-[1] menu p-2 shadow bg-base-100 rounded-box w-52 border border-base-200">
                                     {t2_standalone.into_iter().map(|item| view! {
-                                        <li><a href=crate::components::pinned_doc_href(&format!("/docs/{}", item.slug)) class="active:!bg-primary active:!text-primary-content">{item.title}</a></li>
+                                        <li><a href=crate::components::pinned_doc_href(&format!("/docs/{}", item.slug)) aria-current=here(&item.slug) class="active:!bg-primary active:!text-primary-content">{item.title}</a></li>
                                     }).collect::<Vec<_>>()}
                                     {t2_groups.into_iter().flat_map(|group| {
                                         let gis: Vec<_> = items_t2.iter()
@@ -267,7 +292,7 @@ pub fn TopNavbarLinks() -> impl IntoView {
                                             view! { <li class="menu-title">{group.title}</li> }.into_any()
                                         ];
                                         all.extend(gis.into_iter().map(|i| view! {
-                                            <li><a href=crate::components::pinned_doc_href(&format!("/docs/{}", i.slug)) class="active:!bg-primary active:!text-primary-content">{i.title}</a></li>
+                                            <li><a href=crate::components::pinned_doc_href(&format!("/docs/{}", i.slug)) aria-current=here(&i.slug) class="active:!bg-primary active:!text-primary-content">{i.title}</a></li>
                                         }.into_any()));
                                         all
                                     }).collect::<Vec<_>>()}
@@ -279,7 +304,7 @@ pub fn TopNavbarLinks() -> impl IntoView {
 
                             <div class="flex items-center gap-2 shrink-0">
                             {move || if schema_enabled.get() { view! {
-                            <a href="/schemas" class="btn btn-ghost btn-sm font-normal lekton-header-link">
+                            <a href="/schemas" aria-current=area("/schemas") class="btn btn-ghost btn-sm font-normal lekton-header-link">
                                 "Registry"
                             </a>
                             }.into_any() } else { view! { <span></span> }.into_any() }}
@@ -287,7 +312,7 @@ pub fn TopNavbarLinks() -> impl IntoView {
                                 let logged_in = current_user.map(|sig| sig.get().is_some()).unwrap_or(false);
                                 let rag_enabled = is_rag.map(|sig| sig.0.get()).unwrap_or(false);
                                 if logged_in && rag_enabled {
-                                    view! { <a href="/chat" class="btn btn-ghost btn-sm font-normal lekton-header-link">"Chat"</a> }.into_any()
+                                    view! { <a href="/chat" aria-current=area("/chat") class="btn btn-ghost btn-sm font-normal lekton-header-link">"Chat"</a> }.into_any()
                                 } else {
                                     view! { <span></span> }.into_any()
                                 }
@@ -295,14 +320,14 @@ pub fn TopNavbarLinks() -> impl IntoView {
                             {move || {
                                 let logged_in = current_user.map(|sig| sig.get().is_some()).unwrap_or(false);
                                 if logged_in && learn_enabled.get() {
-                                    view! { <a href="/learn" class="btn btn-ghost btn-sm font-normal lekton-header-link">"Learn"</a> }.into_any()
+                                    view! { <a href="/learn" aria-current=area("/learn") class="btn btn-ghost btn-sm font-normal lekton-header-link">"Learn"</a> }.into_any()
                                 } else {
                                     view! { <span></span> }.into_any()
                                 }
                             }}
                             {move || {
                                 if let Some(href) = admin_href(current_user, navigation, features) {
-                                    view! { <a href=href class="btn btn-ghost btn-sm font-normal lekton-header-link">"Admin"</a> }.into_any()
+                                    view! { <a href=href aria-current=area("/admin") class="btn btn-ghost btn-sm font-normal lekton-header-link">"Admin"</a> }.into_any()
                                 } else {
                                     view! { <span></span> }.into_any()
                                 }
@@ -328,6 +353,43 @@ pub(crate) fn sections_first(items: Vec<NavItem>) -> Vec<NavItem> {
         .partition(|item| !item.children.is_empty());
     sections.extend(leaves);
     sections
+}
+
+/// Whether a path is `prefix` or beneath it.
+fn is_under(path: &str, prefix: &str) -> bool {
+    path.strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// `aria-current` of a link to a portal area.
+fn in_area(
+    path: Signal<String>,
+    prefix: &'static str,
+) -> impl Fn() -> Option<&'static str> + Copy + Send + Sync + 'static {
+    move || path.with(|path| is_under(path, prefix)).then_some("true")
+}
+
+/// The top-level entry that holds the page being read.
+fn current_section(path: Signal<String>, items: Vec<NavItem>) -> Memo<Option<String>> {
+    Memo::new(move |_| {
+        path.with(|path| {
+            let entries = super::navigation::nav_path(&items, path.strip_prefix("/docs/")?);
+            Some(entries.first()?.slug.clone())
+        })
+    })
+}
+
+/// `aria-current` of a link to a documentation section.
+fn is_section(
+    section: Memo<Option<String>>,
+    slug: &str,
+) -> impl Fn() -> Option<&'static str> + Send + Sync + 'static {
+    let slug = slug.to_string();
+    move || {
+        section
+            .with(|section| section.as_deref() == Some(&slug))
+            .then_some("true")
+    }
 }
 
 /// Whether a path shows a context sidebar (and so a ☰ drawer on small screens).
@@ -372,7 +434,11 @@ fn SectionMenuItems(
     items: Vec<NavItem>,
     groups: Vec<NavGroup>,
     fold_sections: bool,
+    path: Signal<String>,
 ) -> impl IntoView {
+    let section = current_section(path, items.clone());
+    let here = move |slug: &str| is_section(section, slug);
+    let area = move |prefix: &'static str| in_area(path, prefix);
     let current_user = use_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
     let navigation = use_context::<crate::app::DelegatedNavigation>();
     let features = use_context::<crate::app::Features>();
@@ -388,7 +454,7 @@ fn SectionMenuItems(
     );
     let sections = view! {
         {standalone.into_iter().map(|item| view! {
-            <li><a href=crate::components::pinned_doc_href(&format!("/docs/{}", item.slug))>{item.title}</a></li>
+            <li><a href=crate::components::pinned_doc_href(&format!("/docs/{}", item.slug)) aria-current=here(&item.slug)>{item.title}</a></li>
         }).collect::<Vec<_>>()}
         {groups.into_iter().flat_map(|group| {
             let gis: Vec<_> = items.iter()
@@ -399,7 +465,7 @@ fn SectionMenuItems(
                 view! { <li class="menu-title">{group.title}</li> }.into_any()
             ];
             all.extend(gis.into_iter().map(|i| view! {
-                <li><a href=crate::components::pinned_doc_href(&format!("/docs/{}", i.slug))>{i.title}</a></li>
+                <li><a href=crate::components::pinned_doc_href(&format!("/docs/{}", i.slug)) aria-current=here(&i.slug)>{i.title}</a></li>
             }.into_any()));
             all
         }).collect::<Vec<_>>()}
@@ -429,26 +495,26 @@ fn SectionMenuItems(
     };
 
     view! {
-        <li><a href="/">"Home"</a></li>
+        <li><a href="/" aria-current=area("/")>"Home"</a></li>
         {move || if schema_enabled.get() {
-            view! { <li><a href="/schemas">"Registry"</a></li> }.into_any()
+            view! { <li><a href="/schemas" aria-current=area("/schemas")>"Registry"</a></li> }.into_any()
         } else { ().into_any() }}
         {move || {
             let logged_in = current_user.map(|sig| sig.get().is_some()).unwrap_or(false);
             let rag_enabled = is_rag.map(|sig| sig.0.get()).unwrap_or(false);
             if logged_in && rag_enabled {
-                view! { <li><a href="/chat">"Chat"</a></li> }.into_any()
+                view! { <li><a href="/chat" aria-current=area("/chat")>"Chat"</a></li> }.into_any()
             } else { ().into_any() }
         }}
         {move || {
             let logged_in = current_user.map(|sig| sig.get().is_some()).unwrap_or(false);
             if logged_in && learn_enabled.get() {
-                view! { <li><a href="/learn">"Learn"</a></li> }.into_any()
+                view! { <li><a href="/learn" aria-current=area("/learn")>"Learn"</a></li> }.into_any()
             } else { ().into_any() }
         }}
         {move || {
             if let Some(href) = admin_href(current_user, navigation, features) {
-                view! { <li><a href=href>"Admin"</a></li> }.into_any()
+                view! { <li><a href=href aria-current=area("/admin")>"Admin"</a></li> }.into_any()
             } else { ().into_any() }
         }}
         {docs}
@@ -708,7 +774,7 @@ pub fn Layout(children: Children) -> impl IntoView {
                                     let items = use_navigation().get()?.ok()?;
                                     let groups = use_navbar_groups().get()?.ok()?;
                                     let fold_sections = path.get().starts_with("/docs");
-                                    Some(view! { <SectionMenuItems items groups fold_sections /> })
+                                    Some(view! { <SectionMenuItems items groups fold_sections path /> })
                                 }}
                             </Suspense>
                         </ul>
@@ -731,6 +797,16 @@ pub fn Layout(children: Children) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_area_holds_its_own_pages_only() {
+        assert!(is_under("/chat", "/chat"));
+        assert!(is_under("/schemas/user-api", "/schemas"));
+        assert!(!is_under("/docs/schemas", "/schemas"));
+        assert!(!is_under("/learning", "/learn"));
+        assert!(is_under("/", "/"));
+        assert!(!is_under("/docs/home", "/"));
+    }
 
     fn item(slug: &str, children: usize) -> NavItem {
         NavItem {

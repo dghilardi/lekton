@@ -132,6 +132,60 @@ impl Default for ChatContext {
     }
 }
 
+/// Keeps the open conversation in the page's address, so that it survives a
+/// reload and can be bookmarked.
+#[cfg(feature = "hydrate")]
+fn keep_session_in_address(session_id: RwSignal<Option<String>>) {
+    use gloo_timers::future::TimeoutFuture;
+
+    let route = leptos_router::hooks::use_location();
+    let navigate = leptos_router::hooks::use_navigate();
+    Effect::new(move |_| {
+        let session = session_id.get();
+        // The link to the chat in the header drops the parameter. Read, not only
+        // tracked: a memo nobody read would miss the change.
+        let _ = route.search.get();
+        let navigate = navigate.clone();
+        leptos::task::spawn_local(async move {
+            let address = window().location();
+            // The browser's address changes after the route does: replaced too
+            // early, it would take the place of the page just left.
+            loop {
+                if route.pathname.try_get_untracked().as_deref() != Some("/chat") {
+                    return;
+                }
+                if address.pathname().is_ok_and(|path| path == "/chat") {
+                    break;
+                }
+                TimeoutFuture::new(20).await;
+            }
+            let Ok(params) = address
+                .search()
+                .and_then(|search| web_sys::UrlSearchParams::new_with_str(&search))
+            else {
+                return;
+            };
+            if session_id.get_untracked() != session || params.get("session") == session {
+                return;
+            }
+            match &session {
+                Some(session) => params.set("session", session),
+                None => params.delete("session"),
+            }
+            let search = String::from(params.to_string());
+            let separator = if search.is_empty() { "" } else { "?" };
+            navigate(
+                &format!("/chat{separator}{search}"),
+                leptos_router::NavigateOptions {
+                    replace: true,
+                    scroll: false,
+                    ..Default::default()
+                },
+            );
+        });
+    });
+}
+
 #[component]
 pub fn ChatPage() -> impl IntoView {
     #[allow(unused_variables)]
@@ -155,12 +209,22 @@ pub fn ChatPage() -> impl IntoView {
         });
         if let Some(sid) = deep_link_session {
             session_id.set(Some(sid.clone()));
+            messages.set(Vec::new());
+            let error_msg = context.error_msg;
             spawn_local(async move {
-                if let Ok(msgs) = fetch_session_messages(&sid).await {
-                    messages.set(msgs);
+                match fetch_session_messages(&sid).await {
+                    Ok(msgs) => messages.set(msgs),
+                    Err(e) if e.ends_with("404") => {
+                        session_id.set(None);
+                        error_msg.set(Some(
+                            "This conversation was deleted or belongs to another account.".into(),
+                        ));
+                    }
+                    Err(e) => error_msg.set(Some(e)),
                 }
             });
         }
+        keep_session_in_address(session_id);
     }
 
     let current_user = use_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
@@ -518,17 +582,7 @@ fn ChatContent() -> impl IntoView {
                                 </div>
                                 <div class="space-y-2">
                                     <h2 class="text-2xl font-bold tracking-tight">"AI Assistant"</h2>
-                                    <p class="text-base-content/65">"Ask me anything about the documentation and codebase."</p>
-                                </div>
-                                <div class="grid grid-cols-1 gap-2">
-                                    <button class="btn btn-outline btn-sm font-normal normal-case border-base-300 hover:bg-base-200 hover:border-base-300 text-base-content/70"
-                                        on:click={move |_| { set_input.set("What is Lekton?".to_string()); send_message(); }}>
-                                        "What is Lekton?"
-                                    </button>
-                                    <button class="btn btn-outline btn-sm font-normal normal-case border-base-300 hover:bg-base-200 hover:border-base-300 text-base-content/70"
-                                        on:click={move |_| { set_input.set("How do I configure OIDC?".to_string()); send_message(); }}>
-                                        "How do I configure OIDC?"
-                                    </button>
+                                    <p class="text-base-content/65">"Ask anything about the documentation you can read."</p>
                                 </div>
                             </div>
                         </div>

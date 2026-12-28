@@ -28,4 +28,21 @@ test.describe('Navigation', () => {
     // The link should have some visual distinction (bg-primary, active, etc.)
     expect(classes).toBeTruthy();
   });
+
+  test('the header marks the section being visited', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const current = page.locator('[data-lekton-header] .lekton-header-link[aria-current]').filter({ visible: true });
+    await page.goto('/docs/api-docs/authentication');
+    await expect(current).toHaveText('API Documentation');
+    await page.locator('[data-lekton-header]').getByRole('link', { name: 'Registry' }).filter({ visible: true }).click();
+    await expect(page).toHaveURL(/\/schemas$/);
+    await expect(current).toHaveText('Registry');
+    // Narrower, the documentation is one menu.
+    await page.setViewportSize({ width: 1100, height: 900 });
+    await page.goto('/docs/api-docs/authentication');
+    await expect(current).toHaveText('Docs');
+    await page.goto('/');
+    await expect(page.locator('[data-lekton-header] .lekton-header-link').filter({ visible: true }).first()).toBeVisible();
+    await expect(current).toHaveCount(0);
+  });
 });

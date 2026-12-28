@@ -17,7 +17,7 @@ The scope must match the action. Hand-authored pages, for example, require a glo
 
 ## Assign a role
 
-In **User Management**, open **Roles** for another account. Choose a role
+In **Users**, open **Roles** for another account. Choose a role
 and its scope. For a single source, enter the exact source ID. Optionally
 pick the last day the role stays valid; it expires at the end of that day,
 UTC. **Add role**, **Remove** and **Undo** edit a local draft, with new and
@@ -62,7 +62,7 @@ The Audit Log remains limited to global Auditors and Super Admins.
 
 ## Delegate content access
 
-Open **User Management** in the account menu to assign levels, or
+Open **Users** in the account menu to assign levels, or
 **Access Levels** to create a level or change inheritance. To share
 `infra-docs` with `cloud-developer`, open **Inheritance** on
 `cloud-developer` (**Edit** for a Super Admin) and select `infra-docs` under

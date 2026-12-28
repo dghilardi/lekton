@@ -4,15 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `rag-bench` can measure retrieval as readers with different access levels, on pages and PDF or text attachments, and for the MCP search tool as well as for chat. Questions without an answer are scored apart. `--baseline` compares a run with an earlier one, and CI does so on a public set of 81 questions in English and Italian.
+
 ### Changed
 
 - The English project site now includes a product tour and a searchable handbook. The public design guide reflects both layouts. The READMEs focus on getting started, the demo guides use current settings, and existing Italian links lead to the English site.
 
+### Fixed
+
+- With hybrid search, passages at the same position in the two rankings are ordered by similarity. Before, the order was random and changed at every indexing, so a passage unrelated to the question could take the place of a good one.
+
 ## [0.48.0] 2026-12-27
 
 ### Added
-
-- `rag-bench` can measure retrieval as readers with different access levels, on pages and PDF or text attachments, and for the MCP search tool as well as for chat. Questions without an answer are scored apart. `--baseline` compares a run with an earlier one, and CI does so on a public set of 81 questions in English and Italian.
 
 - MCP tools say whether they only read, so that clients can run those without asking, and return their JSON also as structured content. `search_documents`, `get_document_outline`, `search_schemas` and `search_schema_operations` declare the shape of their results. The text of the results does not change.
 
@@ -53,8 +59,6 @@ All notable changes to this project will be documented in this file.
 - A group in the documentation sidebar that has a page of its own lists it as its first entry. Before, the sidebar could not open that page.
 
 ### Fixed
-
-- With hybrid search, passages at the same position in the two rankings are ordered by similarity. Before, the order was random and changed at every indexing, so a passage unrelated to the question could take the place of a good one.
 
 - `rag-bench` and `rag-eval` report a third stage, the passages as the model reads them, so `expand_to_parent` is now measured, with the size of the context. `rag-bench` fills and deletes its own Meilisearch index for hybrid search, in place of the one of a running server. nDCG gives 1.0 to the best possible order also when one passage meets more than one expectation, so its values are not comparable with older reports.
 

@@ -39,13 +39,14 @@ The system follows a **Headless CMS** architecture where the Rust backend acts a
 
 ### Public Project Website
 
-The repository also contains a static English/Italian website for developers and
-platform teams evaluating Lekton. It describes repository synchronization,
-capabilities, local setup and required or optional services. The website shares
-the application's default theme tokens and typography, supports system/light/dark
-themes, and remains readable without JavaScript. Its build is independent of the
-Rust application and produces static artifacts suitable for GitHub Pages;
-publishing it does not deploy the portal backend. See [website.md](website.md).
+The static English website introduces Lekton through real portal views and
+a self-paced feedback example. A separate handbook under `/docs/` covers Git
+publication, agents, access, operation and reference material. It shares the
+portal's theme tokens, supports light, dark and system themes, and provides
+static navigation and readable examples without JavaScript. Search uses a
+local index. The former Italian entry point redirects to the English site.
+GitHub Pages publishes the site independently of the portal backend.
+See [website.md](website.md).
 
 ---
 

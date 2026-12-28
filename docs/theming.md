@@ -15,6 +15,8 @@ Where to put a theme:
 Both are loaded after the core stylesheet, so a variable you assign there wins
 over the default.
 
+Try one of the [example themes](https://github.com/dghilardi/lekton/tree/main/examples/themes) first. GitHub Dark, Nord and Solarized Light each provide a CSS file. Save a copy of your current overrides before replacing them. Reload the portal and check links, focus rings and code in both color modes.
+
 ## How to assign variables
 
 The page sets `data-theme="light"` or `data-theme="dark"` on `<html>`. Assign

@@ -95,6 +95,8 @@ test('all handbook links, sections and search results resolve within the project
     const html = await dist(url.slice(defaultSiteUrl.length) + 'index.html');
     assert.ok(html.includes(`rel="canonical" href="${url}"`));
     assert.equal(html.match(/<h1[ >]/g)?.length, 1, url);
+    const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map(match => match[1]);
+    assert.equal(new Set(ids).size, ids.length, `Duplicate ID on ${url}`);
     pages.set(url, html);
   }
   function check(href, base) {
@@ -112,4 +114,25 @@ test('all handbook links, sections and search results resolve within the project
   for (const item of index) check(item.path, defaultSiteUrl + 'docs/');
   assert.match(pages.get(defaultSiteUrl + 'docs/publish-from-git/'), /lekton-import: true/);
   assert.ok(index.some(item => item.text.includes('lekton-sync --dry-run ./docs')));
+});
+
+test('the reference covers MCP tools, CLI options and embedded server defaults', async () => {
+  const read = path => readFile(new URL(path, import.meta.url), 'utf8');
+  const tools = await read('../src/mcp/server.rs');
+  const reference = await read('../docs/handbook/mcp-tools.md');
+  for (const [, name] of tools.matchAll(/^\s+name = "([a-z_]+)",/gm)) {
+    assert.ok(reference.includes('`' + name + '`'), name);
+  }
+  const cli = await read('../docs/handbook/cli.md');
+  const args = await read('../cli/src/main.rs');
+  for (const [, field] of args.matchAll(/#\[arg\([^\]]*\blong\b[^\]]*\)\]\s+(\w+):/g)) {
+    const option = '--' + field.replaceAll('_', '-');
+    assert.ok(cli.includes(option), option);
+  }
+  const index = JSON.parse(await read('./dist/docs/search.json'));
+  const defaults = await read('../config/default.toml');
+  for (const [, name] of defaults.matchAll(/^\[([\w.]+)\]$/gm)) {
+    assert.ok(index.some(item => item.path.startsWith('settings/') && item.heading === name), name);
+  }
+  assert.ok(index.some(item => item.path === 'settings/#features' && item.text.includes('LKN__FEATURES__DOC_VERSIONING')));
 });

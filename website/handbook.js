@@ -1,5 +1,5 @@
 const openSearch = document.querySelector('.search-open');
-const dialog = document.querySelector('#search');
+const dialog = document.querySelector('#handbook-search');
 const field = dialog.querySelector('input');
 const statusLine = dialog.querySelector('p');
 const results = dialog.querySelector('.results');

@@ -139,3 +139,14 @@ test('narrow handbook works without scripts', async ({ browser, baseURL }) => {
   await expect(page.locator('h1')).toHaveText('Run the local demo');
   await context.close();
 });
+
+test('mobile reference search includes environment names and keeps tables accessible', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto('/lekton/docs/settings/#search');
+  await page.getByRole('button', { name: 'Search handbook' }).click();
+  await page.getByRole('searchbox').fill('LKN__FEATURES__DOC_VERSIONING');
+  await page.locator('.results a[href$="settings/#features"]').click();
+  await expect(page.locator('#features')).toBeInViewport();
+  await page.goto('/lekton/docs/api/');
+  await audit(page);
+});

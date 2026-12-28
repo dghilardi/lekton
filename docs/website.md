@@ -49,7 +49,8 @@ The build renders the Markdown in [handbook](handbook/) and selected existing
 operator guides. Register a new page in the ordered groups in
 `website/handbook.mjs`. Its filename determines the URL. Start with one H1
 and a short introductory paragraph. H2 sections populate the local outline
-and search index. Use relative Markdown links so readers on GitHub can
+and search index. The settings page also includes the named sections from
+`config/default.toml`, with environment variable names indexed for search. Use relative Markdown links so readers on GitHub can
 follow them too. For a side-by-side file example, follow the instructions
 with a fenced block whose info string includes a filename, such as
 `markdown docs/payment-retries.md`.

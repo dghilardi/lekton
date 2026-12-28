@@ -4,11 +4,11 @@ Put a payment retry policy in a Git repository, publish it to your local Lekton 
 
 **What you'll need**
 
-Git, Docker Compose, a shell such as Bash, and the `lekton-sync` binary from the [Lekton releases](https://github.com/dghilardi/lekton/releases). Use the CLI from the same release as your server. Run `lekton-sync --help` to check that it's on your path.
+Git, Docker Compose, a shell such as Bash, and the `lekton-sync` binary from the [Lekton releases](https://github.com/dghilardi/lekton/releases). Use the CLI from the same release as your server. If you build the server from the latest checkout, you can build the matching CLI with `cargo install --path cli --locked` there. Run `lekton-sync --help` to check that it's on your path.
 
 ## 1. Start the demo
 
-If you're already running the demo, skip to step 2. Otherwise, start in an empty working directory.
+If you're already running the demo, skip to step 2. Otherwise, start in an empty working directory on an isolated machine. The demo exposes ports with known credentials.
 
 ```bash
 git clone https://github.com/dghilardi/lekton.git
@@ -35,14 +35,14 @@ The CLI looks for `.lekton.yml` in the folder you sync. The `id` identifies this
 
 ## 3. Write the missing policy
 
-Create `docs/payment-retries.md` with the following content. The 24-hour window is fictional and applies only to this tutorial.
+Create `docs/payment-retries.md` with the following content. The 24-hour window is fictional. Only Markdown files with `lekton-import: true` are imported. The slug keeps the URL stable if the title changes. The `developer` level limits who can read it.
 
 ```markdown docs/payment-retries.md
 ---
 lekton-import: true
 title: Retrying a payment
 slug: payment-retries
-summary: Learn how long payment keys last and what happens on a conflicting retry.
+summary: Check key lifetimes and handle conflicting retries.
 access_level: developer
 service_owner: payments
 ---
@@ -53,7 +53,7 @@ The example service retains each idempotency key for 24 hours
 after the first request.
 ```
 
-The CLI only imports Markdown with `lekton-import: true`. The YAML block tells Lekton where to publish the page and who can read it. The explicit slug keeps the link stable if the title changes.
+Commit the source configuration and the guide together.
 
 ```bash
 git add docs/.lekton.yml docs/payment-retries.md
@@ -110,4 +110,4 @@ In a private browser window, sign in with `public` / `public` and open the same 
 
 Stop the foreground Compose process with Ctrl+C. To remove the demo containers, run `docker compose down` from the Lekton checkout. This keeps the named volumes. In the second terminal, run `unset LEKTON_TOKEN LEKTON_URL`.
 
-**Next** — [Publish from CI after a merge](ci.md).
+**Next** — [Publish from CI after a merge](ci.md) or [read this guide through MCP](mcp.md).

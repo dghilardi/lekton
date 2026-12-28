@@ -1,6 +1,14 @@
 html { scroll-behavior: auto; }
 .container { width: 94%; max-width: 92rem; }
 .handbook { display: grid; grid-template-columns: 14rem minmax(0, 1fr) 12rem; gap: clamp(2rem, 4vw, 5rem); margin-block: 3rem 6rem; }
+.directory-page { grid-template-columns: 14rem minmax(0, 1fr); }
+.directory-page .reading { max-width: none; }
+.directory { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1.6rem 3rem; margin-top: 2.5rem; }
+.directory section { border-top: 1px solid var(--color-base-300); }
+.directory h2 { margin-top: 1.5rem; font-size: 1.25rem; }
+.directory ul { list-style: none; padding: 0; }
+.directory a { text-decoration: none; }
+.directory a:hover { text-decoration: underline; }
 aside { position: sticky; top: 2rem; align-self: start; max-height: calc(100vh - 4rem); overflow: auto; }
 .handbook nav, .trail, .edit, .handbook summary { font-size: .865rem; }
 .handbook nav a { display: block; padding: .38rem .5rem; color: var(--subtle); }
@@ -43,11 +51,11 @@ article :not(pre) > code { font-size: .88em; background: var(--color-base-200); 
 .handbook .pager a { padding: .3rem 0; color: var(--color-primary); font-weight: 600; }
 .search-open { display: flex; align-items: center; gap: .65rem; border: 1px solid var(--color-base-300); padding: .4rem .8rem; border-radius: var(--radius-field); color: var(--subtle); font-weight: 500; }
 .search-open kbd { font: .72rem var(--lekton-mono-font); padding: .2rem; background: var(--color-base-200); margin-left: 1.5rem; }
-#search { width: min(94%, 38rem); margin-top: 12vh; padding: 1.2rem; border: 1px solid var(--color-base-300); border-radius: var(--radius-box); background: var(--color-base-100); color: inherit; max-height: 75dvh; }
-#search::backdrop { background: rgb(12 17 24 / .55); }
-#search form { display: flex; gap: 1rem; }
-#search input { min-width: 0; flex: 1; background: var(--color-base-200); color: inherit; border: 0; border-radius: var(--radius-field); font: inherit; padding: .75rem; }
-#search p { margin-top: 1rem; color: var(--subtle); font-size: .875rem; }
+#handbook-search { width: min(94%, 38rem); margin-top: 12vh; padding: 1.2rem; border: 1px solid var(--color-base-300); border-radius: var(--radius-box); background: var(--color-base-100); color: inherit; max-height: 75dvh; }
+#handbook-search::backdrop { background: rgb(12 17 24 / .55); }
+#handbook-search form { display: flex; gap: 1rem; }
+#handbook-search input { min-width: 0; flex: 1; background: var(--color-base-200); color: inherit; border: 0; border-radius: var(--radius-field); font: inherit; padding: .75rem; }
+#handbook-search p { margin-top: 1rem; color: var(--subtle); font-size: .875rem; }
 .results a { display: block; padding: .65rem 0; }
 @media (max-width: 75rem) {
   .handbook { grid-template-columns: 13rem minmax(0, 1fr); }

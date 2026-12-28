@@ -32,7 +32,7 @@ jobs:
 
 ## Check the first run
 
-Before enabling the write step, use `lekton-sync --dry-run ./docs` on the trusted runner. Check the source, upload count and proposed archives. Leave archiving disabled until you know the checkout includes every page in that source. Never pass the publishing token to untrusted pull request code.
+Before enabling the write step, use `lekton-sync --dry-run ./docs` on the trusted runner. Check the source, upload count and proposed archives. Leave archiving disabled until you know the checkout includes every page in that source. Review [archive counts](cli.md#interpret-archive-counts) for shared prompts and schemas. Never pass the publishing token to untrusted pull request code.
 
 Merge a one-line change. Verify the job succeeded, open the same document URL, and compare the rendered sentence with the commit. If the job timed out, retry the same commit with `--verbose` and inspect the [import job](../operations.md#durable-document-imports).
 

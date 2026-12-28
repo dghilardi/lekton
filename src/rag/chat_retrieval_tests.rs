@@ -806,6 +806,57 @@ async fn decomposition_and_hyde_only_expand_queries_and_filter_attachments_befor
 }
 
 #[tokio::test]
+async fn keywords_replace_the_question_only_in_lexical_search() {
+    use axum::{routing::post, Json, Router};
+    use serde_json::json;
+    let app = Router::new().route("/v1/chat/completions", post(|| async {
+        let content = json!({"complexity":"simple","sub_queries":[],"keywords":["parole chiave", "keywords"]}).to_string();
+        Json(json!({"id":"test","object":"chat.completion","created":0,"model":"mock","choices":[{"index":0,"message":{"role":"assistant","content":content},"finish_reason":"stop"}]}))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = config();
+    config.llm.url = format!("http://{}/v1", listener.local_addr().unwrap());
+    config.analyzer =
+        Some(serde_json::from_value::<LlmStepConfig>(json!({"model":"analyzer"})).unwrap());
+    config.hybrid_search_enabled = true;
+    config.retrieval_candidate_limit = 10;
+    config.context_chunk_limit = 3;
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let search = Arc::new(TestSearch {
+        query_hits: HashMap::from([("keywords".into(), vec![hit("doc-90")])]),
+        ..Default::default()
+    });
+    let mut backend = store(vec![(0..3).map(chunk).collect()], 10);
+    backend.lexical.insert("doc-90".into(), vec![chunk(90)]);
+    let lookups = backend.lexical_calls.clone();
+    let embedding = Arc::new(RecordingEmbedding::default());
+    let reranker = Arc::new(RecordingReranker::default());
+    let chat = service(
+        &config,
+        backend,
+        embedding.clone(),
+        Some(search.clone()),
+        Some(reranker.clone()),
+        false,
+    )
+    .await;
+    let result = retrieve(&chat, RetrievalMode::Full).await;
+    task.abort();
+
+    assert_eq!(
+        *search.queries.lock().unwrap(),
+        ["parole chiave", "keywords"]
+    );
+    assert_eq!(*embedding.0.lock().unwrap(), ["original question"]);
+    assert_eq!(reranker.seen.lock().unwrap()[0].0, "original question");
+    // Found by the second search, its passages are picked by the question.
+    assert_eq!(lookups.lock().unwrap()[0].2, vec![0.0]);
+    assert!(result.pre_rerank.iter().any(|c| c.point_id == "p90"));
+}
+
+#[tokio::test]
 async fn invalid_evaluation_budgets_fail_before_backend_initialization() {
     let mut config = config();
     config.context_chunk_limit = 0;

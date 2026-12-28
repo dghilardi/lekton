@@ -30,6 +30,9 @@ pub struct QueryPlan {
     /// Atomic sub-queries for parallel retrieval.
     /// Empty when `complexity == Simple` (original query is used directly).
     pub sub_queries: Vec<String>,
+    /// What to type in a keyword search to find the answer. Empty when the
+    /// analyzer did not run or failed.
+    pub keywords: Vec<String>,
 }
 
 impl QueryPlan {
@@ -37,6 +40,7 @@ impl QueryPlan {
         Self {
             complexity: Complexity::Simple,
             sub_queries: vec![],
+            keywords: vec![],
         }
     }
 }
@@ -50,16 +54,22 @@ Respond ONLY with a JSON object — no preamble, no explanation, no markdown fen
 Schema:
 {
   \"complexity\": \"simple\" | \"multi_entity\" | \"multi_hop\",
-  \"sub_queries\": [\"string\"]
+  \"sub_queries\": [\"string\"],
+  \"keywords\": [\"string\"]
 }
 
 Rules:
-- Preserve exact product names, API paths and error identifiers verbatim in sub-queries.
+- Preserve exact product names, API paths and error identifiers verbatim in sub-queries and keywords.
 - simple: single entity or concept; one retrieval pass is sufficient. sub_queries must be [].
 - multi_entity: multiple independent entities that can be retrieved in parallel. \
   Break the query into 2-4 atomic sub-queries, each targeting one entity.
 - multi_hop: answer to one sub-question depends on the previous result. \
-  List 2-4 sub-questions in dependency order.";
+  List 2-4 sub-questions in dependency order.
+- keywords: always 1-4 searches to type in a keyword search engine. \
+  Each one is 1-4 words that a page with the answer contains: names, identifiers, technical terms. \
+  Leave out question words, articles and generic verbs. \
+  The pages can be in another language: write each search in the language of the query, then in English. \
+  Example: \"Wie setze ich mein Passwort zurück?\" gives [\"Passwort zurücksetzen\", \"password reset\"].";
 
 pub struct QueryAnalyzer {
     llm_provider: Arc<LlmProvider>,
@@ -158,6 +168,8 @@ struct RawPlan {
     complexity: Complexity,
     #[serde(default)]
     sub_queries: Vec<String>,
+    #[serde(default)]
+    keywords: Vec<String>,
 }
 
 fn parse_plan(raw: &str, original_query: &str) -> QueryPlan {
@@ -170,26 +182,28 @@ fn parse_plan(raw: &str, original_query: &str) -> QueryPlan {
         .trim();
 
     match serde_json::from_str::<RawPlan>(json_str) {
-        Ok(plan) => {
-            let sub_queries: Vec<String> = plan
-                .sub_queries
-                .into_iter()
-                .filter(|q| !q.trim().is_empty())
-                .collect();
+        Ok(mut plan) => {
+            plan.sub_queries.retain(|q| !q.trim().is_empty());
+            plan.keywords.retain(|k| !k.trim().is_empty());
+            let simple = QueryPlan {
+                keywords: plan.keywords,
+                ..QueryPlan::simple()
+            };
 
             // Validate: simple must have no sub-queries; others must have some.
             match plan.complexity {
-                Complexity::Simple => QueryPlan::simple(),
-                Complexity::MultiEntity | Complexity::MultiHop if sub_queries.is_empty() => {
+                Complexity::Simple => simple,
+                Complexity::MultiEntity | Complexity::MultiHop if plan.sub_queries.is_empty() => {
                     tracing::warn!(
                         "analyzer returned {:?} with no sub_queries — falling back to simple",
                         plan.complexity
                     );
-                    QueryPlan::simple()
+                    simple
                 }
                 complexity => QueryPlan {
                     complexity,
-                    sub_queries,
+                    sub_queries: plan.sub_queries,
+                    ..simple
                 },
             }
         }
@@ -233,6 +247,18 @@ mod tests {
         let plan = parse_plan(raw, "how does X affect Y?");
         assert_eq!(plan.complexity, Complexity::MultiHop);
         assert_eq!(plan.sub_queries.len(), 2);
+    }
+
+    #[test]
+    fn keywords_are_kept_for_every_complexity() {
+        for complexity in ["simple", "multi_entity"] {
+            let raw = format!(
+                r#"{{"complexity":"{complexity}","sub_queries":[],"keywords":["CAN bus"," "]}}"#
+            );
+            assert_eq!(parse_plan(&raw, "q").keywords, ["CAN bus"]);
+        }
+        let raw = r#"{"complexity":"multi_entity","sub_queries":["a","b"],"keywords":["a b"]}"#;
+        assert_eq!(parse_plan(raw, "q").keywords, ["a b"]);
     }
 
     #[test]

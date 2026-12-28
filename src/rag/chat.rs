@@ -25,7 +25,7 @@ use crate::rag::client::{bounded_step, format_llm_error};
 use crate::rag::hyde::HydeService;
 use crate::rag::provider::LlmProvider;
 use crate::rag::query_rewriter::QueryRewriter;
-use crate::rag::retrieval::{preview_text, RetrievalEngine, RetrievalMode};
+use crate::rag::retrieval::{preview_text, RetrievalEngine, RetrievalMode, SearchText};
 use crate::rag::vectorstore::{SearchFilter, SourceKind, VectorSearchResult};
 use crate::usage;
 use crate::usage::UsageKey;
@@ -1018,8 +1018,8 @@ impl ChatService {
             super::hybrid::natural_queries(&retrieval_query, &query_plan.sub_queries);
         let queries_to_embed = natural_queries.clone();
 
-        // HyDE affects only embedding inputs. Lexical queries retain the
-        // original natural-language variants, including exact identifiers.
+        // HyDE affects only embedding inputs. Lexical search uses the keywords
+        // of the plan or, without any, the natural-language variants.
         let queries_to_embed = if let Some(hyde) = self.hyde.as_ref().filter(|_| !mode.is_thrifty())
         {
             tracing::debug!(
@@ -1036,8 +1036,11 @@ impl ChatService {
             .engine
             .search(
                 user_ctx,
-                natural_queries,
-                queries_to_embed,
+                SearchText {
+                    queries: natural_queries,
+                    to_embed: queries_to_embed,
+                    keywords: query_plan.keywords.clone(),
+                },
                 self.context_chunk_limit,
                 mode,
                 &SearchFilter::default(),

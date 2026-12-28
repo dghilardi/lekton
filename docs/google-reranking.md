@@ -101,10 +101,14 @@ fall back to the first context-sized slice of the candidate pool. Attachments ar
 filtered before fusion/reranking when attachment indexing is disabled, and all
 search calls retain caller access-level and draft filters.
 
-**Independent hybrid retrieval:** the same pre-HyDE natural-language variants
-query Meilisearch and drive vector retrieval. The original standalone question
-is always retained, preserving identifiers/intent that decomposition could omit.
-No additional LLM planner or lexical-routing schema is used. The analyzer and
+**Independent hybrid retrieval:** with the analyzer on, Meilisearch is queried
+with the one to five keyword searches it returns in the same LLM call, in the
+language of the question and in English. A whole question would match pages by
+its common words, which are rare terms where most pages are in another language.
+Vector retrieval and the reranker keep the full question. Without the analyzer,
+when it fails, and for MCP, the pre-HyDE natural-language variants query
+Meilisearch too. The original standalone question is always among them,
+preserving identifiers/intent that decomposition could omit. The analyzer and
 rewriter prompts request verbatim product names, API paths and error identifiers.
 HyDE affects embedding inputs only; hypothetical answer text is never a lexical
 query or context passage.
@@ -116,9 +120,9 @@ three passages come from each page, through
 
 Meilisearch document ranks are fused across query variants. At most eight unique
 documents are then resolved through `VectorStore::search_document_chunks`, using
-the strongest matching query's embedding to select at most three relevant
-passages **anywhere** in each document. With HyDE enabled that embedding is the
-hypothetical answer's, so exact identifiers steer document discovery but not
+the strongest matching query's embedding (the question's, for a keyword search)
+to select at most three relevant passages **anywhere** in each document. With
+HyDE enabled that embedding is the hypothetical answer's, so exact identifiers steer document discovery but not
 which passages are picked inside a document. This is a scoped relevance search, not a
 scroll of the first chunks. Every lookup reapplies Qdrant access-level, draft,
 document and attachment filters; a Meilisearch hit alone grants no access.

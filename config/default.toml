@@ -274,7 +274,7 @@ Rules:
 
 # Optional RAG pipeline steps — comment out or remove the entire section to disable.
 #
-# [rag.analyzer]       # query complexity classifier + sub-query decomposition
+# [rag.analyzer]       # sub-query decomposition + keywords for hybrid search
 # model = ""           # required to enable this step
 # max_tokens = 256
 # url = ""             # override rag.llm.url for this step only

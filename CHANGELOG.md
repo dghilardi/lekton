@@ -14,6 +14,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- With hybrid search and the query analyzer on, chat looks up the key terms of a question, also in English, in place of the whole question. Before, a question in another language than most pages found the few pages in its own language, because of words such as "what" or "the". There is no additional model call.
+
 - With hybrid search, passages at the same position in the two rankings are ordered by similarity. Before, the order was random and changed at every indexing, so a passage unrelated to the question could take the place of a good one.
 
 ## [0.48.0] 2026-12-27

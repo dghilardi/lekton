@@ -47,6 +47,27 @@ impl RetrievalMode {
     }
 }
 
+/// What to search for.
+pub struct SearchText {
+    /// The question, then its parts, if any. The reranker ranks against the first.
+    pub queries: Vec<String>,
+    /// The text to embed for each query, which is the query unless a HyDE
+    /// answer stands in for it.
+    pub to_embed: Vec<String>,
+    /// What to search in the lexical indexes. The queries when empty.
+    pub keywords: Vec<String>,
+}
+
+impl From<String> for SearchText {
+    fn from(question: String) -> Self {
+        Self {
+            queries: vec![question.clone()],
+            to_embed: vec![question],
+            keywords: vec![],
+        }
+    }
+}
+
 /// Finds the passages that answer a query, within what the caller can read.
 pub struct RetrievalEngine {
     embedding: Arc<dyn EmbeddingService>,
@@ -113,20 +134,20 @@ impl RetrievalEngine {
         }
     }
 
-    /// The `limit` best passages for `queries`, the first of which is the
-    /// question itself: the reranker ranks against it.
-    ///
-    /// `queries_to_embed` holds the text to embed for each query, which is the
-    /// query unless a HyDE answer stands in for it.
+    /// The `limit` best passages for `text`.
     pub async fn search(
         &self,
         user_ctx: &UserContext,
-        queries: Vec<String>,
-        queries_to_embed: Vec<String>,
+        text: SearchText,
         limit: usize,
         mode: RetrievalMode,
         filter: &SearchFilter,
     ) -> Result<SearchOutput, AppError> {
+        let SearchText {
+            queries,
+            to_embed: queries_to_embed,
+            keywords,
+        } = text;
         let key = user_ctx.usage_key();
         let question = queries.first().cloned().unwrap_or_default();
         let exact = mode == RetrievalMode::Lexical;
@@ -246,8 +267,12 @@ impl RetrievalEngine {
         let lexical_search = async {
             if exact {
                 lexical.exact(&question, &all_vectors[0]).await
-            } else if hybrid.is_some() {
+            } else if hybrid.is_some() && keywords.is_empty() {
                 Ok(lexical.candidates(&queries, &all_vectors).await)
+            } else if hybrid.is_some() {
+                // The words find the pages, the question their best passages.
+                let vectors = vec![all_vectors[0].clone(); keywords.len()];
+                Ok(lexical.candidates(&keywords, &vectors).await)
             } else {
                 Ok(Vec::new())
             }

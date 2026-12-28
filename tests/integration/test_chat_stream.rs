@@ -11,7 +11,9 @@ use axum::Router;
 use lekton::db::chat_repository::MongoChatRepository;
 use lekton::error::AppError;
 use lekton::rag::{
-    chat::ChatService, embedding::EmbeddingService, retrieval::RetrievalEngine,
+    chat::ChatService,
+    embedding::{EmbedPurpose, EmbeddingService},
+    retrieval::RetrievalEngine,
     vectorstore::QdrantVectorStore,
 };
 use lekton::usage::{guard, UsageKey};
@@ -22,7 +24,12 @@ struct ScriptedEmbedding(Mutex<VecDeque<Result<(), AppError>>>);
 
 #[async_trait::async_trait]
 impl EmbeddingService for ScriptedEmbedding {
-    async fn embed(&self, _: &UsageKey, _: &[String]) -> Result<Vec<Vec<f32>>, AppError> {
+    async fn embed(
+        &self,
+        _: &UsageKey,
+        _: EmbedPurpose,
+        _: &[String],
+    ) -> Result<Vec<Vec<f32>>, AppError> {
         let step = self.0.lock().unwrap().pop_front().expect("scripted step");
         match step {
             Ok(()) => std::future::pending().await,

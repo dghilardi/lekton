@@ -235,6 +235,8 @@ mod tests {
             embedding_headers: std::collections::HashMap::new(),
             embedding_vertex_project_id: String::new(),
             embedding_vertex_location: String::new(),
+            embedding_document_prefix: String::new(),
+            embedding_query_prefix: String::new(),
             embedding_cache_store_text: false,
             embedding_cache_query: false,
             chunk_size_tokens: 256,

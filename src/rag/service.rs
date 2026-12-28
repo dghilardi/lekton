@@ -8,7 +8,7 @@ use crate::config::RagConfig;
 use crate::error::AppError;
 use crate::usage::UsageKey;
 
-use super::embedding::{build_embedding_service, EmbeddingService};
+use super::embedding::{build_embedding_service, EmbedPurpose, EmbeddingService};
 use super::splitter::split_document;
 use super::vectorstore::{
     ChunkPayload, PointSource, QdrantVectorStore, SourceKind, VectorPoint, VectorStore,
@@ -241,7 +241,7 @@ impl RagService for DefaultRagService {
             .collect();
         let vectors = self
             .embedding
-            .embed(&UsageKey::System, &embedding_texts)
+            .embed(&UsageKey::System, EmbedPurpose::Document, &embedding_texts)
             .await?;
 
         // 3. Build Qdrant points, skipping any chunk whose embedding is empty.
@@ -359,7 +359,7 @@ impl RagService for DefaultRagService {
         // 2. Embed (cache-backed), skipping any chunk whose embedding is empty.
         let vectors = self
             .embedding
-            .embed(&UsageKey::System, &embedding_texts)
+            .embed(&UsageKey::System, EmbedPurpose::Document, &embedding_texts)
             .await?;
         let points: Vec<VectorPoint> = metas
             .into_iter()
@@ -511,6 +511,7 @@ mod tests {
         async fn embed(
             &self,
             _key: &UsageKey,
+            _purpose: EmbedPurpose,
             texts: &[String],
         ) -> Result<Vec<Vec<f32>>, AppError> {
             Ok(texts.iter().map(|_| vec![0.1, 0.2, 0.3]).collect())
@@ -656,6 +657,8 @@ mod tests {
             embedding_headers: std::collections::HashMap::new(),
             embedding_vertex_project_id: String::new(),
             embedding_vertex_location: String::new(),
+            embedding_document_prefix: String::new(),
+            embedding_query_prefix: String::new(),
             embedding_cache_store_text: false,
             embedding_cache_query: false,
             chunk_size_tokens: 256,
@@ -855,6 +858,7 @@ mod tests {
         async fn embed(
             &self,
             _key: &UsageKey,
+            _purpose: EmbedPurpose,
             texts: &[String],
         ) -> Result<Vec<Vec<f32>>, AppError> {
             Ok(texts.iter().map(|_| Vec::new()).collect())

@@ -23,6 +23,16 @@ const OPENAI_EMBEDDING_BATCH_SIZE: usize = 100;
 
 // ── Trait ─────────────────────────────────────────────────────────────────────
 
+/// What a text is for. Retrieval models give a passage and a question about it
+/// close vectors only when they know which is which.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmbedPurpose {
+    /// A passage to find, or a text written like one (HyDE).
+    Document,
+    /// A question to search with.
+    Query,
+}
+
 #[async_trait]
 pub trait EmbeddingService: Send + Sync {
     /// Embed one or more texts and return the corresponding vectors.
@@ -32,7 +42,37 @@ pub trait EmbeddingService: Send + Sync {
     /// which has no caller, and chat queries, which have one — and charging a
     /// user's query to the background pool (or the reverse) makes the usage
     /// report unable to answer the question it exists for.
-    async fn embed(&self, key: &UsageKey, texts: &[String]) -> Result<Vec<Vec<f32>>, AppError>;
+    async fn embed(
+        &self,
+        key: &UsageKey,
+        purpose: EmbedPurpose,
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>, AppError>;
+}
+
+/// Puts the configured prefix before each text, for the models that tell
+/// documents and queries apart by it.
+struct PrefixedEmbedding {
+    inner: Arc<dyn EmbeddingService>,
+    document_prefix: String,
+    query_prefix: String,
+}
+
+#[async_trait]
+impl EmbeddingService for PrefixedEmbedding {
+    async fn embed(
+        &self,
+        key: &UsageKey,
+        purpose: EmbedPurpose,
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>, AppError> {
+        let prefix = match purpose {
+            EmbedPurpose::Document => &self.document_prefix,
+            EmbedPurpose::Query => &self.query_prefix,
+        };
+        let texts: Vec<String> = texts.iter().map(|text| format!("{prefix}{text}")).collect();
+        self.inner.embed(key, purpose, &texts).await
+    }
 }
 
 // ── OpenAI-compatible implementation ─────────────────────────────────────────
@@ -63,7 +103,13 @@ impl OpenAICompatibleEmbedding {
 
 #[async_trait]
 impl EmbeddingService for OpenAICompatibleEmbedding {
-    async fn embed(&self, key: &UsageKey, texts: &[String]) -> Result<Vec<Vec<f32>>, AppError> {
+    /// This API has no field for the purpose: see [`PrefixedEmbedding`].
+    async fn embed(
+        &self,
+        key: &UsageKey,
+        _purpose: EmbedPurpose,
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>, AppError> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
@@ -162,7 +208,12 @@ impl VertexAIEmbedding {
 
 #[async_trait]
 impl EmbeddingService for VertexAIEmbedding {
-    async fn embed(&self, key: &UsageKey, texts: &[String]) -> Result<Vec<Vec<f32>>, AppError> {
+    async fn embed(
+        &self,
+        key: &UsageKey,
+        purpose: EmbedPurpose,
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>, AppError> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
@@ -180,7 +231,7 @@ impl EmbeddingService for VertexAIEmbedding {
         let mut vectors = Vec::with_capacity(texts.len());
 
         for batch in texts.chunks(batch_size) {
-            let request = vertex_embedding_request(batch, self.dimensions);
+            let request = vertex_embedding_request(batch, purpose, self.dimensions);
             // Rate limits and server errors are retried like the
             // OpenAI-compatible client does (see `embedding_backoff`).
             let mut backoff = embedding_backoff();
@@ -257,6 +308,8 @@ struct VertexEmbeddingRequest {
 #[derive(Debug, Serialize, PartialEq)]
 struct VertexEmbeddingInstance {
     content: String,
+    /// Vertex takes every text for a query when this is missing.
+    task_type: &'static str,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -340,12 +393,22 @@ fn vertex_embedding_error(model: &str, status: reqwest::StatusCode, body: &str) 
     ))
 }
 
-fn vertex_embedding_request(texts: &[String], dimensions: u32) -> VertexEmbeddingRequest {
+fn vertex_embedding_request(
+    texts: &[String],
+    purpose: EmbedPurpose,
+    dimensions: u32,
+) -> VertexEmbeddingRequest {
+    // The `title` field stays out: the title is already in the text of a chunk.
+    let task_type = match purpose {
+        EmbedPurpose::Document => "RETRIEVAL_DOCUMENT",
+        EmbedPurpose::Query => "RETRIEVAL_QUERY",
+    };
     VertexEmbeddingRequest {
         instances: texts
             .iter()
             .map(|content| VertexEmbeddingInstance {
                 content: content.clone(),
+                task_type,
             })
             .collect(),
         parameters: VertexEmbeddingParameters {
@@ -393,13 +456,19 @@ fn vertex_embedding_batch_size(model: &str) -> usize {
 pub async fn build_embedding_service(
     config: &RagConfig,
 ) -> Result<Arc<dyn EmbeddingService>, AppError> {
-    if !config.embedding_vertex_project_id.is_empty() {
-        Ok(Arc::new(VertexAIEmbedding::from_rag_config(config).await?))
+    let inner: Arc<dyn EmbeddingService> = if !config.embedding_vertex_project_id.is_empty() {
+        Arc::new(VertexAIEmbedding::from_rag_config(config).await?)
     } else {
-        Ok(Arc::new(OpenAICompatibleEmbedding::from_rag_config(
-            config,
-        )?))
+        Arc::new(OpenAICompatibleEmbedding::from_rag_config(config)?)
+    };
+    if config.embedding_document_prefix.is_empty() && config.embedding_query_prefix.is_empty() {
+        return Ok(inner);
     }
+    Ok(Arc::new(PrefixedEmbedding {
+        inner,
+        document_prefix: config.embedding_document_prefix.clone(),
+        query_prefix: config.embedding_query_prefix.clone(),
+    }))
 }
 
 #[cfg(test)]
@@ -418,6 +487,8 @@ mod tests {
             embedding_headers: std::collections::HashMap::new(),
             embedding_vertex_project_id: String::new(),
             embedding_vertex_location: String::new(),
+            embedding_document_prefix: String::new(),
+            embedding_query_prefix: String::new(),
             embedding_cache_store_text: false,
             embedding_cache_query: false,
             chunk_size_tokens: 256,
@@ -516,15 +587,16 @@ mod tests {
 
     #[test]
     fn vertex_embedding_request_uses_vertex_schema_and_dimensions() {
-        let request = vertex_embedding_request(&["hello".to_string(), "world".to_string()], 768);
+        let texts = ["hello".to_string(), "world".to_string()];
+        let request = vertex_embedding_request(&texts, EmbedPurpose::Document, 768);
         let value = serde_json::to_value(request).expect("request should serialize");
 
         assert_eq!(
             value,
             serde_json::json!({
                 "instances": [
-                    { "content": "hello" },
-                    { "content": "world" }
+                    { "content": "hello", "task_type": "RETRIEVAL_DOCUMENT" },
+                    { "content": "world", "task_type": "RETRIEVAL_DOCUMENT" }
                 ],
                 "parameters": {
                     "autoTruncate": true,
@@ -532,6 +604,42 @@ mod tests {
                 }
             })
         );
+        let query = vertex_embedding_request(&texts, EmbedPurpose::Query, 768);
+        assert_eq!(query.instances[0].task_type, "RETRIEVAL_QUERY");
+    }
+
+    struct Echo;
+
+    /// Returns the length of each text as its vector.
+    #[async_trait]
+    impl EmbeddingService for Echo {
+        async fn embed(
+            &self,
+            _: &UsageKey,
+            _: EmbedPurpose,
+            texts: &[String],
+        ) -> Result<Vec<Vec<f32>>, AppError> {
+            Ok(texts.iter().map(|t| vec![t.len() as f32]).collect())
+        }
+    }
+
+    #[tokio::test]
+    async fn each_purpose_gets_its_own_prefix() {
+        let service = PrefixedEmbedding {
+            inner: Arc::new(Echo),
+            document_prefix: "document: ".into(),
+            query_prefix: "q: ".into(),
+        };
+        for (purpose, prefix) in [
+            (EmbedPurpose::Document, "document: "),
+            (EmbedPurpose::Query, "q: "),
+        ] {
+            let vectors = service
+                .embed(&UsageKey::System, purpose, &["text".to_string()])
+                .await
+                .unwrap();
+            assert_eq!(vectors, [[(prefix.len() + 4) as f32]]);
+        }
     }
 
     struct StaticToken;
@@ -597,7 +705,11 @@ mod tests {
     async fn vertex_embedding_retries_a_rate_limit() {
         let (service, calls) = vertex_embedding_with_throttle(2).await;
         let vectors = service
-            .embed(&UsageKey::System, &["hello".to_string()])
+            .embed(
+                &UsageKey::System,
+                EmbedPurpose::Query,
+                &["hello".to_string()],
+            )
             .await
             .expect("the call should succeed after the rate limit clears");
         assert_eq!(vectors, vec![vec![1.0, 2.0]]);

@@ -3,7 +3,7 @@ use super::*;
 use crate::auth::models::AuthenticatedUser;
 use crate::config::{AppConfig, LlmStepConfig};
 use crate::rag::analyzer::Complexity;
-use crate::rag::embedding::EmbeddingService;
+use crate::rag::embedding::{EmbedPurpose, EmbeddingService};
 use crate::rag::hybrid::LexicalSearch;
 use crate::rag::reranker::Reranker;
 use crate::rag::retrieval::{chunk_identity, per_document_cap, select_candidates, select_context};
@@ -278,7 +278,12 @@ impl AttachmentSearchService for TestAttachmentSearch {
 struct RecordingEmbedding(Mutex<Vec<String>>);
 #[async_trait]
 impl EmbeddingService for RecordingEmbedding {
-    async fn embed(&self, _: &UsageKey, texts: &[String]) -> Result<Vec<Vec<f32>>, AppError> {
+    async fn embed(
+        &self,
+        _: &UsageKey,
+        _: EmbedPurpose,
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>, AppError> {
         self.0.lock().unwrap().extend_from_slice(texts);
         Ok(texts
             .iter()

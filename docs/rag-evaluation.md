@@ -141,6 +141,8 @@ Optional fields:
 qdrant_collection     = "lekton_bench_xyz"   # default: lekton_bench_<name>
 embedding_api_key     = ""
 embedding_headers     = { x_producer = "lekton-bench" }
+embedding_document_prefix = ""               # e.g. "search_document: "
+embedding_query_prefix    = ""               # e.g. "search_query: "
 
 expand_to_parent      = false
 hybrid_search_enabled = false                # requires meilisearch_url

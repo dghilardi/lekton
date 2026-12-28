@@ -160,6 +160,11 @@ mod ssr {
         embedding_api_key: String,
         #[serde(default)]
         embedding_headers: HashMap<String, String>,
+        /// Needed by the models that tell documents and queries apart by it.
+        #[serde(default)]
+        embedding_document_prefix: String,
+        #[serde(default)]
+        embedding_query_prefix: String,
 
         // Chunking
         #[serde(default = "default_chunk_size")]
@@ -319,6 +324,8 @@ mod ssr {
                 embedding_headers: self.embedding_headers.clone(),
                 embedding_vertex_project_id: String::new(),
                 embedding_vertex_location: String::new(),
+                embedding_document_prefix: self.embedding_document_prefix.clone(),
+                embedding_query_prefix: self.embedding_query_prefix.clone(),
                 embedding_cache_store_text: false,
                 embedding_cache_query: false,
                 chunk_size_tokens: self.chunk_size_tokens,

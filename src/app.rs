@@ -187,7 +187,7 @@ pub struct AppState {
     /// The embedding-cache namespaces the running configuration uses (empty
     /// with RAG off). The admin purge refuses to delete them.
     #[from_ref(skip)]
-    pub embedding_cache_namespaces: Vec<String>,
+    pub embedding_cache_namespaces: [String; 2],
     /// Every S3 key MongoDB points at, for the consistency report.
     pub storage_reference_repo:
         Arc<dyn crate::db::storage_reference_repository::StorageReferenceRepository>,

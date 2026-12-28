@@ -914,7 +914,7 @@ async fn main() {
                         Arc::new(CachedEmbeddingService::new(
                             raw_embedding.clone(),
                             cache_repo.clone(),
-                            embedding_cache_namespaces[0].clone(),
+                            embedding_cache_namespaces.clone(),
                             config.rag.embedding_cache_store_text,
                         ))
                     } else {

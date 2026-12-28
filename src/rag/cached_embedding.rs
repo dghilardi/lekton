@@ -9,15 +9,9 @@ use crate::db::embedding_cache_repository::{EmbeddingCacheEntry, EmbeddingCacheR
 use crate::error::AppError;
 use crate::usage::UsageKey;
 
-use super::embedding::EmbeddingService;
+use super::embedding::{EmbedPurpose, EmbeddingService};
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-
-/// Collapse whitespace and trim so that minor formatting differences don't
-/// produce distinct cache keys for semantically identical text.
-fn normalize(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
 
 /// SHA-256 hex digest of the given string.
 fn sha256_hex(text: &str) -> String {
@@ -27,19 +21,28 @@ fn sha256_hex(text: &str) -> String {
 
 /// Builds the cache namespace that scopes every embedding entry.
 ///
-/// Two cached vectors only collide when the model name, vector dimensions, AND
-/// backend endpoint all match. Without the dimensions/endpoint, repointing
-/// `embedding_url` (or a Vertex project) to a different backend — or changing
-/// dimensions for a Matryoshka model — while keeping the model name would return
-/// stale vectors from the old backend (dimension mismatch vs Qdrant or
-/// semantically wrong results). Changing any of the three components naturally
-/// busts the cache, so it doubles as a bumpable cache-version namespace.
-pub fn cache_namespace(model: &str, dimensions: u32, endpoint: &str) -> String {
-    let endpoint_hash = sha256_hex(endpoint);
-    format!("{model}|{dimensions}|{}", &endpoint_hash[..16])
+/// It holds everything that changes the vector of a text: the model name, the
+/// vector dimensions, the backend endpoint, the purpose and its prefix. Without
+/// one of them, changing it would return stale vectors, with the wrong size for
+/// Qdrant or wrong results. Changing any of them naturally busts the cache, so
+/// it doubles as a bumpable cache-version namespace.
+pub fn cache_namespace(
+    model: &str,
+    dimensions: u32,
+    endpoint: &str,
+    purpose: EmbedPurpose,
+    prefix: &str,
+) -> String {
+    let hash = sha256_hex(&format!("{endpoint}\n{prefix}"));
+    let purpose = match purpose {
+        EmbedPurpose::Document => "document",
+        EmbedPurpose::Query => "query",
+    };
+    format!("{model}|{dimensions}|{}|{purpose}", &hash[..16])
 }
 
-/// Every cache namespace this RAG configuration writes and reads.
+/// Every cache namespace this RAG configuration writes and reads: the one of
+/// the documents, then the one of the queries.
 ///
 /// The cache wraps exactly one embedding backend: the configured
 /// `embedding_model` behind `embedding_url` or a Vertex project, used for
@@ -47,7 +50,7 @@ pub fn cache_namespace(model: &str, dimensions: u32, endpoint: &str) -> String {
 /// reranker is a cross-encoder that does not embed, and the evaluation tools
 /// bypass the cache, so neither adds a namespace. Startup builds the cache
 /// from this, and the admin purge refuses to delete what it returns.
-pub fn configured_cache_namespaces(rag: &crate::config::RagConfig) -> Vec<String> {
+pub fn configured_cache_namespaces(rag: &crate::config::RagConfig) -> [String; 2] {
     // Endpoint identity: distinct per backend so repointing the URL (or Vertex
     // project) busts the cache instead of returning stale vectors from the old
     // backend.
@@ -59,11 +62,19 @@ pub fn configured_cache_namespaces(rag: &crate::config::RagConfig) -> Vec<String
             rag.embedding_vertex_project_id, rag.embedding_vertex_location
         )
     };
-    vec![cache_namespace(
-        &rag.embedding_model,
-        rag.embedding_dimensions,
-        &endpoint,
-    )]
+    [
+        (EmbedPurpose::Document, &rag.embedding_document_prefix),
+        (EmbedPurpose::Query, &rag.embedding_query_prefix),
+    ]
+    .map(|(purpose, prefix)| {
+        cache_namespace(
+            &rag.embedding_model,
+            rag.embedding_dimensions,
+            &endpoint,
+            purpose,
+            prefix,
+        )
+    })
 }
 
 // ── CachedEmbeddingService ────────────────────────────────────────────────────
@@ -76,10 +87,10 @@ pub fn configured_cache_namespaces(rag: &crate::config::RagConfig) -> Vec<String
 pub struct CachedEmbeddingService {
     inner: Arc<dyn EmbeddingService>,
     cache: Arc<dyn EmbeddingCacheRepository>,
-    /// Cache namespace (model + dimensions + endpoint) used as part of the cache key.
-    /// Build it with [`cache_namespace`].
-    namespace: String,
-    /// Whether to persist the original normalised text alongside the embedding.
+    /// Namespaces of the documents and of the queries, part of the cache key.
+    /// Build them with [`configured_cache_namespaces`].
+    namespaces: [String; 2],
+    /// Whether to persist the original text alongside the embedding.
     store_text: bool,
 }
 
@@ -87,13 +98,13 @@ impl CachedEmbeddingService {
     pub fn new(
         inner: Arc<dyn EmbeddingService>,
         cache: Arc<dyn EmbeddingCacheRepository>,
-        namespace: String,
+        namespaces: [String; 2],
         store_text: bool,
     ) -> Self {
         Self {
             inner,
             cache,
-            namespace,
+            namespaces,
             store_text,
         }
     }
@@ -103,19 +114,29 @@ impl CachedEmbeddingService {
 impl EmbeddingService for CachedEmbeddingService {
     /// The spend ceiling is checked by the inner service, not here: a cache hit
     /// costs nothing, so an exhausted ceiling must not refuse one.
-    async fn embed(&self, key: &UsageKey, texts: &[String]) -> Result<Vec<Vec<f32>>, AppError> {
+    async fn embed(
+        &self,
+        key: &UsageKey,
+        purpose: EmbedPurpose,
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>, AppError> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
+        let [document, query] = &self.namespaces;
+        let namespace = match purpose {
+            EmbedPurpose::Document => document,
+            EmbedPurpose::Query => query,
+        };
 
-        // 1. Normalise and hash every input text.
-        let normalised: Vec<String> = texts.iter().map(|t| normalize(t)).collect();
-        let hashes: Vec<String> = normalised.iter().map(|t| sha256_hex(t)).collect();
+        // 1. Hash every input text as it is: indentation and line breaks mean
+        //    something in code and tables.
+        let hashes: Vec<String> = texts.iter().map(|t| sha256_hex(t)).collect();
 
         // 2. Batch-fetch whatever is already in the cache.
         let pairs: Vec<(String, String)> = hashes
             .iter()
-            .map(|h| (h.clone(), self.namespace.clone()))
+            .map(|h| (h.clone(), namespace.clone()))
             .collect();
         let cached_entries = self.cache.get_many(&pairs).await?;
 
@@ -137,11 +158,9 @@ impl EmbeddingService for CachedEmbeddingService {
 
         if !missing_indices.is_empty() {
             // 4. Embed only the missing texts.
-            let missing_texts: Vec<String> = missing_indices
-                .iter()
-                .map(|&i| normalised[i].clone())
-                .collect();
-            let new_vectors = self.inner.embed(key, &missing_texts).await?;
+            let missing_texts: Vec<String> =
+                missing_indices.iter().map(|&i| texts[i].clone()).collect();
+            let new_vectors = self.inner.embed(key, purpose, &missing_texts).await?;
 
             // 5. Persist the newly generated embeddings (skip empty vectors —
             //    some backends return [] for degenerate inputs).
@@ -151,11 +170,11 @@ impl EmbeddingService for CachedEmbeddingService {
                 .filter(|(_, v)| !v.is_empty())
                 .map(|(&i, v)| EmbeddingCacheEntry {
                     hash: hashes[i].clone(),
-                    model: self.namespace.clone(),
+                    model: namespace.clone(),
                     embedding: v.clone(),
                     generated_at: Utc::now(),
                     text: if self.store_text {
-                        Some(normalised[i].clone())
+                        Some(texts[i].clone())
                     } else {
                         None
                     },
@@ -195,8 +214,8 @@ mod tests {
 
     struct CountingEmbedding {
         call_count: Mutex<usize>,
-        /// Total number of texts sent to the backend.
-        embedded: Mutex<usize>,
+        /// The texts sent to the backend.
+        embedded: Mutex<Vec<String>>,
         keys: Mutex<Vec<UsageKey>>,
         dims: usize,
     }
@@ -205,7 +224,7 @@ mod tests {
         fn new(dims: usize) -> Self {
             Self {
                 call_count: Mutex::new(0),
-                embedded: Mutex::new(0),
+                embedded: Mutex::new(Vec::new()),
                 keys: Mutex::new(Vec::new()),
                 dims,
             }
@@ -220,9 +239,14 @@ mod tests {
 
     #[async_trait]
     impl EmbeddingService for CountingEmbedding {
-        async fn embed(&self, key: &UsageKey, texts: &[String]) -> Result<Vec<Vec<f32>>, AppError> {
+        async fn embed(
+            &self,
+            key: &UsageKey,
+            _: EmbedPurpose,
+            texts: &[String],
+        ) -> Result<Vec<Vec<f32>>, AppError> {
             *self.call_count.lock().unwrap() += 1;
-            *self.embedded.lock().unwrap() += texts.len();
+            self.embedded.lock().unwrap().extend_from_slice(texts);
             self.keys.lock().unwrap().push(key.clone());
             Ok(texts.iter().map(|_| vec![0.1f32; self.dims]).collect())
         }
@@ -284,7 +308,7 @@ mod tests {
         let svc = CachedEmbeddingService::new(
             inner.clone(),
             cache.clone(),
-            "test-model".to_string(),
+            ["test-model".to_string(), "test-queries".to_string()],
             false,
         );
         (inner, cache, svc)
@@ -295,7 +319,10 @@ mod tests {
     #[tokio::test]
     async fn empty_input_returns_empty() {
         let (_, _, svc) = make_service(4);
-        let result = svc.embed(&UsageKey::System, &[]).await.unwrap();
+        let result = svc
+            .embed(&UsageKey::System, EmbedPurpose::Document, &[])
+            .await
+            .unwrap();
         assert!(result.is_empty());
     }
 
@@ -308,21 +335,27 @@ mod tests {
         let texts = vec![
             "same text".to_string(),
             "other".to_string(),
-            "same  text".to_string(), // normalises to the first
+            "same text".to_string(),
         ];
 
-        let first = svc.embed(&UsageKey::System, &texts).await.unwrap();
+        let first = svc
+            .embed(&UsageKey::System, EmbedPurpose::Document, &texts)
+            .await
+            .unwrap();
         assert!(
             first.iter().all(|v| v.len() == 4),
             "uncached duplicates: {first:?}"
         );
         assert_eq!(
-            *inner.embedded.lock().unwrap(),
+            inner.embedded.lock().unwrap().len(),
             2,
             "each distinct text embedded once"
         );
 
-        let cached = svc.embed(&UsageKey::System, &texts).await.unwrap();
+        let cached = svc
+            .embed(&UsageKey::System, EmbedPurpose::Document, &texts)
+            .await
+            .unwrap();
         assert!(
             cached.iter().all(|v| v.len() == 4),
             "cached duplicates: {cached:?}"
@@ -333,7 +366,10 @@ mod tests {
     async fn first_call_goes_to_inner() {
         let (inner, _, svc) = make_service(4);
         let texts = vec!["hello world".to_string()];
-        let result = svc.embed(&UsageKey::System, &texts).await.unwrap();
+        let result = svc
+            .embed(&UsageKey::System, EmbedPurpose::Document, &texts)
+            .await
+            .unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].len(), 4);
         assert_eq!(inner.calls(), 1);
@@ -347,7 +383,9 @@ mod tests {
         let (inner, _, svc) = make_service(4);
         let caller = UsageKey::User("u-42".into());
 
-        svc.embed(&caller, &["a query".to_string()]).await.unwrap();
+        svc.embed(&caller, EmbedPurpose::Query, &["a query".to_string()])
+            .await
+            .unwrap();
 
         assert_eq!(inner.keys(), vec![caller]);
     }
@@ -356,38 +394,57 @@ mod tests {
     async fn second_call_hits_cache() {
         let (inner, _, svc) = make_service(4);
         let texts = vec!["hello world".to_string()];
-        svc.embed(&UsageKey::System, &texts).await.unwrap();
-        svc.embed(&UsageKey::System, &texts).await.unwrap();
+        svc.embed(&UsageKey::System, EmbedPurpose::Document, &texts)
+            .await
+            .unwrap();
+        svc.embed(&UsageKey::System, EmbedPurpose::Document, &texts)
+            .await
+            .unwrap();
         // Inner service should only have been called once
         assert_eq!(inner.calls(), 1);
     }
 
     #[tokio::test]
-    async fn normalisation_produces_cache_hit() {
+    async fn texts_that_differ_only_in_whitespace_are_embedded_as_they_are() {
+        // Not the same YAML: they must not share a vector.
+        let texts = ["a:\n  b: 1".to_string(), "a:\nb: 1".to_string()];
         let (inner, _, svc) = make_service(4);
-        svc.embed(&UsageKey::System, &["hello   world".to_string()])
+        svc.embed(&UsageKey::System, EmbedPurpose::Document, &texts)
             .await
             .unwrap();
-        // Trailing/multiple spaces get collapsed — same hash expected
-        svc.embed(&UsageKey::System, &["hello world".to_string()])
-            .await
-            .unwrap();
-        assert_eq!(inner.calls(), 1);
+        assert_eq!(*inner.embedded.lock().unwrap(), texts);
+    }
+
+    #[tokio::test]
+    async fn a_document_and_a_query_with_the_same_text_do_not_share_a_vector() {
+        let (inner, _, svc) = make_service(4);
+        let texts = ["hello world".to_string()];
+        for purpose in [EmbedPurpose::Document, EmbedPurpose::Query] {
+            for _ in 0..2 {
+                svc.embed(&UsageKey::System, purpose, &texts).await.unwrap();
+            }
+        }
+        assert_eq!(inner.calls(), 2);
     }
 
     #[tokio::test]
     async fn batch_partial_cache_hit() {
         let (inner, _, svc) = make_service(4);
         // Warm up cache with first text
-        svc.embed(&UsageKey::System, &["text one".to_string()])
-            .await
-            .unwrap();
+        svc.embed(
+            &UsageKey::System,
+            EmbedPurpose::Document,
+            &["text one".to_string()],
+        )
+        .await
+        .unwrap();
         assert_eq!(inner.calls(), 1);
 
         // Second call: "text one" (cached) + "text two" (missing)
         let result = svc
             .embed(
                 &UsageKey::System,
+                EmbedPurpose::Document,
                 &["text one".to_string(), "text two".to_string()],
             )
             .await
@@ -401,35 +458,45 @@ mod tests {
     async fn different_namespace_misses_cache() {
         // Same text + same backing cache, but two services scoped to different
         // namespaces (e.g. different dimensions or endpoint) must not share entries.
+        let namespaces = |dimensions| {
+            [EmbedPurpose::Document, EmbedPurpose::Query]
+                .map(|purpose| cache_namespace("m", dimensions, "oai:http://a", purpose, ""))
+        };
         let inner = Arc::new(CountingEmbedding::new(4));
         let cache = Arc::new(InMemoryCache::new());
-        let svc_a = CachedEmbeddingService::new(
-            inner.clone(),
-            cache.clone(),
-            cache_namespace("m", 768, "oai:http://a"),
-            false,
-        );
-        let svc_b = CachedEmbeddingService::new(
-            inner.clone(),
-            cache.clone(),
-            cache_namespace("m", 1024, "oai:http://a"),
-            false,
-        );
+        let svc_a =
+            CachedEmbeddingService::new(inner.clone(), cache.clone(), namespaces(768), false);
+        let svc_b =
+            CachedEmbeddingService::new(inner.clone(), cache.clone(), namespaces(1024), false);
         let texts = vec!["hello world".to_string()];
-        svc_a.embed(&UsageKey::System, &texts).await.unwrap();
-        svc_b.embed(&UsageKey::System, &texts).await.unwrap();
+        svc_a
+            .embed(&UsageKey::System, EmbedPurpose::Document, &texts)
+            .await
+            .unwrap();
+        svc_b
+            .embed(&UsageKey::System, EmbedPurpose::Document, &texts)
+            .await
+            .unwrap();
         // Distinct namespaces → both went to the inner service.
         assert_eq!(inner.calls(), 2);
     }
 
     #[test]
     fn cache_namespace_varies_with_each_component() {
-        let base = cache_namespace("model-x", 768, "oai:http://host");
-        assert_ne!(base, cache_namespace("model-y", 768, "oai:http://host"));
-        assert_ne!(base, cache_namespace("model-x", 1024, "oai:http://host"));
-        assert_ne!(base, cache_namespace("model-x", 768, "oai:http://other"));
+        use EmbedPurpose::{Document, Query};
+        let host = "oai:http://host";
+        let base = || cache_namespace("model-x", 768, host, Document, "doc: ");
+        for other in [
+            cache_namespace("model-y", 768, host, Document, "doc: "),
+            cache_namespace("model-x", 1024, host, Document, "doc: "),
+            cache_namespace("model-x", 768, "oai:http://other", Document, "doc: "),
+            cache_namespace("model-x", 768, host, Query, "doc: "),
+            cache_namespace("model-x", 768, host, Document, ""),
+        ] {
+            assert_ne!(base(), other);
+        }
         // Stable for identical inputs.
-        assert_eq!(base, cache_namespace("model-x", 768, "oai:http://host"));
+        assert_eq!(base(), base());
     }
 
     #[tokio::test]
@@ -439,19 +506,23 @@ mod tests {
         let svc = CachedEmbeddingService::new(
             inner.clone(),
             cache.clone(),
-            "test-model".to_string(),
+            ["test-model".to_string(), "test-queries".to_string()],
             true, // store_text = true
         );
-        svc.embed(&UsageKey::System, &["store me".to_string()])
-            .await
-            .unwrap();
+        svc.embed(
+            &UsageKey::System,
+            EmbedPurpose::Document,
+            &["store me".to_string()],
+        )
+        .await
+        .unwrap();
 
         let _entries = cache
             .get_many(&[("*".to_string(), "*".to_string())])
             .await
             .unwrap();
         // get_many with wildcard returns nothing — retrieve by actual hash
-        let hash = sha256_hex(&normalize("store me"));
+        let hash = sha256_hex("store me");
         let entries = cache
             .get_many(&[(hash, "test-model".to_string())])
             .await

@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `rag.embedding_document_prefix` and `rag.embedding_query_prefix`, for embedding models that tell passages and questions apart by a prefix, such as `nomic-embed-text`. They are empty by default. Set both and re-index at once.
+
 - `rag-eval --judge-model <model>` also writes the answer to each question, as the chat does, and has a second model check it: how many facts the documents support, whether the citations are right, and whether the chat says so when the documentation has no answer. It also reports the time and cost of the answers.
 
 - `rag-bench` can measure retrieval as readers with different access levels, on pages and PDF or text attachments, and for the MCP search tool as well as for chat. Questions without an answer are scored apart. `--baseline` compares a run with an earlier one, and CI does so on a public set of 81 questions in English and Italian.
@@ -27,6 +29,8 @@ All notable changes to this project will be documented in this file.
 - The English project site now includes a product tour and a searchable handbook. The public design guide reflects both layouts. The READMEs focus on getting started, the demo guides use current settings, and existing Italian links lead to the English site.
 
 ### Fixed
+
+- Pages are indexed as documents on Vertex AI, as Google recommends, and only questions are embedded as questions. Before, `gemini-embedding-001` treated every page as a question. Line breaks and indentation of code and tables now reach the embedding model. **Re-index after the upgrade**: until then, pages saved after it rank a little higher than the others. The re-index computes every vector again, and the old embedding cache can then be deleted from **Data Maintenance**.
 
 - The usage credits, budgets and limits count the reasoning tokens of Vertex AI models, which Google bills as output. Before, they were left out, so models that reason looked cheaper than they are.
 

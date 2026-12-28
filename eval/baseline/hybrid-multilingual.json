@@ -8,20 +8,20 @@
   "attachment_count": 3,
   "aggregate_pre": {
     "recall_at_k": 0.9396135265700485,
-    "mrr": 0.9396135265700485,
-    "ndcg_at_k": 0.908426094461221
+    "mrr": 0.9565217391304348,
+    "ndcg_at_k": 0.9145948458063119
   },
   "aggregate_post": {
     "recall_at_k": 0.9396135265700485,
-    "mrr": 0.9396135265700485,
-    "ndcg_at_k": 0.908426094461221
+    "mrr": 0.9565217391304348,
+    "ndcg_at_k": 0.9145948458063119
   },
   "aggregate_context": {
     "recall_at_k": 0.9396135265700485,
-    "mrr": 0.9396135265700485,
-    "ndcg_at_k": 0.908426094461221
+    "mrr": 0.9565217391304348,
+    "ndcg_at_k": 0.9145948458063119
   },
-  "mean_context_chars": 4061,
+  "mean_context_chars": 4383,
   "unanswerable_queries": 12,
   "false_positive_rate": 1.0
 }

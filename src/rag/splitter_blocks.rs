@@ -213,31 +213,97 @@ pub(in crate::rag) fn table_ranges(text: &str) -> Vec<Range<usize>> {
 
 /// Merge consecutive chunks whose split boundary falls inside a protected range.
 ///
-/// A chunk whose start offset is strictly inside a range `(s, e)` is
-/// concatenated onto the previous chunk instead of being emitted separately.
-/// This produces an oversize but semantically intact chunk when a code fence or
-/// table exceeds `CHUNK_SIZE`.
+/// A chunk that starts strictly inside a range `(s, e)` extends the previous
+/// chunk instead of being emitted separately. This produces an oversize but
+/// semantically intact chunk when a code fence or table exceeds `CHUNK_SIZE`.
+/// Chunks are ranges of the source, so what two of them share is not repeated
+/// and the line breaks between them are kept.
 pub(in crate::rag) fn merge_broken_blocks(
-    raw: Vec<(usize, String)>,
+    raw: impl Iterator<Item = Range<usize>>,
     protected: &[(usize, usize)],
-) -> Vec<(usize, String)> {
-    let mut result: Vec<(usize, String)> = Vec::new();
-    for (offset, text) in raw {
-        let inside = protected.iter().any(|&(s, e)| s < offset && offset < e);
-        if inside {
-            if let Some((_, last_text)) = result.last_mut() {
-                last_text.push_str(&text);
-                continue;
-            }
+) -> Vec<Range<usize>> {
+    let mut result: Vec<Range<usize>> = Vec::new();
+    for chunk in raw {
+        let inside = protected
+            .iter()
+            .any(|&(s, e)| s < chunk.start && chunk.start < e);
+        match result.last_mut() {
+            Some(last) if inside => last.end = last.end.max(chunk.end),
+            _ => result.push(chunk),
         }
-        result.push((offset, text));
     }
     result
+}
+
+/// Split a code block into pieces of at most `max_tokens`, each between the
+/// fences of the block. Only for blocks that no embedding model reads whole.
+///
+/// shortcut: a single line over the limit stays whole, and the model reads only
+/// its start. Split it too if minified files get indexed.
+pub(in crate::rag) fn split_code_block(
+    block: &str,
+    base_offset: usize,
+    max_tokens: usize,
+    count_tokens: impl Fn(&str) -> usize,
+) -> Vec<(usize, String)> {
+    let is_fence = |line: &str| line.trim().starts_with("```") || line.trim().starts_with("~~~");
+    let mut lines: Vec<&str> = block.split_inclusive('\n').collect();
+    let open = match lines.first() {
+        Some(first) if is_fence(first) => lines.remove(0),
+        _ => "",
+    };
+    let close = match lines.last() {
+        Some(last) if !open.is_empty() && is_fence(last) => lines.pop().unwrap_or_default(),
+        _ => "",
+    };
+
+    let budget = max_tokens.saturating_sub(count_tokens(open) + count_tokens(close));
+    let mut pieces: Vec<(usize, String)> = Vec::new();
+    let mut offset = base_offset + open.len();
+    let mut used = 0;
+    for line in lines {
+        let tokens = count_tokens(line);
+        match pieces.last_mut() {
+            Some((_, piece)) if used + tokens <= budget => {
+                piece.push_str(line);
+                used += tokens;
+            }
+            _ => {
+                pieces.push((offset, format!("{open}{line}")));
+                used = tokens;
+            }
+        }
+        offset += line.len();
+    }
+    for (_, piece) in &mut pieces {
+        piece.push_str(close);
+    }
+    pieces
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_code_block_is_split_by_lines_between_its_fences() {
+        let body: String = (0..10).map(|i| format!("  key-{i}: value\n")).collect();
+        let block = format!("```yaml\n{body}```");
+        // Three lines for each piece, with one "token" for each line.
+        let pieces = split_code_block(&block, 100, 5, |text| text.lines().count());
+
+        assert_eq!(pieces.len(), 4);
+        for (offset, piece) in &pieces {
+            let first = piece.lines().nth(1).unwrap();
+            assert!(piece.starts_with("```yaml\n") && piece.ends_with("\n```"));
+            assert_eq!(block.find(first), Some(offset - 100));
+        }
+        let lines: Vec<&str> = pieces
+            .iter()
+            .flat_map(|(_, piece)| piece.lines().filter(|line| line.contains("key")))
+            .collect();
+        assert_eq!(lines, body.lines().collect::<Vec<_>>());
+    }
 
     #[test]
     fn protected_ranges_detects_fence_and_table() {

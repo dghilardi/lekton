@@ -476,7 +476,7 @@ struct DocumentHit {
     /// Pages only: the headings above the passage.
     #[serde(skip_serializing_if = "Option::is_none")]
     section_path: Option<Vec<String>>,
-    /// Pages only: the section, for `read_document_section`.
+    /// Pages only: the level 1 or 2 section, for `read_document_section`.
     #[serde(skip_serializing_if = "Option::is_none")]
     section_anchor: Option<String>,
     /// Files only.

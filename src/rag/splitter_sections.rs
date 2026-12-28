@@ -1,3 +1,6 @@
+use std::ops::Range;
+
+use crate::db::chat_models::plain_text_line;
 use crate::rendering::markdown::heading_id;
 
 /// Minimum section size in characters; sections smaller than this are merged forward
@@ -15,11 +18,11 @@ pub(in crate::rag) struct RawSection {
     pub(in crate::rag) text: String,
 }
 
-/// Detect an H1 or H2 heading line. Returns `(level, heading_text)` or `None`.
+/// Detect a heading line. Returns `(level, heading_text)` or `None`.
 fn parse_heading(line: &str) -> Option<(u8, &str)> {
     let trimmed = line.trim();
     let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
-    if hashes == 0 || hashes > 2 {
+    if hashes == 0 || hashes > 6 {
         return None;
     }
     let rest = &trimmed[hashes..];
@@ -46,7 +49,7 @@ pub(in crate::rag) fn split_into_sections(content: &str) -> Vec<RawSection> {
             .any(|block| block.contains(&line_byte_offset));
 
         if !in_code_block {
-            if let Some((level, heading_text)) = parse_heading(trimmed) {
+            if let Some((level @ 1..=2, heading_text)) = parse_heading(trimmed) {
                 if !current_text.trim().is_empty() || !sections.is_empty() {
                     sections.push(RawSection {
                         byte_offset: current_byte_offset,
@@ -87,6 +90,75 @@ pub(in crate::rag) fn split_into_sections(content: &str) -> Vec<RawSection> {
     }
 
     sections
+}
+
+/// The H3 headings of a section, each with the range of the text below it, down
+/// to the next heading of its level or above.
+///
+/// They describe a passage but do not split the section, and it keeps the anchor
+/// of its H1 or H2: headings such as `### Example` repeat in a page, with the
+/// same id each time.
+pub(in crate::rag) fn subsections(section: &str) -> Vec<(Range<usize>, String)> {
+    let code_blocks = super::splitter_blocks::code_block_ranges(section);
+    let mut found: Vec<(Range<usize>, String)> = Vec::new();
+    let mut open = false;
+    let mut offset = 0;
+    for line in section.split_inclusive('\n') {
+        if let Some((level @ 1..=3, title)) = parse_heading(line) {
+            if !code_blocks.iter().any(|block| block.contains(&offset)) {
+                if let Some((range, _)) = found.last_mut().filter(|_| open) {
+                    range.end = offset;
+                }
+                open = level == 3;
+                if open {
+                    found.push((offset..section.len(), title.to_string()));
+                }
+            }
+        }
+        offset += line.len();
+    }
+    found
+}
+
+/// Text below which a chunk only takes a place in the results, such as a heading
+/// alone, `---` or an HTML comment.
+const MIN_CHUNK_CHARS: usize = 20;
+
+/// Whether a chunk has nothing to say without its neighbours.
+fn is_fragment(text: &str) -> bool {
+    let body = text.lines().filter(|line| parse_heading(line).is_none());
+    body.map(|line| plain_text_line(line).chars().count())
+        .sum::<usize>()
+        < MIN_CHUNK_CHARS
+}
+
+/// Join the chunks of a section that say nothing alone to the one after them, or
+/// to the one before at the end of the section.
+pub(in crate::rag) fn join_fragments(chunks: Vec<(usize, String)>) -> Vec<(usize, String)> {
+    let mut result: Vec<(usize, String)> = Vec::new();
+    let mut carry: Option<(usize, String)> = None;
+    for (offset, text) in chunks {
+        let joined = match carry.take() {
+            // The overlap may have put it there already.
+            Some((_, fragment)) if text.contains(fragment.trim()) => (offset, text),
+            Some((start, fragment)) => (start, format!("{}\n\n{text}", fragment.trim_end())),
+            None => (offset, text),
+        };
+        if is_fragment(&joined.1) {
+            carry = Some(joined);
+        } else {
+            result.push(joined);
+        }
+    }
+    match (carry, result.last_mut()) {
+        (Some((_, fragment)), Some((_, last))) if !last.contains(fragment.trim()) => {
+            last.push_str("\n\n");
+            last.push_str(&fragment);
+        }
+        (Some(alone), None) => result.push(alone),
+        _ => {}
+    }
+    result
 }
 
 /// Merge consecutive sections whose accumulated text is below `min_chars`.

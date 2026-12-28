@@ -16,6 +16,9 @@ pub fn UserMenu() -> impl IntoView {
     let login_href = crate::components::use_login_href();
     let prompt_library_enabled = crate::app::use_feature(|f| f.prompt_library);
 
+    // The dropdown opens on focus, by CSS: this only tells assistive technology.
+    let expanded = RwSignal::new(false);
+
     let logout_action = crate::components::browser_action(move |_: &()| async move {
         #[cfg(feature = "hydrate")]
         {
@@ -42,18 +45,23 @@ pub fn UserMenu() -> impl IntoView {
                     let display = user.name.clone().unwrap_or_else(|| user.email.clone());
                     let is_admin = user.is_admin;
                     view! {
-                        <div class="dropdown dropdown-end">
+                        <div
+                            class="dropdown dropdown-end"
+                            on:focusin=move |_| expanded.set(true)
+                            on:focusout=move |_| expanded.set(false)
+                        >
                             <div
                                 tabindex="0"
                                 role="button"
                                 aria-label="Open user menu"
+                                aria-expanded=move || expanded.get().to_string()
                                 class="btn btn-ghost btn-sm gap-2 font-medium"
                             >
                                 // Icon on small screens, name on sm+
                                 <svg class="sm:hidden w-5 h-5" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M20 21a8 8 0 1 0-16 0"/></svg>
                                 <span class="hidden sm:inline truncate max-w-[120px]">{display}</span>
                                 {if is_admin {
-                                    view! { <span class="hidden sm:inline badge badge-primary badge-xs">"Admin"</span> }.into_any()
+                                    view! { <span class="hidden sm:inline-flex badge badge-primary badge-xs">"Admin"</span> }.into_any()
                                 } else {
                                     view! { <span /> }.into_any()
                                 }}
@@ -70,7 +78,7 @@ pub fn UserMenu() -> impl IntoView {
                                     }
                                 }
                             >
-                                <li class="menu-title text-xs opacity-60 px-2 pb-1 truncate">{user.email.clone()}</li>
+                                <li class="block px-2 pb-1 text-xs text-base-content/70 break-all">{user.email.clone()}</li>
                                 <div class="divider my-1"></div>
                                 {move || if prompt_library_enabled.get() { view! {
                                 <li>

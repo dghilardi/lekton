@@ -39,11 +39,35 @@ test.describe('Administration', () => {
     await expect(confirm.getByRole('button', { name: 'Cancel' })).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(confirm).toBeHidden();
-    await expect(row.getByText('active', { exact: true })).toBeVisible();
+    await expect(row.getByText('Active', { exact: true })).toBeVisible();
 
     await row.getByRole('button', { name: 'Deactivate' }).click();
     await confirm.getByRole('button', { name: 'Deactivate' }).click();
-    await expect(row.getByText('deactivated', { exact: true })).toBeVisible();
+    await expect(row.getByText('Deactivated', { exact: true })).toBeVisible();
+  });
+
+  test('a full re-index asks first', async ({ page }) => {
+    let started = 0;
+    await page.route('**/api/trigger_schema_endpoint_reindex*', route => { started++; return route.continue(); });
+    await page.goto('/admin/rag');
+    const card = page.locator('.card').filter({ hasText: 'Schema Endpoint Re-index' });
+    const confirm = page.getByRole('dialog', { name: 'Start Schema Endpoint Re-index?' });
+    await expect(async () => {
+      await card.getByRole('button', { name: 'Start Re-index' }).click();
+      await expect(confirm).toBeVisible({ timeout: 1_000 });
+    }).toPass({ timeout: 20_000 });
+    await confirm.getByRole('button', { name: 'Cancel' }).click();
+    await expect(confirm).toBeHidden();
+    expect(started).toBe(0);
+    await card.getByRole('button', { name: 'Start Re-index' }).click();
+    await confirm.getByRole('button', { name: 'Start' }).click();
+    await expect(confirm).toBeHidden();
+    await expect.poll(() => started).toBe(1);
+  });
+
+  test('Custom CSS points to the theme file it does not show', async ({ page }) => {
+    await page.goto('/admin/css');
+    await expect(page.getByRole('link', { name: 'open custom.css' })).toHaveAttribute('href', '/custom.css');
   });
 
   test('a failed list says so instead of leaving an empty panel', async ({ page }) => {

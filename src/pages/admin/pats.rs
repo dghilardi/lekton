@@ -168,12 +168,12 @@ pub fn AdminPatManager() -> impl IntoView {
                                                         <td class="text-sm">
                                                             {match pat.user_email {
                                                                 Some(email) => view! { <span>{email}</span> }.into_any(),
-                                                                None => view! { <span class="badge badge-ghost badge-xs">"machine"</span> }.into_any(),
+                                                                None => view! { <span class="badge badge-ghost badge-xs">"Machine"</span> }.into_any(),
                                                             }}
                                                         </td>
                                                         <td class="text-xs text-base-content/70 min-w-48">{limits}</td>
-                                                        <td class="text-sm text-base-content/70">{pat.created_at}</td>
-                                                        <td class="text-sm text-base-content/70">
+                                                        <td class="text-sm text-base-content/70 whitespace-nowrap">{pat.created_at}</td>
+                                                        <td class="text-sm text-base-content/70 whitespace-nowrap">
                                                             {pat.last_used_at.unwrap_or_else(|| "Never".to_string())}
                                                         </td>
                                                         <td>

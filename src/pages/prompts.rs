@@ -193,7 +193,7 @@ fn PromptLibraryPanel() -> impl IntoView {
                                 {format!("Context cost: {}", library.estimated_context_cost)}
                             </span>
                             {(!warning_text.is_empty()).then(|| view! {
-                                <span class="text-warning-content bg-warning/20 rounded-md px-2 py-0.5">{warning_text.clone()}</span>
+                                <span class="text-base-content bg-warning/20 rounded-md px-2 py-0.5">{warning_text.clone()}</span>
                             })}
                         </div>
                     })

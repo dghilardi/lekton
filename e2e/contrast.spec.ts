@@ -30,6 +30,29 @@ test.describe('text contrast and size', () => {
     });
   }
 
+  test('badges and table headers keep the case of what they hold', async ({ page }) => {
+    await page.goto('/schemas/user-api');
+    await expect(page.locator('.badge').first()).toHaveCSS('text-transform', 'none');
+    await page.goto('/docs/e2e-wide-table');
+    await expect(page.locator('.prose th').first()).toHaveCSS('text-transform', 'none');
+  });
+
+  test('the user menu says whether it is open and shows the email as written', async ({ page }) => {
+    await page.goto('/schemas');
+    const trigger = page.getByRole('button', { name: 'Open user menu' });
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    await expect(async () => {
+      await trigger.blur();
+      await trigger.focus();
+      await expect(trigger).toHaveAttribute('aria-expanded', 'true', { timeout: 1_000 });
+    }).toPass({ timeout: 20_000 });
+    const email = page.locator('.dropdown', { has: trigger }).getByRole('listitem').first();
+    await expect(email).toContainText('@');
+    await expect(email).toHaveCSS('text-transform', 'none');
+    await trigger.blur();
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  });
+
   test('badges and header links stay legible in size and spacing', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/schemas/user-api');

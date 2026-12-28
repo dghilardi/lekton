@@ -34,7 +34,7 @@ pub fn ProfilePage() -> impl IntoView {
                         <div class="card bg-base-200 mb-8">
                             <div class="card-body py-4">
                                 <div class="flex items-center gap-4">
-                                    <div class="avatar placeholder">
+                                    <div class="avatar avatar-placeholder">
                                         <div class="bg-primary text-primary-content rounded-full w-12">
                                             <span class="text-lg">
                                                 {user.name.as_ref()
@@ -467,8 +467,8 @@ fn PatRow(
             <td class="text-xs text-base-content/70 min-w-48">
                 {super::pat_limits::summary(token.limits.as_ref(), false)}
             </td>
-            <td class="text-sm text-base-content/70">{token.created_at}</td>
-            <td class="text-sm text-base-content/70">
+            <td class="text-sm text-base-content/70 whitespace-nowrap">{token.created_at}</td>
+            <td class="text-sm text-base-content/70 whitespace-nowrap">
                 {token.last_used_at.unwrap_or_else(|| "Never".to_string())}
             </td>
             <td>

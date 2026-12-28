@@ -168,16 +168,16 @@ fn TokenRow(
             </td>
             <td class="text-center">
                 {if can_write {
-                    view! { <div class="badge badge-success badge-outline badge-sm font-bold">"WRITE"</div> }.into_any()
+                    view! { <div class="badge badge-success badge-outline badge-sm font-bold">"Write"</div> }.into_any()
                 } else {
-                    view! { <div class="badge badge-ghost badge-outline badge-sm font-bold text-base-content/70">"READ"</div> }.into_any()
+                    view! { <div class="badge badge-ghost badge-outline badge-sm font-bold text-base-content/70">"Read"</div> }.into_any()
                 }}
             </td>
             <td class="text-center">
                 {if is_active {
-                    view! { <span class="badge badge-success badge-sm font-medium">"active"</span> }.into_any()
+                    view! { <span class="badge badge-success badge-sm font-medium">"Active"</span> }.into_any()
                 } else {
-                    view! { <span class="badge badge-outline badge-sm text-xs font-medium text-base-content/75">"deactivated"</span> }.into_any()
+                    view! { <span class="badge badge-outline badge-sm text-xs font-medium text-base-content/75">"Deactivated"</span> }.into_any()
                 }}
             </td>
             <td class="text-xs text-base-content/70">{created_at}</td>

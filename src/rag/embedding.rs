@@ -6,6 +6,7 @@ use async_openai::{
     Client,
 };
 use async_trait::async_trait;
+use futures::{StreamExt, TryStreamExt};
 use gcp_auth::TokenProvider;
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +19,9 @@ use backoff::backoff::Backoff;
 
 const DEFAULT_VERTEX_LOCATION: &str = "us-central1";
 const GCP_SCOPE_CLOUD_PLATFORM: &str = "https://www.googleapis.com/auth/cloud-platform";
+/// Vertex takes one text for each request with the Gemini models, so a long
+/// page would wait for its passages one by one.
+const VERTEX_CONCURRENT_REQUESTS: usize = 8;
 /// Most OpenAI-compatible embedding APIs (e.g. OpenAI itself) cap batch requests at 100 inputs.
 const OPENAI_EMBEDDING_BATCH_SIZE: usize = 100;
 
@@ -227,74 +231,89 @@ impl EmbeddingService for VertexAIEmbedding {
                 AppError::Internal(format!("failed to acquire Vertex AI embedding token: {e}"))
             })?;
 
-        let batch_size = vertex_embedding_batch_size(&self.model);
-        let mut vectors = Vec::with_capacity(texts.len());
+        let requests: Vec<_> = texts
+            .chunks(vertex_embedding_batch_size(&self.model))
+            .map(|batch| self.embed_batch(key, purpose, batch, token.as_str()))
+            .collect();
+        // `buffered` keeps the order of the texts.
+        let vectors: Vec<_> = futures::stream::iter(requests)
+            .buffered(VERTEX_CONCURRENT_REQUESTS)
+            .try_collect()
+            .await?;
+        Ok(vectors.into_iter().flatten().collect())
+    }
+}
 
-        for batch in texts.chunks(batch_size) {
-            let request = vertex_embedding_request(batch, purpose, self.dimensions);
-            // Rate limits and server errors are retried like the
-            // OpenAI-compatible client does (see `embedding_backoff`).
-            let mut backoff = embedding_backoff();
-            let response = loop {
-                let response = self
-                    .client
-                    .post(&self.endpoint_url)
-                    .bearer_auth(token.as_str())
-                    .json(&request)
-                    .send()
-                    .await
-                    .map_err(|e| {
-                        AppError::Internal(format!(
-                            "Vertex AI embedding request failed for project '{}' in '{}': {e}",
-                            self.project_id, self.location
-                        ))
-                    })?;
+impl VertexAIEmbedding {
+    /// The vectors of the texts that fit in one request.
+    async fn embed_batch(
+        &self,
+        key: &UsageKey,
+        purpose: EmbedPurpose,
+        batch: &[String],
+        token: &str,
+    ) -> Result<Vec<Vec<f32>>, AppError> {
+        let request = vertex_embedding_request(batch, purpose, self.dimensions);
+        // Rate limits and server errors are retried like the
+        // OpenAI-compatible client does (see `embedding_backoff`).
+        let mut backoff = embedding_backoff();
+        let response = loop {
+            let response = self
+                .client
+                .post(&self.endpoint_url)
+                .bearer_auth(token)
+                .json(&request)
+                .send()
+                .await
+                .map_err(|e| {
+                    AppError::Internal(format!(
+                        "Vertex AI embedding request failed for project '{}' in '{}': {e}",
+                        self.project_id, self.location
+                    ))
+                })?;
 
-                let status = response.status();
-                if status.is_success() {
-                    break response;
-                }
-                let retryable =
-                    status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
-                if retryable {
-                    if let Some(wait) = backoff.next_backoff() {
-                        tracing::debug!(%status, ?wait, "Vertex AI embedding: retrying");
-                        tokio::time::sleep(wait).await;
-                        continue;
-                    }
-                }
-                let body = response.text().await.unwrap_or_default();
-                return Err(vertex_embedding_error(&self.model, status, &body));
-            };
-
-            let response: VertexEmbeddingResponse = response.json().await.map_err(|e| {
-                AppError::Internal(format!("Vertex AI embedding response parse error: {e}"))
-            })?;
-            usage::record(
-                key,
-                usage::LlmFeature::Embedding,
-                &self.model,
-                match response.token_count() {
-                    Some(prompt) => usage::TokenUsage {
-                        prompt,
-                        completion: 0,
-                        estimated: false,
-                    },
-                    None => usage::estimate(batch.iter().map(String::len).sum(), 0),
-                },
-            );
-
-            let mut batch_vectors = response.into_vectors()?;
-            if batch_vectors.len() != batch.len() {
-                return Err(AppError::Internal(format!(
-                    "Vertex AI embedding returned {} vectors for {} inputs",
-                    batch_vectors.len(),
-                    batch.len()
-                )));
+            let status = response.status();
+            if status.is_success() {
+                break response;
             }
-            vectors.append(&mut batch_vectors);
-        }
+            let retryable =
+                status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
+            if retryable {
+                if let Some(wait) = backoff.next_backoff() {
+                    tracing::debug!(%status, ?wait, "Vertex AI embedding: retrying");
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
+            }
+            let body = response.text().await.unwrap_or_default();
+            return Err(vertex_embedding_error(&self.model, status, &body));
+        };
 
+        let response: VertexEmbeddingResponse = response.json().await.map_err(|e| {
+            AppError::Internal(format!("Vertex AI embedding response parse error: {e}"))
+        })?;
+        usage::record(
+            key,
+            usage::LlmFeature::Embedding,
+            &self.model,
+            match response.token_count() {
+                Some(prompt) => usage::TokenUsage {
+                    prompt,
+                    completion: 0,
+                    estimated: false,
+                },
+                None => usage::estimate(batch.iter().map(String::len).sum(), 0),
+            },
+        );
+
+        let vectors = response.into_vectors()?;
+        if vectors.len() != batch.len() {
+            return Err(AppError::Internal(format!(
+                "Vertex AI embedding returned {} vectors for {} inputs",
+                vectors.len(),
+                batch.len()
+            )));
+        }
         Ok(vectors)
     }
 }
@@ -686,10 +705,15 @@ mod tests {
                 }
             }),
         );
+        (vertex_embedding_at(app).await, calls)
+    }
+
+    /// The service on a mock endpoint, `/predict`.
+    async fn vertex_embedding_at(app: axum::Router) -> VertexAIEmbedding {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint_url = format!("http://{}/predict", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let service = VertexAIEmbedding {
+        VertexAIEmbedding {
             auth_manager: Arc::new(StaticToken),
             client: reqwest::Client::new(),
             project_id: "test-project".into(),
@@ -697,8 +721,38 @@ mod tests {
             model: "gemini-embedding-001".into(),
             dimensions: 2,
             endpoint_url,
-        };
-        (service, calls)
+        }
+    }
+
+    #[tokio::test]
+    async fn vertex_requests_run_together_and_keep_the_order_of_the_texts() {
+        use axum::{routing::post, Json, Router};
+
+        // Each text is a number. The first ones take the longest.
+        let app = Router::new().route(
+            "/predict",
+            post(|Json(body): Json<serde_json::Value>| async move {
+                let n: u64 = body["instances"][0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(100 - n * 5)).await;
+                Json(serde_json::json!({
+                    "predictions": [{ "embeddings": { "values": [n] } }]
+                }))
+            }),
+        );
+        let service = vertex_embedding_at(app).await;
+        let texts: Vec<String> = (0..20).map(|n| n.to_string()).collect();
+        let start = std::time::Instant::now();
+        let vectors = service
+            .embed(&UsageKey::System, EmbedPurpose::Document, &texts)
+            .await
+            .unwrap();
+        assert_eq!(vectors, (0..20).map(|n| vec![n as f32]).collect::<Vec<_>>());
+        // One by one they would take more than a second.
+        assert!(start.elapsed() < std::time::Duration::from_millis(800));
     }
 
     #[tokio::test]

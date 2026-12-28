@@ -14,6 +14,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- With Vertex AI, up to 8 passages are embedded at the same time, so a re-index takes a fraction of the time. Before, they were sent one by one.
+
 - **Index Management** asks before a full re-index starts.
 
 - The **Custom CSS** page says that the portal can also have a theme file, `custom.css`, and links to it. Before, a portal with its theme there looked as if it had none.

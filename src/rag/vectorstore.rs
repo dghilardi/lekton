@@ -2,7 +2,8 @@ use async_trait::async_trait;
 use qdrant_client::qdrant::{
     Condition, CreateCollectionBuilder, CreateFieldIndexCollectionBuilder, DeletePointsBuilder,
     Distance, FieldType, Filter, KeywordIndexParamsBuilder, PointStruct, ScrollPointsBuilder,
-    SearchPointsBuilder, SetPayloadPointsBuilder, UpsertPointsBuilder, VectorParamsBuilder,
+    SearchParamsBuilder, SearchPointsBuilder, SetPayloadPointsBuilder, UpsertPointsBuilder,
+    VectorParamsBuilder,
 };
 use qdrant_client::{Payload, Qdrant};
 
@@ -276,6 +277,11 @@ pub fn is_dimension_mismatch(error: &AppError) -> bool {
     error.to_string().contains(DIMENSION_MISMATCH)
 }
 
+/// How many candidates Qdrant keeps while it walks the graph. With its default of
+/// 100, searches in 20,000 real passages lost a fifth of the 50 best ones for
+/// some readers with limited access.
+const HNSW_EF: u64 = 512;
+
 /// The payload fields that searches filter by. Readers' levels and drafts are in
 /// almost every search, the others in lookups inside a document or a file and in
 /// the filters of MCP callers.
@@ -372,10 +378,10 @@ impl QdrantVectorStore {
         limit: usize,
         filter: Filter,
     ) -> Result<Vec<VectorSearchResult>, AppError> {
-        let mut builder =
-            SearchPointsBuilder::new(&self.collection, vector, limit as u64).with_payload(true);
-
-        builder = builder.filter(filter);
+        let builder = SearchPointsBuilder::new(&self.collection, vector, limit as u64)
+            .params(SearchParamsBuilder::default().hnsw_ef(HNSW_EF))
+            .with_payload(true)
+            .filter(filter);
 
         let response = self
             .client

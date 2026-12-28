@@ -13,7 +13,7 @@
     "daisyui": "^5.8",
     "markdown-it": "^15.2.2",
     "markdown-it-anchor": "^10.1.1",
-    "mermaid": "^12.4.1"
+    "mermaid": "^13.0.0"
   },
   "scripts": {
     "test:e2e": "playwright test",

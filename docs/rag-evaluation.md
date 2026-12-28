@@ -277,7 +277,7 @@ Examples: sequential steps and troubleshooting guides.
 
 - `chunk_size_tokens = 512`, `chunk_overlap_tokens = 128`
 - `expand_to_parent = true` when tutorials have clear sections such as `## Step 1` and `## Step 2`.
-- The query analyzer can help when queries span multiple steps (`how do I do X after Y?`).
+- The query analyzer can help when queries span multiple steps (`how do I do X after Y?`), and hybrid search when questions and pages are in different languages.
 
 ### Mixed Knowledge Bases
 
@@ -380,8 +380,9 @@ then keeps that order but caps each document (or attachment) at
 `max(2, ceil(context_chunk_limit / 3))` chunks, giving free slots back to capped
 documents only when no other candidate is left.
 
-Hybrid retrieval searches Meilisearch with the original standalone question and
-bounded, deduplicated analyzer subqueries before HyDE. Lexical-only documents
+Hybrid retrieval searches Meilisearch with the keywords the query analyzer
+extracts from the question. Without the analyzer it uses the original standalone
+question. Lexical-only documents
 contribute relevance-ranked Qdrant passages under the same visibility filters.
 Vector and lexical rankings have equal branch-level RRF weight before candidate
 capping; passages with the same RRF score are ordered by vector similarity. Fan-out is at most five query variants, eight lexical documents and three

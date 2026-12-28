@@ -564,13 +564,11 @@ impl RagEvalContext {
                 (found.pre_rerank, post, passages, context.chars().count())
             }
             Profile::Mcp => {
-                let question = vec![query.query.clone()];
                 let found = self
                     .engine
                     .search(
                         &reader,
-                        question.clone(),
-                        question,
+                        query.query.clone().into(),
                         DEFAULT_SEARCH_LIMIT,
                         mode,
                         &SearchFilter::default(),

@@ -1600,8 +1600,7 @@ impl LektonMcpServer {
         let mut results = retrieval
             .search(
                 &user_ctx,
-                vec![query.clone()],
-                vec![query],
+                query.into(),
                 params.limit.clamp(1, 20),
                 mode,
                 &filter,

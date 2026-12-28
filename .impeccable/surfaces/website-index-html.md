@@ -19,6 +19,6 @@ STORY: Explore APIs, guides, prompts and search. Follow the illustrated feedback
 
 FIRST VIEWPORT: “Many repos. One portal.” beside the illustrated book. The primary action opens the product tour. Documentation and Get started lead directly to the Handbook.
 
-FORM: Approved code-led showcase and Handbook with contextual split examples. Home seed: none (pinned). Handbook seed:a07f08c399c56996. On phones stack the example beneath the explanation. Keep keyboard navigation and a static reading path.
+FORM: Approved code-led showcase and Handbook with contextual split examples. Home seed: none (pinned). The user approved the English product showcase with the illustrated “Many repos. One portal.” opening before the separate handbook by saying “Mi piace, procediamo con l'implementazione su un branch dedicato partendo da main aggiornato.” Handbook seed:a07f08c399c56996. On phones stack the example beneath the explanation. Keep keyboard navigation and a static reading path.
 
 FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance

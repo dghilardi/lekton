@@ -36,7 +36,7 @@ await rm(destination, { recursive: true, force: true });
 const assets = resolve(destination, 'assets');
 await mkdir(assets, { recursive: true });
 await writeFile(resolve(assets, 'theme.css'), extractTheme(await read('../style/tailwind.css')));
-for (const name of ['screens', 'handbook.css', 'handbook.js', 'site.css', 'site.js', 'theme-init.js', 'social.png', 'open-book.webp', '../public/favicon.svg']) {
+for (const name of ['screens', 'handbook.css', 'handbook.js', 'site.css', 'site.js', 'theme-init.js', 'social.png', 'open-book.webp', 'open-book.webp.json', '../public/favicon.svg']) {
   await cp(resolve(source, name), resolve(assets, name.split('/').at(-1)), { recursive: true });
 }
 

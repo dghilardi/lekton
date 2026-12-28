@@ -91,7 +91,7 @@ export async function buildHandbook(page, read) {
   const home = {
     title: 'Lekton handbook', description: 'Publish guides from Git, connect your tools and run your own developer portal.',
     html: `<h1>Lekton handbook</h1><p>Start with a local portal. Publish a guide, change it in Git and check who can read the update.</p>
-      <p><a class="first-guide" href="publish-from-git/">Publish your first guide from Git →</a></p><div class="directory">`
+      <p><a class="first-guide" href="publish-from-git/">Publish your first guide from Git <svg class="icon inline-icon forward" aria-hidden="true"><use href="#icon-arrow"/></svg></a></p><div class="directory">`
       + Object.keys(groups).map(group => `<section><h2 id="${groupId(group)}">${escape(group)}</h2><ul>${guides.filter(g => g.group === group)
         .map(g => `<li><a href="${g.slug}/">${escape(g.title)}</a></li>`).join('')}</ul></section>`).join('') + '</div>',
   };
@@ -111,10 +111,10 @@ export async function buildHandbook(page, read) {
           <details class="compact-topics"><summary>Handbook topics</summary>${topics}</details>
           ${outline && `<details class="compact-outline"><summary>On this page</summary>${outline}</details>`}
           <article>${i ? `<div class="trail"><a href="../">Handbook</a> / ${escape(guide.group)}</div>` : ''}${guide.html}</article>
-          ${i ? `<a class="edit" href="https://github.com/dghilardi/lekton/blob/main/docs/${guide.file}">View source on GitHub ↗</a>
+          ${i ? `<a class="edit" href="https://github.com/dghilardi/lekton/blob/main/docs/${guide.file}">View source on GitHub <svg class="icon inline-icon external" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
           <nav class="pager" aria-label="Adjacent guides">
-            ${i > 1 ? `<div>← Previous${link(guides[i - 2])}</div>` : ''}
-            ${guides[i] ? `<div class="next">Next →${link(guides[i])}</div>` : ''}
+            ${i > 1 ? `<div><svg class="icon inline-icon back" aria-hidden="true"><use href="#icon-arrow"/></svg> Previous${link(guides[i - 2])}</div>` : ''}
+            ${guides[i] ? `<div class="next">Next <svg class="icon inline-icon forward" aria-hidden="true"><use href="#icon-arrow"/></svg>${link(guides[i])}</div>` : ''}
           </nav>` : ''}
         </div>
         ${outline && `<aside class="outline">${outline}</aside>`}

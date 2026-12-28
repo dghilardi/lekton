@@ -48,9 +48,10 @@
   for (const controls of document.querySelectorAll('.controls')) {
     controls.hidden = false;
     controls.addEventListener('click', event => {
-      if (!event.target.matches('button')) return;
+      const button = event.target.closest('button');
+      if (!button) return;
       const index = stages.findIndex(stage => stage.checked);
-      const next = stages[(index + Number(event.target.value)) % stages.length];
+      const next = stages[(index + Number(button.value)) % stages.length];
       next.checked = true;
       next.focus({ preventScroll: true });
     });

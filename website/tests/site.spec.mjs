@@ -62,7 +62,7 @@ test('gallery keyboard navigation, enlarged capture, theme persistence and repla
   await page.locator('[data-theme-toggle]').click();
   await expect(page.locator('html')).toHaveAttribute('data-theme-mode', 'system');
   for (const action of ['Report the gap', 'View proposed change', 'Show the sync', 'Ask again', 'Replay']) {
-    await page.getByRole('button', { name: new RegExp(action) }).click();
+    await page.getByRole('button', { name: new RegExp(action) }).locator('svg').click();
   }
   await expect(page.locator('#stage-0')).toBeChecked();
 });
@@ -85,7 +85,7 @@ for (const theme of ['light', 'dark']) {
   test(`handbook: ${theme} theme, navigation and accessible examples`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: theme });
     await page.goto('/lekton/');
-    await page.getByText('Get started →', { exact: true }).click();
+    await page.getByRole('link', { name: 'Get started', exact: true }).click();
     await expect(page.locator('.topics [aria-current]')).toHaveText('Publish your first guide from Git');
     await audit(page);
     await page.getByRole('link', { name: '3. Write the missing policy' }).click();

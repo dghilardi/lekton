@@ -16,6 +16,9 @@ h1, h2, h3 { margin: 0; line-height: 1.22; text-wrap: balance; letter-spacing: -
 h2 { font-size: 1.75rem; font-weight: 700; }
 h3 { font-size: 1rem; letter-spacing: -.01em; }
 .icon { width: 1.25rem; height: 1.25rem; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.inline-icon { width: 1.1em; height: 1.1em; vertical-align: -.16em; stroke-width: 2; }
+.inline-icon.back { transform: rotate(180deg); }
+.inline-icon.external { transform: rotate(-45deg); }
 .icon-definitions { position: absolute; width: 0; height: 0; overflow: hidden; }
 .brand { display: inline-flex; align-items: center; gap: .65rem; font-size: 1.25rem; font-weight: 700; letter-spacing: -.02em; }
 .brand-mark { color: var(--color-primary); width: 1.9rem; height: 1.9rem; fill: currentColor; stroke: none; }

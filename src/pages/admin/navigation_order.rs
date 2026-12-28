@@ -1,4 +1,5 @@
 use leptos::prelude::*;
+use std::collections::HashSet;
 
 #[allow(unused_imports)]
 use crate::app::{
@@ -38,11 +39,30 @@ fn collect_sections(items: &[NavItem], level: u32, out: &mut Vec<OrderableItem>)
     }
 }
 
+/// The rows to show, as `(index in items, has subsections)`: the descendants of
+/// a section that is not open are left out.
+fn visible_rows(items: &[OrderableItem], open: &HashSet<String>) -> Vec<(usize, bool)> {
+    let mut rows = Vec::new();
+    let mut closed_level = None;
+    for (idx, item) in items.iter().enumerate() {
+        if closed_level.is_some_and(|level| item.level > level) {
+            continue;
+        }
+        let nested = items
+            .get(idx + 1)
+            .is_some_and(|next| next.level > item.level);
+        closed_level = (nested && !open.contains(&item.slug)).then_some(item.level);
+        rows.push((idx, nested));
+    }
+    rows
+}
+
 /// Admin component for reordering navigation sections and categories.
 #[component]
 pub fn NavigationOrderEditor() -> impl IntoView {
     let (items, set_items) = signal(Vec::<OrderableItem>::new());
     let (original_slugs, set_original_slugs) = signal(Vec::<String>::new());
+    let open = RwSignal::new(HashSet::<String>::new());
     let (saving, set_saving) = signal(false);
     let (message, set_message) = signal(Option::<(bool, String)>::None);
     let (dragging_idx, set_dragging_idx) = signal(Option::<usize>::None);
@@ -231,7 +251,7 @@ pub fn NavigationOrderEditor() -> impl IntoView {
         <div class="card bg-base-100 shadow-xl border border-base-200">
             <div class="card-body p-0">
                 <p class="px-8 pt-8 text-sm text-base-content/70">
-                    "Drag items or use the arrow buttons to reorder sections. Documents within each section are sorted by their own weight or alphabetically."
+                    "Drag items or use the arrow buttons to reorder sections. Open a section to order what is inside it. Documents within each section are sorted by their own weight or alphabetically."
                 </p>
 
                 <div class="px-8 py-4">
@@ -259,7 +279,8 @@ pub fn NavigationOrderEditor() -> impl IntoView {
 
                             view! {
                                 <div class="space-y-1">
-                                    {current_items.into_iter().enumerate().map(|(idx, item)| {
+                                    {open.with(|open| visible_rows(&current_items, open)).into_iter().map(|(idx, nested)| {
+                                        let item = &current_items[idx];
                                         let indent = item.level;
                                         let slug = item.slug.clone();
                                         let title = item.title.clone();
@@ -281,6 +302,31 @@ pub fn NavigationOrderEditor() -> impl IntoView {
                                                 <svg class="w-5 h-5 text-base-content/30 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8h16M4 16h16"></path>
                                                 </svg>
+
+                                                // Open or close the subsections
+                                                {if nested {
+                                                    let toggled = slug.clone();
+                                                    let is_open = open.with(|open| open.contains(&slug));
+                                                    view! {
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-ghost btn-xs btn-square"
+                                                            aria-label=format!("Subsections of {title}")
+                                                            aria-expanded=is_open.to_string()
+                                                            on:click=move |_| open.update(|open| {
+                                                                if !open.remove(&toggled) {
+                                                                    open.insert(toggled.clone());
+                                                                }
+                                                            })
+                                                        >
+                                                            <svg class="w-4 h-4 transition-transform" class:rotate-90=is_open aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path>
+                                                            </svg>
+                                                        </button>
+                                                    }.into_any()
+                                                } else {
+                                                    view! { <span class="w-6 shrink-0"></span> }.into_any()
+                                                }}
 
                                                 // Title and info
                                                 <div class="flex-1 min-w-0">
@@ -321,9 +367,9 @@ pub fn NavigationOrderEditor() -> impl IntoView {
                     </Suspense>
                 </div>
 
-                <div class="bg-base-200/30 p-8 pt-6 border-t border-base-200">
-                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <div class="min-h-[2.5rem]">
+                <div class="sticky bottom-0 z-10 bg-base-200 rounded-b-box px-4 sm:px-8 py-4 border-t border-base-300">
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
                             <Show when=move || message.get().is_some()>
                                 {move || {
                                     let (success, text) =
@@ -343,9 +389,9 @@ pub fn NavigationOrderEditor() -> impl IntoView {
                             </Show>
                         </div>
 
-                        <div class="flex flex-col sm:flex-row gap-3 w-full sm:w-auto">
+                        <div class="flex gap-3 w-full sm:w-auto">
                             <button
-                                class="btn btn-ghost w-full sm:w-auto"
+                                class="btn btn-ghost"
                                 disabled=move || !has_changes() || saving.get()
                                 on:click=move |_| {
                                     let orig = original_slugs.get_untracked();
@@ -362,7 +408,7 @@ pub fn NavigationOrderEditor() -> impl IntoView {
                                 "Discard"
                             </button>
                             <button
-                                class="btn btn-primary w-full sm:w-64 shadow-lg shadow-primary/20"
+                                class="btn btn-primary flex-1 sm:flex-none sm:w-64"
                                 disabled=move || !has_changes() || saving.get()
                                 on:click=move |_| { save_action.dispatch(()); }
                             >
@@ -450,5 +496,29 @@ fn reorder_by_weights(
         if i <= start {
             i = start + 1; // Safety: always advance
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_open_sections_show_their_subsections() {
+        let items: Vec<OrderableItem> = [("a", 0), ("a/b", 1), ("a/b/c", 2), ("a/d", 1), ("e", 0)]
+            .into_iter()
+            .map(|(slug, level)| OrderableItem {
+                slug: slug.into(),
+                title: slug.into(),
+                level,
+            })
+            .collect();
+        let rows = |open: &[&str]| {
+            visible_rows(&items, &open.iter().map(|slug| slug.to_string()).collect())
+        };
+        assert_eq!(rows(&[]), [(0, true), (4, false)]);
+        assert_eq!(rows(&["a"]), [(0, true), (1, true), (3, false), (4, false)]);
+        // An open section inside a closed one stays hidden.
+        assert_eq!(rows(&["a/b"]), [(0, true), (4, false)]);
     }
 }

@@ -46,6 +46,32 @@ test.describe('Administration', () => {
     await expect(row.getByText('Deactivated', { exact: true })).toBeVisible();
   });
 
+  test('sections open to show what is inside, with the save button always in view', async ({ page }) => {
+    // Internal, so that anonymous menus stay as seeded.
+    const ingest = await page.request.post('/api/v1/ingest', {
+      data: {
+        service_token: process.env.LKN__AUTH__SERVICE_TOKEN || 'test-token', slug: 'api-docs/e2e-order/inner/page',
+        source_path: 'order/page.md', source_id: 'e2e-order', title: 'Order Page', content: '# Order Page', access_level: 'internal',
+        service_owner: 'e2e-tests', tags: [], order: 0, is_hidden: false, parent_slug: null,
+      },
+    });
+    expect(ingest.ok()).toBeTruthy();
+    await page.setViewportSize({ width: 1280, height: 420 });
+    await page.goto('/admin/navigation');
+    const sections = page.getByRole('button', { name: /^Subsections of / });
+    await expect(sections.first()).toBeVisible({ timeout: 30_000 });
+    const rows = page.locator('main [draggable="true"]');
+    const closed = await rows.count();
+    await expect(rows.getByText('Category', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Save Order' })).toBeInViewport({ ratio: 1 });
+    await sections.first().click();
+    await expect(sections.first()).toHaveAttribute('aria-expanded', 'true');
+    await expect(sections.first()).toBeFocused();
+    expect(await rows.count()).toBeGreaterThan(closed);
+    await sections.first().click();
+    await expect(rows).toHaveCount(closed);
+  });
+
   test('a full re-index asks first', async ({ page }) => {
     let started = 0;
     await page.route('**/api/trigger_schema_endpoint_reindex*', route => { started++; return route.continue(); });

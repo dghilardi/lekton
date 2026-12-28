@@ -2,11 +2,12 @@
 //! generate an AI summary, and create (or edit) a document that links to it.
 
 use crate::auth::refresh_client::with_auth_retry;
-use crate::components::{described_by, focus_element, FieldError};
+use crate::components::{described_by, focus_element, parent_error, FieldError, ParentPicker};
 
 const PDF_ID: &str = "upload-pdf";
 const TITLE_ID: &str = "upload-title";
 const ACCESS_LEVEL_ID: &str = "upload-access-level";
+const PARENT_ID: &str = "upload-parent";
 use leptos::prelude::*;
 
 use crate::server::document_upload::{
@@ -35,16 +36,6 @@ struct UploadJsResult {
     error: Option<String>,
 }
 
-/// Flatten the navigation tree into `(slug, indented_title)` pairs for the
-/// parent-document picker.
-fn flatten_nav(items: &[crate::app::NavItem], depth: usize, out: &mut Vec<(String, String)>) {
-    for item in items {
-        let prefix = "\u{00a0}\u{00a0}".repeat(depth);
-        out.push((item.slug.clone(), format!("{prefix}{}", item.title)));
-        flatten_nav(&item.children, depth + 1, out);
-    }
-}
-
 #[component]
 pub fn DocumentUploadManager() -> impl IntoView {
     let rag_enabled = crate::app::use_feature(|f| f.rag);
@@ -56,6 +47,7 @@ pub fn DocumentUploadManager() -> impl IntoView {
     let levels_resource = LocalResource::new(|| with_auth_retry(list_levels));
     let nav_resource =
         LocalResource::new(|| with_auth_retry(|| crate::server::nav::get_navigation(None)));
+    let nav = Signal::derive(move || nav_resource.get().and_then(Result::ok));
     let edit_resource = LocalResource::new(move || {
         let slug = edit_slug.get();
         async move {
@@ -145,6 +137,7 @@ pub fn DocumentUploadManager() -> impl IntoView {
     let title_error = RwSignal::new(None::<String>);
     let access_error = RwSignal::new(None::<String>);
     let file_error = RwSignal::new(None::<String>);
+    let parent_invalid = RwSignal::new(None::<String>);
     let invalid =
         |error: RwSignal<Option<String>>| move || error.with(Option::is_some).then_some("true");
 
@@ -375,32 +368,17 @@ pub fn DocumentUploadManager() -> impl IntoView {
                 // ── Parent + order ───────────────────────────────────────────
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div class="form-control sm:col-span-2">
-                        <label class="label" for="upload-parent"><span class="label-text font-medium">"Parent (optional)"</span></label>
-                        <Suspense fallback=move || view! { <span class="loading loading-spinner loading-sm"></span> }>
-                            {move || {
-                                let nav = nav_resource.get().and_then(|r| r.ok()).unwrap_or_default();
-                                let mut flat = Vec::new();
-                                flatten_nav(&nav, 0, &mut flat);
-                                view! {
-                                    <select
-                                        id="upload-parent"
-                                        class="select select-bordered w-full"
-                                        prop:value=move || parent_slug.get()
-                                        on:change=move |e| set_parent_slug.set(event_target_value(&e))
-                                    >
-                                        <option value="">"— Top level —"</option>
-                                        {flat.into_iter().map(|(slug, label)| {
-                                            let slug_sel = slug.clone();
-                                            view! {
-                                                <option value=slug.clone() selected=move || parent_slug.get() == slug_sel>
-                                                    {label}
-                                                </option>
-                                            }
-                                        }).collect::<Vec<_>>()}
-                                    </select>
-                                }
-                            }}
-                        </Suspense>
+                        <label class="label" for=PARENT_ID><span class="label-text font-medium">"Parent (optional)"</span></label>
+                        <ParentPicker
+                            id=PARENT_ID
+                            nav=nav
+                            value=parent_slug
+                            on_input=Callback::new(move |parent| {
+                                parent_invalid.set(None);
+                                set_parent_slug.set(parent);
+                            })
+                            error=parent_invalid
+                        />
                     </div>
                     <div class="form-control">
                         <label class="label" for="upload-order"><span class="label-text font-medium">"Order"</span></label>
@@ -437,6 +415,19 @@ pub fn DocumentUploadManager() -> impl IntoView {
                                     first_invalid = Some(id);
                                 }
                             }
+                            let saved_parent = edit_resource
+                                .get_untracked()
+                                .flatten()
+                                .and_then(Result::ok)
+                                .and_then(|saved| saved.parent_slug)
+                                .unwrap_or_default();
+                            let problem = parent_error(
+                                nav.get_untracked().as_deref(),
+                                &parent_slug.get_untracked(),
+                                &saved_parent,
+                            );
+                            let first_invalid = first_invalid.or(problem.is_some().then_some(PARENT_ID));
+                            parent_invalid.set(problem);
                             match first_invalid {
                                 Some(id) => focus_element(id),
                                 None => { save.dispatch(()); }

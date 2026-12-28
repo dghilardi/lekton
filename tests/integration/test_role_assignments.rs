@@ -510,6 +510,22 @@ async fn global_audit_follows_requests_across_actions_and_rechecks_every_page() 
     .json::<AuditPage<AuditRecord>>();
     assert_eq!(catalog.events.len(), 2);
     assert!(catalog.events.iter().any(|e| matches!(&e.details,AuditDetails::Catalog {change:Some(c),..} if c.before.is_none() && c.after==Some(vec![]))));
+    // Emails find the same events as IDs, in any case, and users have a name.
+    let by_email = query(
+        Some(AuditKind::UserAccess),
+        Some("Admin@test.com".into()),
+        Some("reader@test.com".into()),
+        None,
+        None,
+        None,
+    )
+    .add_cookie(cookie.clone())
+    .await
+    .json::<lekton::server::audit::AuditLog>();
+    assert_eq!(by_email.page.events.len(), 2);
+    assert!(by_email.people["admin"].contains("admin@test.com"));
+    assert!(by_email.people["reader"].contains("reader@test.com"));
+    assert!(!by_email.people.contains_key("ops"));
     let id = catalog.events[0].request_id.clone();
     let linked = query(None, None, None, None, Some(id), None)
         .add_cookie(cookie.clone())

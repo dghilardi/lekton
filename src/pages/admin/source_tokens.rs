@@ -73,7 +73,7 @@ pub fn SourceTokensEditor(
                                 <li class="flex items-center gap-2 rounded-xl border border-base-200 bg-base-100 p-2.5">
                                     <span class="min-w-0 flex-1 truncate font-mono text-xs">{token.name}</span>
                                     {(!token.is_active).then(|| view! {
-                                        <span class="badge badge-sm badge-ghost">"deactivated"</span>
+                                        <span class="badge badge-sm badge-ghost">"Deactivated"</span>
                                     })}
                                     <button type="button" class="btn btn-ghost btn-xs" aria-label=label
                                         prop:disabled=move || changing.get()

@@ -247,16 +247,23 @@ pub fn SchemaViewerPage() -> impl IntoView {
             .unwrap_or_default()
     });
 
+    // One `Title` for all the schemas read here, as in `DocPage`.
+    let tab_title = ArcRwSignal::new(String::new());
+
     view! {
+        <leptos_meta::Title text={ let tab_title = tab_title.clone(); move || tab_title.get() } />
         <Suspense fallback=move || view! {
             <div class="flex justify-center py-12">
                 <span class="loading loading-spinner loading-lg"></span>
             </div>
         }>
             {move || {
+                let name_tab = |schema: &str| tab_title.set(crate::components::page_title(&[schema, "Schemas"]));
+                name_tab("");
                 schema_resource.get().map(|result| match result {
                     Ok(detail) => {
                         let schema_name = detail.name.clone();
+                        name_tab(&schema_name);
                         let schema_type = detail.schema_type.clone();
                         let versions = detail.versions.clone();
 
@@ -288,7 +295,6 @@ pub fn SchemaViewerPage() -> impl IntoView {
                                 // Header with version selector
                                 <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
                                     <div class="flex flex-wrap min-w-0 items-center gap-3">
-                                        <leptos_meta::Title text=crate::components::page_title(&[&schema_name, "Schemas"]) />
                                         <h1 class="text-3xl font-bold break-all">{schema_name.clone()}</h1>
                                         <span class=format!("badge {}", badge_class)>{type_label.to_string()}</span>
                                     </div>
@@ -344,6 +350,7 @@ pub fn SchemaViewerPage() -> impl IntoView {
                     }
                     // Missing and hidden schemas read alike, as documents do.
                     Err(ServerFnError::ServerError(message)) if message.starts_with("Not found:") => {
+                        name_tab("Page not found");
                         view! { <crate::pages::NotFoundState /> }.into_any()
                     }
                     Err(e) => view! { <crate::components::ReaderErrorState error=e /> }.into_any(),

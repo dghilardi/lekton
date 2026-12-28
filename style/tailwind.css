@@ -382,21 +382,12 @@ label > span:first-child {
  * Badges
  * ════════════════════════════════════════════════════════════════ */
 .badge {
-    font-size:      0.6875rem;  /* 11px: the floor for uppercase labels */
-    font-weight:    700;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    padding:        0.2em 0.55em;
-    border-radius:  0.3rem;
-}
-
-/* Document tags are content people read and click through, not status
- * labels: readable size, original case. */
-.badge.lekton-doc-tag {
+    /* Original case: many badges hold scopes, levels and other identifiers. */
     font-size:      0.75rem;
     font-weight:    600;
     letter-spacing: 0.01em;
-    text-transform: none;
+    padding:        0.2em 0.55em;
+    border-radius:  0.3rem;
 }
 
 /* ════════════════════════════════════════════════════════════════
@@ -955,10 +946,9 @@ html[data-theme] .prose pre.mermaid:has(.mermaid-expand-btn) {
 }
 
 .prose thead th {
+    /* Original case: headers of a page can be identifiers, as `basePath`. */
     font-weight:    700;
-    font-size:      0.72em;
-    letter-spacing: 0.055em;
-    text-transform: uppercase;
+    font-size:      0.85em;
     padding:        0.6em 0.875em;
     text-align:     left;
     color:          inherit;
@@ -1028,7 +1018,7 @@ html[data-theme] .prose pre.mermaid:has(.mermaid-expand-btn) {
 }
 .prose .markdown-alert-warning .callout-title { color: var(--color-warning); }
 :root:not([data-theme="dark"]) .prose .markdown-alert-warning .callout-title {
-    color: color-mix(in oklch, var(--color-warning) 45%, var(--color-base-content));
+    color: color-mix(in oklab, var(--color-warning) 45%, var(--color-base-content));
 }
 .prose .markdown-alert-caution {
     border-left-color: var(--color-error);
@@ -1106,29 +1096,20 @@ header:not(header.fixed):not([class*="fixed"]) {
 
 /* Status colours are tuned as fills. Used as text on the light surfaces
  * (outline and soft badges, text-warning) they need more depth for AA
- * contrast: mix in the text colour rather than introducing new hues. */
+ * contrast: mix in the text colour rather than introducing new hues. In
+ * oklab: oklch turns the hue on the way, and amber came out mauve. */
 :root:not([data-theme="dark"]) :is(.badge-outline, .badge-soft, .badge-dash).badge-warning,
 :root:not([data-theme="dark"]) .text-warning {
-    color: color-mix(in oklch, var(--color-warning) 45%, var(--color-base-content)) !important;
+    color: color-mix(in oklab, var(--color-warning) 45%, var(--color-base-content)) !important;
 }
 :root:not([data-theme="dark"]) :is(.badge-outline, .badge-soft, .badge-dash).badge-success {
-    color: color-mix(in oklch, var(--color-success) 75%, var(--color-base-content));
+    color: color-mix(in oklab, var(--color-success) 75%, var(--color-base-content));
 }
 :root:not([data-theme="dark"]) :is(.badge-outline, .badge-soft, .badge-dash).badge-info {
-    color: color-mix(in oklch, var(--color-info) 75%, var(--color-base-content));
+    color: color-mix(in oklab, var(--color-info) 75%, var(--color-base-content));
 }
 :root:not([data-theme="dark"]) :is(.badge-outline, .badge-soft, .badge-dash).badge-error {
-    color: color-mix(in oklch, var(--color-error) 75%, var(--color-base-content));
-}
-
-/* ════════════════════════════════════════════════════════════════
- * Status badge adjustments
- * ════════════════════════════════════════════════════════════════ */
-.badge-success {
-    font-weight: 700;
-    font-size:   0.6875rem;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
+    color: color-mix(in oklab, var(--color-error) 75%, var(--color-base-content));
 }
 
 /* ════════════════════════════════════════════════════════════════
@@ -1496,7 +1477,7 @@ html.lekton-play .lekton-splash {
 .lekton-json-required {
     font-size: 0.75rem;
     font-weight: 600;
-    color: color-mix(in oklch, var(--color-warning) 45%, var(--color-base-content));
+    color: color-mix(in oklab, var(--color-warning) 45%, var(--color-base-content));
 }
 .lekton-json-constraints {
     margin-top: 0.125rem;

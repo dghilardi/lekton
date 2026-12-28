@@ -318,7 +318,7 @@ pub fn SourcesAdminPanel(admin: bool) -> impl IntoView {
                                                             <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
                                                             {format!("{doc_count}")}
                                                         </span>
-                                                        {(!has_meta).then(|| view! { <span class="badge badge-sm badge-warning badge-outline">"needs setup"</span> })}
+                                                        {(!has_meta).then(|| view! { <span class="badge badge-sm badge-warning badge-outline">"Needs setup"</span> })}
                                                         {move || (tokens.get() == Some(0)).then(|| view! { <span class="badge badge-sm badge-ghost" title="No active service token is bound to this source: the next one that publishes it and can write all its pages is added automatically">"no publishing token"</span> })}
                                                         {source.review_enabled.then(|| view! { <span class="badge badge-sm badge-primary badge-outline gap-1" title="Automated documentation review is enabled">
                                                             <svg class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>

@@ -177,7 +177,7 @@ pub fn AccessLevelManager() -> impl IntoView {
                                                                     <span class="font-mono text-sm font-semibold break-all">{level.name.clone()}</span>
                                                                     <span class="text-base-content/70 text-sm">{level.label.clone()}</span>
                                                                     {if level.is_system {
-                                                                        view! { <span class="badge badge-warning badge-sm">"system"</span> }.into_any()
+                                                                        view! { <span class="badge badge-warning badge-sm">"System"</span> }.into_any()
                                                                     } else {
                                                                         view! { <span /> }.into_any()
                                                                     }}

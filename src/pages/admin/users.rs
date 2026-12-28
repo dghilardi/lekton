@@ -229,7 +229,7 @@ pub fn UserManager() -> impl IntoView {
                                                                     {user.email.clone()}
                                                                 </span>
                                                                 {if user.is_admin {
-                                                                    view! { <span class="badge badge-primary badge-sm">"admin"</span> }.into_any()
+                                                                    view! { <span class="badge badge-primary badge-sm">"Admin"</span> }.into_any()
                                                                 } else { view! { <span /> }.into_any() }}
                                                                 {match user.budget_plan.clone() {
                                                                     Some(plan) => view! {

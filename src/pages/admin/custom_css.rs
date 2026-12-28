@@ -58,6 +58,10 @@ pub fn CustomCssEditor() -> impl IntoView {
         <div class="card bg-base-100 shadow-xl border border-base-200">
             <div class="card-body p-0">
                 <div class="p-8 flex flex-col gap-6">
+                    <p class="text-sm text-base-content/70">
+                        "These styles apply after the theme file of this portal, which is not shown here: "
+                        <a href="/custom.css" rel="external" target="_blank" class="link">"open custom.css"</a>
+                    </p>
                     <div class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_18rem] xl:items-start">
                         <div class="form-control">
                             <textarea

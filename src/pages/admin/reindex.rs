@@ -38,10 +38,8 @@ fn ReindexSection<FStatus, FStatusFut, FTrigger, FTriggerFut>(
     #[prop(into)] icon: ViewFn,
     title: &'static str,
     description: &'static str,
-    /// DaisyUI button class, e.g. `"btn btn-primary"`.
-    button_class: &'static str,
-    /// DaisyUI progress class, e.g. `"progress progress-primary w-full"`.
-    progress_class: &'static str,
+    /// What a full run does and costs, asked before it starts.
+    confirm_message: &'static str,
     /// Optional trigger to re-index only the items that failed last run. When
     /// set, a "Retry failed items" button appears once a run reports failures.
     #[prop(optional)]
@@ -106,6 +104,8 @@ where
         }
     });
 
+    let confirm_open = RwSignal::new(false);
+
     let is_running = Signal::derive(move || {
         status_resource
             .get()
@@ -133,6 +133,18 @@ where
     });
 
     view! {
+        <crate::components::ConfirmDialog
+            open=confirm_open
+            id=title.replace(' ', "-")
+            title=format!("Start {title}?")
+            message=confirm_message
+            confirm_label="Start"
+            on_cancel=Callback::new(move |_| confirm_open.set(false))
+            on_confirm=Callback::new(move |_| {
+                confirm_open.set(false);
+                trigger_action.dispatch(());
+            })
+        />
         <Suspense fallback=move || view! { <span class="loading loading-spinner loading-sm"></span> }>
             {move || {
                 status_resource.get().map(|result| {
@@ -155,8 +167,8 @@ where
                                             <div class="space-y-4">
                                                 <Show when=move || is_running.get() fallback=move || view! {
                                                     <button
-                                                        class=button_class
-                                                        on:click=move |_| { trigger_action.dispatch(()); }
+                                                        class="btn btn-primary"
+                                                        on:click=move |_| confirm_open.set(true)
                                                         prop:disabled=move || trigger_action.pending().get()
                                                     >
                                                         <Show when=move || trigger_action.pending().get() fallback=|| view! {
@@ -173,7 +185,7 @@ where
                                                             <span class="text-sm text-base-content/70">{move || format!("{}%", progress.get())}</span>
                                                         </div>
                                                         <progress
-                                                            class=progress_class
+                                                            class="progress progress-primary w-full"
                                                             value=move || progress.get().to_string()
                                                             max="100"
                                                         ></progress>
@@ -247,8 +259,7 @@ pub fn SearchReindexSection() -> impl IntoView {
             }
             title="Meilisearch Re-index"
             description="Rebuild the full-text search index from MongoDB metadata and stored document bodies. Run it once after upgrading to full-body search: earlier entries only match their title, preview, slug and tags."
-            button_class="btn btn-primary"
-            progress_class="progress progress-primary w-full"
+            confirm_message="Every page is read and indexed again. On a large portal this takes a while."
         />
     }
 }
@@ -269,8 +280,7 @@ pub fn RagReindexSection() -> impl IntoView {
             }
             title="RAG Re-index"
             description="Re-embed all documents in the vector store. Use this after changing the embedding model."
-            button_class="btn btn-secondary"
-            progress_class="progress progress-primary w-full"
+            confirm_message="Every page and attached file is embedded again. On a large portal this takes a while, and a paid embedding model charges for it."
         />
     }
 }
@@ -287,8 +297,7 @@ pub fn SchemaEndpointReindexSection() -> impl IntoView {
             }
             title="Schema Endpoint Re-index"
             description="Re-extract API operations (path, method, summary) from all schema versions stored in S3 and update the index in MongoDB. Run this to backfill schemas ingested before endpoint indexing was introduced."
-            button_class="btn btn-accent"
-            progress_class="progress progress-accent w-full"
+            confirm_message="The operations of every schema version are extracted again. With many schemas this takes a while."
         />
     }
 }

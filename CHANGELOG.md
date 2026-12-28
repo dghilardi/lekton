@@ -10,6 +10,10 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- **Index Management** asks before a full re-index starts.
+
+- The **Custom CSS** page says that the portal can also have a theme file, `custom.css`, and links to it. Before, a portal with its theme there looked as if it had none.
+
 - The breadcrumb of a page shows the names and folders of the sidebar, after **Home**. Before, it was built from the page's address: names could be wrong, and a page filed elsewhere showed other folders than the sidebar. Long titles wrap instead of being cut, and on phones the title is left to the heading right below.
 
 - **On This Page** marks the section being read. A list longer than the screen scrolls on its own, so its last entries can be reached.
@@ -21,6 +25,14 @@ All notable changes to this project will be documented in this file.
 - The English project site now includes a product tour and a searchable handbook. The public design guide reflects both layouts. The READMEs focus on getting started, the demo guides use current settings, and existing Italian links lead to the English site.
 
 ### Fixed
+
+- Badges and the table headers of a page keep upper and lower case as written. Before, they were all in capitals, so token scopes that differ only by case looked the same, and `basePath` read as "BASEPATH".
+
+- The warning about context cost in the Prompt Library can be read in the dark theme, and stars and "beta" badges are amber instead of mauve in the light one.
+
+- The browser tab says "Page not found" for a schema that does not exist, and follows the schema being read.
+
+- In the user menu the email stays inside the menu, in its own case, and screen readers are told whether the menu is open. The **Admin** badge fits its text, the initial in the profile is centred, and token dates are not split over two lines.
 
 - The browser tab follows the page being read. Before, it kept the title of the first documentation page opened, and the home page showed the title of the page just left.
 

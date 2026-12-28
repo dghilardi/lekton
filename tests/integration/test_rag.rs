@@ -233,6 +233,53 @@ mod rag_integration {
     }
 
     #[tokio::test]
+    async fn filtered_fields_are_indexed_on_new_and_existing_collections() {
+        use qdrant_client::qdrant::{
+            CreateCollectionBuilder, Distance, PointStruct, UpsertPointsBuilder,
+            VectorParamsBuilder,
+        };
+
+        let (_qdrant, url) = start_qdrant().await;
+        let client = qdrant_client::Qdrant::from_url(&url).build().unwrap();
+        let mut payload = qdrant_client::Payload::new();
+        payload.insert("access_levels", vec!["internal"]);
+        payload.insert("is_draft", false);
+        let point = PointStruct::new(1u64, vec![0.5f32; DIMENSIONS as usize], payload);
+        // Written by a version that made no index.
+        let vectors = VectorParamsBuilder::new(DIMENSIONS as u64, Distance::Cosine);
+        client
+            .create_collection(CreateCollectionBuilder::new("existing").vectors_config(vectors))
+            .await
+            .unwrap();
+        client
+            .upsert_points(UpsertPointsBuilder::new("existing", vec![point]).wait(true))
+            .await
+            .unwrap();
+
+        for collection in ["new", "existing"] {
+            let store = QdrantVectorStore::new(&url, collection).unwrap();
+            store.ensure_collection(DIMENSIONS).await.unwrap();
+            let info = client.collection_info(collection).await.unwrap();
+            let mut indexed: Vec<String> =
+                info.result.unwrap().payload_schema.into_keys().collect();
+            indexed.sort();
+            assert_eq!(
+                indexed,
+                [
+                    "access_levels",
+                    "attachment_key",
+                    "document_slug",
+                    "is_draft",
+                    "source_id",
+                    "source_kind",
+                    "tags"
+                ],
+                "{collection}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn ensure_collection_rejects_a_collection_of_another_dimension() {
         let (_qdrant, url) = start_qdrant().await;
         let vectorstore = QdrantVectorStore::new(&url, COLLECTION).unwrap();

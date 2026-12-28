@@ -24,9 +24,24 @@ test.describe('Schema Registry', () => {
     // Navigate directly to the schema detail page (avoids click-navigation
     // issues when WASM router hasn't hydrated yet in CI)
     await page.goto('/schemas/user-api');
-    // Should show version information
-    await expect(page.locator('text=v1.0.0').first()).toBeVisible({ timeout: 15_000 });
-    await expect(page.locator('text=v1.1.0').first()).toBeVisible();
+    // Newest first, whatever the order they were published in
+    await expect(page.getByLabel('Version:').locator('option')).toHaveText(['1.1.0 (beta)', '1.0.0 (stable)'], { timeout: 15_000 });
+  });
+
+  test('the list is filtered by name while typing', async ({ page }) => {
+    await page.goto('/schemas');
+    const cards = page.locator('main a[href^="/schemas/"]:has(h2)');
+    await expect(cards.filter({ hasText: 'user-api' })).toBeVisible({ timeout: 15_000 });
+    const search = page.getByRole('searchbox', { name: 'Search schemas' });
+    await expect(async () => {
+      await search.fill('');
+      await search.fill('API user');
+      await expect(cards).toHaveCount(1, { timeout: 1_000 });
+    }).toPass({ timeout: 20_000 });
+    await expect(cards).toContainText('user-api');
+    await expect(page.getByText(/^1 of \d+ schemas$/)).toBeVisible();
+    await search.fill('no such schema');
+    await expect(cards).toHaveCount(0);
   });
 
   test('selecting version shows schema content', async ({ page }) => {
@@ -96,7 +111,7 @@ test.describe('AsyncAPI viewer', () => {
 
   test('asyncapi schema detail page shows version', async ({ page }) => {
     await page.goto('/schemas/event-api');
-    await expect(page.locator('text=v1.0.0').first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByLabel('Version:').locator('option')).toHaveText(['1.0.0 (stable)'], { timeout: 15_000 });
   });
 
   test('asyncapi viewer renders spec content', async ({ page }) => {

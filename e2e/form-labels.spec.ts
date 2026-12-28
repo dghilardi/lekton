@@ -47,6 +47,30 @@ test.describe('form labels and validation', () => {
     expect(saves).toBe(0);
   });
 
+  test('the parent is typed, suggested by title and must exist', async ({ page }) => {
+    let saves = 0;
+    await page.route('**/api/save_doc_content*', route => { saves++; return route.abort(); });
+    await page.setViewportSize({ width: 390, height: 600 });
+    await page.goto('/edit/e2e-labels-parent');
+    await expect(page.locator('.tiptap')).toBeVisible({ timeout: 30_000 });
+    await page.getByLabel('Document Title', { exact: true }).fill('Parent check');
+    await page.getByLabel('Access level', { exact: true }).selectOption({ index: 1 });
+    const parent = page.getByLabel('Parent (optional)', { exact: true });
+    await expect(page.locator('#parent-options option[value="api-docs"]')).toHaveCount(1);
+    await parent.fill('api-dosc');
+    await page.getByRole('button', { name: 'Create Page' }).click();
+    await expect(parent).toBeFocused();
+    await expect(parent).toHaveAccessibleDescription(/No page or section has this path/);
+    // Scrolled back to, it is not left under the sticky header.
+    const header = await page.locator('[data-lekton-header]').boundingBox();
+    expect((await parent.boundingBox())!.y).toBeGreaterThan(header!.y + header!.height);
+    expect(saves).toBe(0);
+    await parent.fill('api-docs');
+    await expect(parent).not.toHaveAttribute('aria-invalid', 'true');
+    await page.getByRole('button', { name: 'Create Page' }).click();
+    await expect.poll(() => saves).toBe(1);
+  });
+
   test('a server-side validation error answers 400 and is shown on its field', async ({ page }) => {
     await page.goto('/edit/e2e-labels-server');
     await expect(page.locator('.tiptap')).toBeVisible({ timeout: 30_000 });

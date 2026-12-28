@@ -32,13 +32,18 @@ pub async fn get_schema_detail(name: String) -> Result<SchemaDetail, ServerFnErr
     let state = use_context::<crate::app::AppState>()
         .ok_or_else(|| ServerFnError::new("server state unavailable"))?;
     let (allowed_levels, _) = crate::server::request_document_visibility(&state).await?;
-    crate::api::schemas::process_get_schema(
+    let mut detail = crate::api::schemas::process_get_schema(
         state.schema_repo.as_ref(),
         &name,
         allowed_levels.as_deref(),
     )
     .await
-    .map_err(|e| ServerFnError::new(e.to_string()))
+    .map_err(|e| ServerFnError::new(e.to_string()))?;
+    // Newest first for readers. The API keeps the order of publication.
+    detail
+        .versions
+        .sort_by(|a, b| crate::db::models::semver_cmp_desc(&a.version, &b.version));
+    Ok(detail)
 }
 
 /// A schema version's source, plus the readable outline for JSON Schemas.
@@ -91,6 +96,7 @@ pub fn SchemaListPage() -> impl IntoView {
     let schemas_resource = use_schemas();
     let current_user = expect_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
     let login_href = crate::components::use_login_href();
+    let query = RwSignal::new(String::new());
 
     view! {
         <div>
@@ -125,9 +131,24 @@ pub fn SchemaListPage() -> impl IntoView {
                             }.into_any()
                         }
                         Ok(schemas) => {
+                            let total = schemas.len();
+                            let found = Memo::new(move |_| query.with(|q| named_like(&schemas, q)));
                             view! {
+                                <div class="flex flex-wrap items-center gap-3 mb-6" role="search">
+                                    <input
+                                        type="search"
+                                        class="input input-bordered input-sm w-full md:w-72"
+                                        placeholder="Search by name"
+                                        aria-label="Search schemas"
+                                        prop:value=move || query.get()
+                                        on:input=move |ev| query.set(event_target_value(&ev))
+                                    />
+                                    <span class="text-sm text-base-content/65" aria-live="polite">
+                                        {move || format!("{} of {total} schemas", found.with(Vec::len))}
+                                    </span>
+                                </div>
                                 <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                                    {schemas.into_iter().map(|schema| {
+                                    {move || found.get().into_iter().map(|schema| {
                                         view! { <SchemaCard schema=schema /> }
                                     }).collect::<Vec<_>>()}
                                 </div>
@@ -143,6 +164,19 @@ pub fn SchemaListPage() -> impl IntoView {
             </Suspense>
         </div>
     }
+}
+
+/// The schemas whose name contains every word of the query.
+fn named_like(schemas: &[SchemaListItem], query: &str) -> Vec<SchemaListItem> {
+    let query = query.to_lowercase();
+    schemas
+        .iter()
+        .filter(|schema| {
+            let name = schema.name.to_lowercase();
+            query.split_whitespace().all(|word| name.contains(word))
+        })
+        .cloned()
+        .collect()
 }
 
 /// Card component for a schema in the list view.
@@ -301,14 +335,11 @@ pub fn SchemaViewerPage() -> impl IntoView {
 
                                     // Version selector dropdown
                                     <VersionSelector
-                                        versions=versions.clone()
+                                        versions=versions
                                         selected=selected
                                         set_selected=Callback::new(move |version| selection.set(Some((name(), version))))
                                     />
                                 </div>
-
-                                // Version status badges
-                                <VersionStatusBar versions=versions />
 
                                 // Spec content viewer
                                 <div class="mt-6">
@@ -393,33 +424,6 @@ fn VersionSelector(
             </select>
         </div>
     }
-}
-
-/// Status bar showing all versions with their status.
-#[component]
-fn VersionStatusBar(versions: Vec<SchemaVersionInfo>) -> impl IntoView {
-    if versions.is_empty() {
-        return view! { <div></div> }.into_any();
-    }
-
-    view! {
-        <div class="flex flex-wrap gap-2">
-            {versions.into_iter().map(|v| {
-                let badge_class = match v.status.as_str() {
-                    "stable" => "badge-success",
-                    "beta" => "badge-warning",
-                    "deprecated" => "badge-error",
-                    _ => "badge-ghost",
-                };
-                view! {
-                    <span class=format!("badge badge-outline {}", badge_class)>
-                        {format!("v{} — {}", v.version, v.status)}
-                    </span>
-                }
-            }).collect::<Vec<_>>()}
-        </div>
-    }
-    .into_any()
 }
 
 /// Interactive viewers progressively enhance an SSR-readable schema source.

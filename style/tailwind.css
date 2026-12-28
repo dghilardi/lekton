@@ -1272,6 +1272,10 @@ html.lekton-play .lekton-splash {
 }
 .lekton-skip-link:focus { transform: translateY(0); }
 #content { scroll-margin-top: 5rem; }
+/* A field that takes focus, such as an invalid one, stays below the sticky header with its label. */
+.form-control :is(input, select, textarea, button) {
+    scroll-margin-top: calc(var(--lekton-header-height, 3.75rem) + 2.5rem);
+}
 
 /* DaisyUI delays visibility on opening; focus must enter the drawer immediately. */
 .drawer-toggle:checked ~ .drawer-side {

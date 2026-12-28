@@ -77,7 +77,7 @@ pub struct SchemaSyncResponse {
 }
 
 /// Response for listing schemas.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SchemaListItem {
     pub name: String,
     pub schema_type: String,

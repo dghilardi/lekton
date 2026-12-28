@@ -6,7 +6,7 @@ use super::form::{self, FieldErrors};
 use super::unsaved::{self, draft_key};
 use super::unsaved::{EditorDraft, EditorFields};
 use crate::auth::refresh_client::with_auth_retry;
-use crate::components::{described_by, focus_element, FieldError};
+use crate::components::{described_by, focus_element, parent_error, FieldError, ParentPicker};
 
 use super::asset_panel::AssetPanel;
 
@@ -752,7 +752,13 @@ pub fn EditorPage() -> impl IntoView {
         if disabled.get_untracked() {
             return;
         }
-        let errors = form::validate(&current_fields());
+        let fields = current_fields();
+        let mut errors = form::validate(&fields);
+        errors.parent = parent_error(
+            nav_resource.get_untracked().and_then(Result::ok).as_deref(),
+            &fields.parent_slug,
+            &baseline.with_untracked(|saved| saved.parent_slug.clone()),
+        );
         if let Some(id) = errors.first_invalid_id() {
             field_errors.set(errors);
             focus_element(id);
@@ -885,31 +891,16 @@ pub fn EditorPage() -> impl IntoView {
                                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
                                     <div class="form-control sm:col-span-2">
                                         <label class="label" for=form::PARENT_ID><span class="label-text font-semibold">"Parent (optional)"</span></label>
-                                        <Suspense fallback=move || view! { <span class="loading loading-spinner loading-sm"></span> }>
-                                            {move || {
-                                                let nav = nav_resource.get().and_then(|r| r.ok()).unwrap_or_default();
-                                                let mut flat = Vec::new();
-                                                flatten_nav(&nav, 0, &mut flat);
-                                                view! {
-                                                    <select
-                                                        id=form::PARENT_ID
-                                                        class="select select-bordered w-full"
-                                                        prop:value=move || parent_slug.get()
-                                                        on:change=move |e| set_parent_slug.set(event_target_value(&e))
-                                                    >
-                                                        <option value="">"— Top level —"</option>
-                                                        {flat.into_iter().map(|(slug, label)| {
-                                                            let slug_sel = slug.clone();
-                                                            view! {
-                                                                <option value=slug.clone() selected=move || parent_slug.get() == slug_sel>
-                                                                    {label}
-                                                                </option>
-                                                            }
-                                                        }).collect::<Vec<_>>()}
-                                                    </select>
-                                                }
-                                            }}
-                                        </Suspense>
+                                        <ParentPicker
+                                            id=form::PARENT_ID
+                                            nav=Signal::derive(move || nav_resource.get().and_then(Result::ok))
+                                            value=parent_slug
+                                            on_input=Callback::new(move |parent| {
+                                                field_errors.update(|e| e.parent = None);
+                                                set_parent_slug.set(parent);
+                                            })
+                                            error=field_error(|e| &e.parent)
+                                        />
                                     </div>
                                     <div class="form-control">
                                         <label class="label" for=form::ORDER_ID><span class="label-text font-semibold">"Order"</span></label>
@@ -1191,16 +1182,6 @@ pub async fn list_editor_access_levels(
     }
     .await
     .map_err(editor_error)
-}
-
-/// Flatten the navigation tree into `(slug, indented_title)` pairs for the
-/// parent-page picker.
-fn flatten_nav(items: &[crate::app::NavItem], depth: usize, out: &mut Vec<(String, String)>) {
-    for item in items {
-        let prefix = "\u{00a0}\u{00a0}".repeat(depth);
-        out.push((item.slug.clone(), format!("{prefix}{}", item.title)));
-        flatten_nav(&item.children, depth + 1, out);
-    }
 }
 
 #[cfg(all(test, feature = "ssr"))]

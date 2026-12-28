@@ -173,7 +173,10 @@ publications in a single timeline.
 Decode only explicitly supported actions. Exclude
 other actions until they have an explicit disclosure policy. Support
 exact filters by action type, actor ID, target user ID, target level name
-and request ID. A level name matches the catalog target, not a value
+and request ID. The actor and target user filters also accept the email of an
+account, in any case. `list_audit` returns the current name and email of the
+users on the page next to the events: the stored events keep only their IDs,
+and an ID without an account is shown as it is. A level name matches the catalog target, not a value
 inside a user assignment. Return up to 25 records ordered by descending
 timestamp and MongoDB document ID. Keep `list_role_audit` restricted to
 role changes for existing clients.

@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- The English project homepage now showcases the portal and follows a documentation question through review and publication. The searchable handbook brings together publishing, access, AI integrations, operations and reference material from the project and CLI guides. Existing Italian links lead to the English site.
+- The English project homepage now showcases the portal and follows a documentation question through review and publication. The searchable handbook brings together publishing, access, AI integrations, operations and reference material in one place. Both READMEs now focus on getting started. Existing Italian links lead to the English site.
 
 ## [0.48.0] 2026-12-27
 

@@ -9,6 +9,9 @@ First off, thank you for considering contributing to Lekton!
 - **Provide reproduction steps**: Clear steps to reproduce the bug help us fix it faster.
 
 ### Your First Code Contribution
+
+See the [development guide](docs/development.md) for local setup, tests and
+formatting. The [website guide](docs/website.md) covers the public site and handbook.
 1. Fork the repository.
 2. Create a new branch for your feature or fix.
 3. Ensure your code follows the existing style and architecture.

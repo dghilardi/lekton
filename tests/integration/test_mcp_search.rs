@@ -14,7 +14,7 @@ use axum::{routing::post, Json, Router};
 use lekton::db::models::{Asset, Document, DocumentReference, ExtractionStatus};
 use lekton::error::AppError;
 use lekton::rag::{
-    embedding::EmbeddingService,
+    embedding::{EmbedPurpose, EmbeddingService},
     reranker::{build_reranker, Reranker},
     retrieval::RetrievalEngine,
     service::AttachmentPage,
@@ -37,7 +37,12 @@ struct FixedEmbedding;
 
 #[async_trait::async_trait]
 impl EmbeddingService for FixedEmbedding {
-    async fn embed(&self, _: &UsageKey, texts: &[String]) -> Result<Vec<Vec<f32>>, AppError> {
+    async fn embed(
+        &self,
+        _: &UsageKey,
+        _: EmbedPurpose,
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>, AppError> {
         Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect())
     }
 }

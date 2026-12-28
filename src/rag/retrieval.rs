@@ -12,12 +12,13 @@ use crate::auth::models::UserContext;
 use crate::config::RagConfig;
 use crate::db::chat_models::plain_text_line;
 use crate::error::AppError;
-use crate::rag::embedding::EmbeddingService;
+use crate::rag::embedding::{EmbedPurpose, EmbeddingService};
 use crate::rag::hybrid::LexicalSearch;
 use crate::rag::reranker::Reranker;
 use crate::rag::vectorstore::{SearchFilter, SourceKind, VectorSearchResult, VectorStore};
 use crate::search::attachment_search::AttachmentSearchService;
 use crate::search::client::SearchService;
+use crate::usage::UsageKey;
 
 /// Small hybrid overfetch when no reranker is active. Reranking uses its
 /// independent configured candidate limit instead.
@@ -166,12 +167,9 @@ impl RetrievalEngine {
             filter.source_kind = Some(SourceKind::Document);
         }
 
-        // Embed all queries in a single batched call.
         let (allowed_levels, include_draft) = user_ctx.document_visibility();
-        let all_vectors = self.embedding.embed(&key, &queries_to_embed).await?;
-        if all_vectors.is_empty() {
-            return Err(AppError::Internal("embedding returned no vectors".into()));
-        }
+        let all_vectors =
+            embed_queries(self.embedding.as_ref(), &key, &queries, &queries_to_embed).await?;
 
         // Drop (query, vector) pairs where the embedding returned an empty vector —
         // sending a zero-dim vector to Qdrant causes a hard dimension-mismatch error
@@ -372,6 +370,35 @@ impl RetrievalEngine {
 
         Ok(merged)
     }
+}
+
+/// The vector of each text to embed. One batched call for the queries and one
+/// for the HyDE answers, which are written like documents. Where HyDE failed,
+/// the text is still the query.
+async fn embed_queries(
+    embedding: &dyn EmbeddingService,
+    key: &UsageKey,
+    queries: &[String],
+    to_embed: &[String],
+) -> Result<Vec<Vec<f32>>, AppError> {
+    let mut vectors = vec![Vec::new(); to_embed.len()];
+    for purpose in [EmbedPurpose::Query, EmbedPurpose::Document] {
+        let (positions, texts): (Vec<usize>, Vec<String>) = to_embed
+            .iter()
+            .zip(queries)
+            .enumerate()
+            .filter(|(_, (text, query))| (text == query) == (purpose == EmbedPurpose::Query))
+            .map(|(position, (text, _))| (position, text.clone()))
+            .unzip();
+        if texts.is_empty() {
+            continue;
+        }
+        let embedded = embedding.embed(key, purpose, &texts).await?;
+        for (position, vector) in positions.into_iter().zip(embedded) {
+            vectors[position] = vector;
+        }
+    }
+    Ok(vectors)
 }
 
 /// Fuse vector and lexical passage rankings with equal branch weight. Query
@@ -978,6 +1005,36 @@ mod tests {
             count, 1,
             "shared chunk must appear exactly once: {merged:?}"
         );
+    }
+
+    /// Returns the purpose and the length of each text as its vector.
+    struct PurposeEmbedding;
+
+    #[async_trait::async_trait]
+    impl EmbeddingService for PurposeEmbedding {
+        async fn embed(
+            &self,
+            _: &UsageKey,
+            purpose: EmbedPurpose,
+            texts: &[String],
+        ) -> Result<Vec<Vec<f32>>, AppError> {
+            let purpose = f32::from(purpose == EmbedPurpose::Document);
+            Ok(texts
+                .iter()
+                .map(|t| vec![purpose, t.len() as f32])
+                .collect())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_hyde_answer_is_embedded_as_a_document_in_the_place_of_its_query() {
+        let queries = ["a", "bb", "ccc"].map(String::from);
+        // HyDE failed for the first and the last query.
+        let to_embed = ["a", "an answer", "ccc"].map(String::from);
+        let vectors = embed_queries(&PurposeEmbedding, &UsageKey::System, &queries, &to_embed)
+            .await
+            .unwrap();
+        assert_eq!(vectors, [[0.0, 1.0], [1.0, 9.0], [0.0, 3.0]]);
     }
 
     #[test]

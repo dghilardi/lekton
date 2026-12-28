@@ -236,7 +236,7 @@ impl TestEnv {
             ),
             usage_event_repo: None,
             embedding_cache_repo: None,
-            embedding_cache_namespaces: Vec::new(),
+            embedding_cache_namespaces: Default::default(),
             storage_reference_repo: Arc::new(
                 lekton::db::storage_reference_repository::MongoStorageReferenceRepository::new(
                     &mongo_db,
@@ -667,7 +667,7 @@ pub fn server_without_search(env: &TestEnv) -> axum_test::TestServer {
         source_token_repo: env.app_state.source_token_repo.clone(),
         usage_event_repo: None,
         embedding_cache_repo: None,
-        embedding_cache_namespaces: Vec::new(),
+        embedding_cache_namespaces: Default::default(),
         storage_reference_repo: Arc::new(
             lekton::db::storage_reference_repository::MongoStorageReferenceRepository::new(&env.db),
         ),

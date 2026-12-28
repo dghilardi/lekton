@@ -681,6 +681,13 @@ pub struct RagConfig {
     /// Vertex AI region for embedding. Defaults to `us-central1` when empty.
     #[serde(default)]
     pub embedding_vertex_location: String,
+    /// Put before every text to index, for the models that need it (e.g.
+    /// `search_document: `). Changing it needs a full re-index.
+    #[serde(default)]
+    pub embedding_document_prefix: String,
+    /// Put before every search query (e.g. `search_query: `).
+    #[serde(default)]
+    pub embedding_query_prefix: String,
     /// When `true`, the original chunk text is stored alongside its embedding in the cache.
     #[serde(default)]
     pub embedding_cache_store_text: bool,

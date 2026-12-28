@@ -13,7 +13,7 @@ mod rag_integration {
     use testcontainers::GenericImage;
 
     use lekton::error::AppError;
-    use lekton::rag::embedding::EmbeddingService;
+    use lekton::rag::embedding::{EmbedPurpose, EmbeddingService};
     use lekton::rag::service::{DefaultRagService, RagService};
     use lekton::rag::vectorstore::{QdrantVectorStore, SearchFilter, VectorStore};
     use lekton::usage::UsageKey;
@@ -31,6 +31,7 @@ mod rag_integration {
         async fn embed(
             &self,
             _key: &UsageKey,
+            _purpose: EmbedPurpose,
             texts: &[String],
         ) -> Result<Vec<Vec<f32>>, AppError> {
             Ok(texts
@@ -98,7 +99,7 @@ mod rag_integration {
         // Embed the query with the same mock service and search
         let query = content.to_string();
         let query_vec = DeterministicEmbedding
-            .embed(&UsageKey::System, &[query])
+            .embed(&UsageKey::System, EmbedPurpose::Query, &[query])
             .await
             .expect("embed failed")
             .into_iter()

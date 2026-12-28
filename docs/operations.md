@@ -227,9 +227,11 @@ The admin-only `ListTopConsumers` server function includes an optional
 ### Embedding cache
 
 `embedding_cache` stores one vector per chunk text and *namespace*
-(`model|dimensions|endpoint-hash`, in the `model` field). Changing the embedding
-model, dimensions, URL or Vertex project starts a new namespace; the old one is
-never read again but stays on disk, and it is usually most of the database.
+(`model|dimensions|hash|purpose`, in the `model` field). The hash covers the
+endpoint and the prefix, and the purpose is `document` or `query`. Changing the
+embedding model, dimensions, URL, Vertex project or a prefix starts a new
+namespace; the old one is never read again but stays on disk, and it is usually
+most of the database.
 
 *Admin → Data Maintenance → Embedding cache* lists the namespaces with their
 entry count and an approximate size, marks the ones the running configuration

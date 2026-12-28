@@ -192,6 +192,15 @@ embedding_api_key = ""
 # Also set embedding_model to a Vertex text embedding model, e.g. gemini-embedding-001.
 embedding_vertex_project_id = ""
 embedding_vertex_location = ""
+# Text put before each passage to index and each search query, for the models that
+# tell the two apart by it, e.g. for nomic-embed-text:
+#   embedding_document_prefix = "search_document: "
+#   embedding_query_prefix = "search_query: "
+# Set them together and re-index at once: until then, search compares vectors of
+# two kinds. Leave them empty for gemini-embedding-001 and the other Vertex
+# models with a task type, which Lekton sets by itself.
+embedding_document_prefix = ""
+embedding_query_prefix = ""
 
 # Token-aware chunking (cl100k_base tokenizer).
 chunk_size_tokens = 256

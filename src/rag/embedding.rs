@@ -6,6 +6,7 @@ use async_openai::{
     Client,
 };
 use async_trait::async_trait;
+use futures::{StreamExt, TryStreamExt};
 use gcp_auth::TokenProvider;
 use serde::{Deserialize, Serialize};
 
@@ -18,10 +19,23 @@ use backoff::backoff::Backoff;
 
 const DEFAULT_VERTEX_LOCATION: &str = "us-central1";
 const GCP_SCOPE_CLOUD_PLATFORM: &str = "https://www.googleapis.com/auth/cloud-platform";
+/// Vertex takes one text for each request with the Gemini models, so a long
+/// page would wait for its passages one by one.
+const VERTEX_CONCURRENT_REQUESTS: usize = 8;
 /// Most OpenAI-compatible embedding APIs (e.g. OpenAI itself) cap batch requests at 100 inputs.
 const OPENAI_EMBEDDING_BATCH_SIZE: usize = 100;
 
 // ── Trait ─────────────────────────────────────────────────────────────────────
+
+/// What a text is for. Retrieval models give a passage and a question about it
+/// close vectors only when they know which is which.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmbedPurpose {
+    /// A passage to find, or a text written like one (HyDE).
+    Document,
+    /// A question to search with.
+    Query,
+}
 
 #[async_trait]
 pub trait EmbeddingService: Send + Sync {
@@ -32,7 +46,37 @@ pub trait EmbeddingService: Send + Sync {
     /// which has no caller, and chat queries, which have one — and charging a
     /// user's query to the background pool (or the reverse) makes the usage
     /// report unable to answer the question it exists for.
-    async fn embed(&self, key: &UsageKey, texts: &[String]) -> Result<Vec<Vec<f32>>, AppError>;
+    async fn embed(
+        &self,
+        key: &UsageKey,
+        purpose: EmbedPurpose,
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>, AppError>;
+}
+
+/// Puts the configured prefix before each text, for the models that tell
+/// documents and queries apart by it.
+struct PrefixedEmbedding {
+    inner: Arc<dyn EmbeddingService>,
+    document_prefix: String,
+    query_prefix: String,
+}
+
+#[async_trait]
+impl EmbeddingService for PrefixedEmbedding {
+    async fn embed(
+        &self,
+        key: &UsageKey,
+        purpose: EmbedPurpose,
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>, AppError> {
+        let prefix = match purpose {
+            EmbedPurpose::Document => &self.document_prefix,
+            EmbedPurpose::Query => &self.query_prefix,
+        };
+        let texts: Vec<String> = texts.iter().map(|text| format!("{prefix}{text}")).collect();
+        self.inner.embed(key, purpose, &texts).await
+    }
 }
 
 // ── OpenAI-compatible implementation ─────────────────────────────────────────
@@ -63,7 +107,13 @@ impl OpenAICompatibleEmbedding {
 
 #[async_trait]
 impl EmbeddingService for OpenAICompatibleEmbedding {
-    async fn embed(&self, key: &UsageKey, texts: &[String]) -> Result<Vec<Vec<f32>>, AppError> {
+    /// This API has no field for the purpose: see [`PrefixedEmbedding`].
+    async fn embed(
+        &self,
+        key: &UsageKey,
+        _purpose: EmbedPurpose,
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>, AppError> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
@@ -162,7 +212,12 @@ impl VertexAIEmbedding {
 
 #[async_trait]
 impl EmbeddingService for VertexAIEmbedding {
-    async fn embed(&self, key: &UsageKey, texts: &[String]) -> Result<Vec<Vec<f32>>, AppError> {
+    async fn embed(
+        &self,
+        key: &UsageKey,
+        purpose: EmbedPurpose,
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>, AppError> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
@@ -176,74 +231,89 @@ impl EmbeddingService for VertexAIEmbedding {
                 AppError::Internal(format!("failed to acquire Vertex AI embedding token: {e}"))
             })?;
 
-        let batch_size = vertex_embedding_batch_size(&self.model);
-        let mut vectors = Vec::with_capacity(texts.len());
+        let requests: Vec<_> = texts
+            .chunks(vertex_embedding_batch_size(&self.model))
+            .map(|batch| self.embed_batch(key, purpose, batch, token.as_str()))
+            .collect();
+        // `buffered` keeps the order of the texts.
+        let vectors: Vec<_> = futures::stream::iter(requests)
+            .buffered(VERTEX_CONCURRENT_REQUESTS)
+            .try_collect()
+            .await?;
+        Ok(vectors.into_iter().flatten().collect())
+    }
+}
 
-        for batch in texts.chunks(batch_size) {
-            let request = vertex_embedding_request(batch, self.dimensions);
-            // Rate limits and server errors are retried like the
-            // OpenAI-compatible client does (see `embedding_backoff`).
-            let mut backoff = embedding_backoff();
-            let response = loop {
-                let response = self
-                    .client
-                    .post(&self.endpoint_url)
-                    .bearer_auth(token.as_str())
-                    .json(&request)
-                    .send()
-                    .await
-                    .map_err(|e| {
-                        AppError::Internal(format!(
-                            "Vertex AI embedding request failed for project '{}' in '{}': {e}",
-                            self.project_id, self.location
-                        ))
-                    })?;
+impl VertexAIEmbedding {
+    /// The vectors of the texts that fit in one request.
+    async fn embed_batch(
+        &self,
+        key: &UsageKey,
+        purpose: EmbedPurpose,
+        batch: &[String],
+        token: &str,
+    ) -> Result<Vec<Vec<f32>>, AppError> {
+        let request = vertex_embedding_request(batch, purpose, self.dimensions);
+        // Rate limits and server errors are retried like the
+        // OpenAI-compatible client does (see `embedding_backoff`).
+        let mut backoff = embedding_backoff();
+        let response = loop {
+            let response = self
+                .client
+                .post(&self.endpoint_url)
+                .bearer_auth(token)
+                .json(&request)
+                .send()
+                .await
+                .map_err(|e| {
+                    AppError::Internal(format!(
+                        "Vertex AI embedding request failed for project '{}' in '{}': {e}",
+                        self.project_id, self.location
+                    ))
+                })?;
 
-                let status = response.status();
-                if status.is_success() {
-                    break response;
-                }
-                let retryable =
-                    status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
-                if retryable {
-                    if let Some(wait) = backoff.next_backoff() {
-                        tracing::debug!(%status, ?wait, "Vertex AI embedding: retrying");
-                        tokio::time::sleep(wait).await;
-                        continue;
-                    }
-                }
-                let body = response.text().await.unwrap_or_default();
-                return Err(vertex_embedding_error(&self.model, status, &body));
-            };
-
-            let response: VertexEmbeddingResponse = response.json().await.map_err(|e| {
-                AppError::Internal(format!("Vertex AI embedding response parse error: {e}"))
-            })?;
-            usage::record(
-                key,
-                usage::LlmFeature::Embedding,
-                &self.model,
-                match response.token_count() {
-                    Some(prompt) => usage::TokenUsage {
-                        prompt,
-                        completion: 0,
-                        estimated: false,
-                    },
-                    None => usage::estimate(batch.iter().map(String::len).sum(), 0),
-                },
-            );
-
-            let mut batch_vectors = response.into_vectors()?;
-            if batch_vectors.len() != batch.len() {
-                return Err(AppError::Internal(format!(
-                    "Vertex AI embedding returned {} vectors for {} inputs",
-                    batch_vectors.len(),
-                    batch.len()
-                )));
+            let status = response.status();
+            if status.is_success() {
+                break response;
             }
-            vectors.append(&mut batch_vectors);
-        }
+            let retryable =
+                status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
+            if retryable {
+                if let Some(wait) = backoff.next_backoff() {
+                    tracing::debug!(%status, ?wait, "Vertex AI embedding: retrying");
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
+            }
+            let body = response.text().await.unwrap_or_default();
+            return Err(vertex_embedding_error(&self.model, status, &body));
+        };
 
+        let response: VertexEmbeddingResponse = response.json().await.map_err(|e| {
+            AppError::Internal(format!("Vertex AI embedding response parse error: {e}"))
+        })?;
+        usage::record(
+            key,
+            usage::LlmFeature::Embedding,
+            &self.model,
+            match response.token_count() {
+                Some(prompt) => usage::TokenUsage {
+                    prompt,
+                    completion: 0,
+                    estimated: false,
+                },
+                None => usage::estimate(batch.iter().map(String::len).sum(), 0),
+            },
+        );
+
+        let vectors = response.into_vectors()?;
+        if vectors.len() != batch.len() {
+            return Err(AppError::Internal(format!(
+                "Vertex AI embedding returned {} vectors for {} inputs",
+                vectors.len(),
+                batch.len()
+            )));
+        }
         Ok(vectors)
     }
 }
@@ -257,6 +327,8 @@ struct VertexEmbeddingRequest {
 #[derive(Debug, Serialize, PartialEq)]
 struct VertexEmbeddingInstance {
     content: String,
+    /// Vertex takes every text for a query when this is missing.
+    task_type: &'static str,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -340,12 +412,22 @@ fn vertex_embedding_error(model: &str, status: reqwest::StatusCode, body: &str) 
     ))
 }
 
-fn vertex_embedding_request(texts: &[String], dimensions: u32) -> VertexEmbeddingRequest {
+fn vertex_embedding_request(
+    texts: &[String],
+    purpose: EmbedPurpose,
+    dimensions: u32,
+) -> VertexEmbeddingRequest {
+    // The `title` field stays out: the title is already in the text of a chunk.
+    let task_type = match purpose {
+        EmbedPurpose::Document => "RETRIEVAL_DOCUMENT",
+        EmbedPurpose::Query => "RETRIEVAL_QUERY",
+    };
     VertexEmbeddingRequest {
         instances: texts
             .iter()
             .map(|content| VertexEmbeddingInstance {
                 content: content.clone(),
+                task_type,
             })
             .collect(),
         parameters: VertexEmbeddingParameters {
@@ -393,13 +475,19 @@ fn vertex_embedding_batch_size(model: &str) -> usize {
 pub async fn build_embedding_service(
     config: &RagConfig,
 ) -> Result<Arc<dyn EmbeddingService>, AppError> {
-    if !config.embedding_vertex_project_id.is_empty() {
-        Ok(Arc::new(VertexAIEmbedding::from_rag_config(config).await?))
+    let inner: Arc<dyn EmbeddingService> = if !config.embedding_vertex_project_id.is_empty() {
+        Arc::new(VertexAIEmbedding::from_rag_config(config).await?)
     } else {
-        Ok(Arc::new(OpenAICompatibleEmbedding::from_rag_config(
-            config,
-        )?))
+        Arc::new(OpenAICompatibleEmbedding::from_rag_config(config)?)
+    };
+    if config.embedding_document_prefix.is_empty() && config.embedding_query_prefix.is_empty() {
+        return Ok(inner);
     }
+    Ok(Arc::new(PrefixedEmbedding {
+        inner,
+        document_prefix: config.embedding_document_prefix.clone(),
+        query_prefix: config.embedding_query_prefix.clone(),
+    }))
 }
 
 #[cfg(test)]
@@ -418,6 +506,8 @@ mod tests {
             embedding_headers: std::collections::HashMap::new(),
             embedding_vertex_project_id: String::new(),
             embedding_vertex_location: String::new(),
+            embedding_document_prefix: String::new(),
+            embedding_query_prefix: String::new(),
             embedding_cache_store_text: false,
             embedding_cache_query: false,
             chunk_size_tokens: 256,
@@ -516,15 +606,16 @@ mod tests {
 
     #[test]
     fn vertex_embedding_request_uses_vertex_schema_and_dimensions() {
-        let request = vertex_embedding_request(&["hello".to_string(), "world".to_string()], 768);
+        let texts = ["hello".to_string(), "world".to_string()];
+        let request = vertex_embedding_request(&texts, EmbedPurpose::Document, 768);
         let value = serde_json::to_value(request).expect("request should serialize");
 
         assert_eq!(
             value,
             serde_json::json!({
                 "instances": [
-                    { "content": "hello" },
-                    { "content": "world" }
+                    { "content": "hello", "task_type": "RETRIEVAL_DOCUMENT" },
+                    { "content": "world", "task_type": "RETRIEVAL_DOCUMENT" }
                 ],
                 "parameters": {
                     "autoTruncate": true,
@@ -532,6 +623,42 @@ mod tests {
                 }
             })
         );
+        let query = vertex_embedding_request(&texts, EmbedPurpose::Query, 768);
+        assert_eq!(query.instances[0].task_type, "RETRIEVAL_QUERY");
+    }
+
+    struct Echo;
+
+    /// Returns the length of each text as its vector.
+    #[async_trait]
+    impl EmbeddingService for Echo {
+        async fn embed(
+            &self,
+            _: &UsageKey,
+            _: EmbedPurpose,
+            texts: &[String],
+        ) -> Result<Vec<Vec<f32>>, AppError> {
+            Ok(texts.iter().map(|t| vec![t.len() as f32]).collect())
+        }
+    }
+
+    #[tokio::test]
+    async fn each_purpose_gets_its_own_prefix() {
+        let service = PrefixedEmbedding {
+            inner: Arc::new(Echo),
+            document_prefix: "document: ".into(),
+            query_prefix: "q: ".into(),
+        };
+        for (purpose, prefix) in [
+            (EmbedPurpose::Document, "document: "),
+            (EmbedPurpose::Query, "q: "),
+        ] {
+            let vectors = service
+                .embed(&UsageKey::System, purpose, &["text".to_string()])
+                .await
+                .unwrap();
+            assert_eq!(vectors, [[(prefix.len() + 4) as f32]]);
+        }
     }
 
     struct StaticToken;
@@ -578,10 +705,15 @@ mod tests {
                 }
             }),
         );
+        (vertex_embedding_at(app).await, calls)
+    }
+
+    /// The service on a mock endpoint, `/predict`.
+    async fn vertex_embedding_at(app: axum::Router) -> VertexAIEmbedding {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint_url = format!("http://{}/predict", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let service = VertexAIEmbedding {
+        VertexAIEmbedding {
             auth_manager: Arc::new(StaticToken),
             client: reqwest::Client::new(),
             project_id: "test-project".into(),
@@ -589,15 +721,49 @@ mod tests {
             model: "gemini-embedding-001".into(),
             dimensions: 2,
             endpoint_url,
-        };
-        (service, calls)
+        }
+    }
+
+    #[tokio::test]
+    async fn vertex_requests_run_together_and_keep_the_order_of_the_texts() {
+        use axum::{routing::post, Json, Router};
+
+        // Each text is a number. The first ones take the longest.
+        let app = Router::new().route(
+            "/predict",
+            post(|Json(body): Json<serde_json::Value>| async move {
+                let n: u64 = body["instances"][0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(100 - n * 5)).await;
+                Json(serde_json::json!({
+                    "predictions": [{ "embeddings": { "values": [n] } }]
+                }))
+            }),
+        );
+        let service = vertex_embedding_at(app).await;
+        let texts: Vec<String> = (0..20).map(|n| n.to_string()).collect();
+        let start = std::time::Instant::now();
+        let vectors = service
+            .embed(&UsageKey::System, EmbedPurpose::Document, &texts)
+            .await
+            .unwrap();
+        assert_eq!(vectors, (0..20).map(|n| vec![n as f32]).collect::<Vec<_>>());
+        // One by one they would take more than a second.
+        assert!(start.elapsed() < std::time::Duration::from_millis(800));
     }
 
     #[tokio::test]
     async fn vertex_embedding_retries_a_rate_limit() {
         let (service, calls) = vertex_embedding_with_throttle(2).await;
         let vectors = service
-            .embed(&UsageKey::System, &["hello".to_string()])
+            .embed(
+                &UsageKey::System,
+                EmbedPurpose::Query,
+                &["hello".to_string()],
+            )
             .await
             .expect("the call should succeed after the rate limit clears");
         assert_eq!(vectors, vec![vec![1.0, 2.0]]);

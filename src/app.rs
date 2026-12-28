@@ -233,7 +233,7 @@ pub fn shell(options: LeptosOptions, _features: FeatureFlags) -> impl IntoView {
                 <meta charset="utf-8" />
                 <meta name="viewport" content="width=device-width, initial-scale=1" />
                 <script>
-                    r#"(function(){var t=localStorage.getItem('lekton-theme');if(t==='dark'||t==='light'){document.documentElement.setAttribute('data-theme',t)}else{var d=window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',d)}})()"#
+                    r#"(function(){var t=localStorage.getItem('lekton-theme');if(t==='dark'||t==='light'){document.documentElement.setAttribute('data-theme',t)}else{var m=window.matchMedia('(prefers-color-scheme:dark)');var f=function(){if(!localStorage.getItem('lekton-theme'))document.documentElement.setAttribute('data-theme',m.matches?'dark':'light')};f();m.addEventListener('change',f)}})()"#
                 </script>
                 // Authorization is enforced by request-scoped server reads;
                 // reveal the rendered shell without waiting for WASM.

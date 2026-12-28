@@ -116,3 +116,48 @@ test('the stop button ends a long answer and keeps what was written', async ({ p
   await page.goto(`/chat?session=${latest.id}`);
   await expect(page.getByText('You stopped this answer.')).toBeVisible({ timeout: 30_000 });
 });
+
+// The conversations come from here, so it needs the chat but no model.
+test('the address follows the open conversation', async ({ page }) => {
+  test.setTimeout(90_000);
+  await loginAsDemo(page);
+  await page.route('**/api/v1/rag/sessions', route => route.fulfill({ json: [
+    { id: 'first', title: 'First talk', updated_at: '2026-01-01T10:00:00Z' },
+    { id: 'second', title: 'Second talk', updated_at: '2026-01-02T10:00:00Z' },
+  ] }));
+  await page.route('**/api/v1/rag/sessions/*/messages', route => {
+    const id = route.request().url().split('/').at(-2);
+    return id === 'gone' ? route.fulfill({ status: 404, json: {} })
+      : route.fulfill({ json: [{ id: `${id}-1`, role: 'user', content: `Question of ${id}`, sources: null, feedback: null }] });
+  });
+  await page.goto('/chat');
+  await page.waitForLoadState('networkidle');
+  test.skip(await page.locator('textarea').count() === 0, 'chat UI not available');
+
+  const session = (name: string) => page.locator('[data-lekton-chat-session]').filter({ hasText: name });
+  await session('First talk').click();
+  await expect(page).toHaveURL(/\/chat\?session=first$/);
+  await session('Second talk').click();
+  await expect(page).toHaveURL(/\/chat\?session=second$/);
+  await page.reload();
+  await expect(page.getByText('Question of second')).toBeVisible({ timeout: 30_000 });
+
+  // Leaving and coming back keeps the page left in the browser's history.
+  await page.getByRole('link', { name: 'Lekton' }).first().click();
+  await expect(page).toHaveURL(/\/$/);
+  await page.locator('[data-lekton-header]').getByRole('link', { name: 'Chat' }).filter({ visible: true }).click();
+  await expect(page).toHaveURL(/\/chat\?session=second$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/$/);
+  await page.goForward();
+  await expect(page).toHaveURL(/\/chat\?session=second$/);
+
+  await page.locator('[data-lekton-header]').getByRole('link', { name: 'Chat' }).filter({ visible: true }).click();
+  await expect(page).toHaveURL(/\/chat\?session=second$/);
+  await page.getByRole('button', { name: 'New Chat' }).click();
+  await expect(page).toHaveURL(/\/chat$/);
+
+  await page.goto('/chat?session=gone');
+  await expect(page.getByText('This conversation was deleted or belongs to another account.')).toBeVisible({ timeout: 30_000 });
+  await expect(page).toHaveURL(/\/chat$/);
+});

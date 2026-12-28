@@ -72,6 +72,16 @@ test.describe('Administration', () => {
     await expect(rows).toHaveCount(closed);
   });
 
+  test('a page has the name it has in the menu', async ({ page }) => {
+    await page.goto('/admin/tokens');
+    const links = page.locator('[data-lekton-sidebar] a[href^="/admin/"]').filter({ visible: true });
+    await expect(links.first()).toBeVisible({ timeout: 30_000 });
+    for (const name of (await links.allInnerTexts()).map(text => text.trim())) {
+      await links.filter({ hasText: name }).click();
+      await expect(page.getByRole('heading', { level: 1 })).toHaveText(name);
+    }
+  });
+
   test('a full re-index asks first', async ({ page }) => {
     let started = 0;
     await page.route('**/api/trigger_schema_endpoint_reindex*', route => { started++; return route.continue(); });

@@ -278,6 +278,13 @@ code, pre, kbd, samp, .font-mono {
     background-color: var(--lekton-header-hover-bg);
 }
 
+/* The section or area being visited. */
+[data-lekton-header] .lekton-header-link[aria-current] {
+    color:            var(--lekton-header-text);
+    background-color: var(--lekton-header-hover-bg);
+    box-shadow:       inset 0 -2px 0 currentColor;
+}
+
 [data-lekton-sidebar] {
     background-color:   var(--lekton-sidebar-bg);
     color:              var(--lekton-sidebar-text);
@@ -907,6 +914,16 @@ html[data-theme] .prose pre.mermaid:has(.mermaid-expand-btn) {
     font-weight: 600;
 }
 
+/* A task's checkbox takes the place of the bullet. */
+.prose li:has(> input[type="checkbox"], > p:first-child > input[type="checkbox"]:first-child) {
+    list-style: none;
+}
+
+.prose li > input[type="checkbox"],
+.prose li > p:first-child > input[type="checkbox"]:first-child {
+    margin: 0 0.5em 0 -1.5em;
+}
+
 .prose li {
     margin-top:    0.4em;
     margin-bottom: 0.4em;
@@ -1071,16 +1088,16 @@ html[data-theme] .prose pre.mermaid:has(.mermaid-expand-btn) {
 
 /* ════════════════════════════════════════════════════════════════
  * Sidebar — left accent bar on active items
- * Uses aria-current="page" set explicitly in each sidebar component.
+ * Uses aria-current set explicitly in each sidebar component.
  * ════════════════════════════════════════════════════════════════ */
-.menu li > a[aria-current="page"],
+.menu li > a[aria-current],
 .menu li > a.active {
     background-color: var(--lekton-sidebar-active-bg) !important;
     color: var(--lekton-sidebar-active-text) !important;
     font-weight: 600 !important;
 }
 
-.menu li > a:not([aria-current="page"]):not(.active) {
+.menu li > a:not([aria-current]):not(.active) {
     padding-left: 0.625rem !important;
 }
 

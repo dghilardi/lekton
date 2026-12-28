@@ -75,20 +75,21 @@ fn section_icon_path(section: &str) -> &'static str {
 
 /// Admin settings page with service token management and theming.
 /// The heading and document title of an admin section.
+/// The name of a section, the same as in `AdminSidebar`.
 fn section_title(section: &str) -> &'static str {
     match section {
         "tokens" => "Service Tokens",
-        "pats" => "Personal Access Tokens",
+        "pats" => "Personal Tokens",
         "documentation-feedback" => "Documentation Feedback",
-        "navigation" => "Navigation Setup",
-        "css" => "Visual Customization",
-        "rag" => "Index Management",
+        "navigation" => "Nav Ordering",
+        "css" => "Custom CSS",
+        "rag" => "Indexes",
         "access-levels" => "Access Levels",
         "audit" => "Audit Log",
-        "users" => "User Management",
+        "users" => "Users",
         "ai-usage" => "AI Usage",
         "upload" => "Upload Document",
-        "sources" => "Documentation Sources",
+        "sources" => "Sources",
         "maintenance" => "Data Maintenance",
         _ => "Administration",
     }
@@ -212,7 +213,7 @@ fn AdminSettingsContent(section: String, admin: bool) -> impl IntoView {
         "tokens" => "Long-lived, scoped tokens for CI/CD pipelines and external service integrations.",
         "pats" => "Personal tokens scoped to your own access, for scripts and local tooling.",
         "documentation-feedback" => "Review feedback reported through MCP. Only feedback and deliveries you can manage are shown.",
-        "navigation" => "Arrange the documentation navigation: order, nesting, and visibility.",
+        "navigation" => "Choose the order of sections and categories in the documentation navigation.",
         "css" => "Inject custom CSS to tune the portal's theme and branding at runtime.",
         "access-levels" => "Manage content access levels and their inheritance hierarchy.",
         "audit" => "Review role, access, feedback, source, token and page changes, including CI publications. Select a request ID to see related events. Only Applied confirms success.",

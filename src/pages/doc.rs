@@ -436,8 +436,11 @@ pub fn DocPage() -> impl IntoView {
                         let can_edit = move || {
                             editor_enabled.get() && hint(|h| h.can_edit_pages) && !is_upload_doc && !is_sync_doc
                         };
-                        let edit_href = format!("/edit/{current_slug}");
-                        let upload_edit_href = format!("/admin/upload?edit={current_slug}");
+                        let edit_href = if is_upload_doc {
+                            format!("/admin/upload?edit={current_slug}")
+                        } else {
+                            format!("/edit/{current_slug}")
+                        };
                         // Externally-managed docs are read-only in the portal, but
                         // when their source repo is registered with a recognized
                         // provider we link out to the file. Shown to all users.
@@ -495,31 +498,19 @@ pub fn DocPage() -> impl IntoView {
                         view! {
                             <div class="flex gap-8 items-start">
                                 <div class="flex-1 min-w-0 max-w-4xl">
-                                    // Breadcrumb row + edit button — single meta strip
-                                    <div class="flex items-center justify-between gap-4 mb-5">
+                                    // Breadcrumb, then everything a reader can do with the page.
+                                    <div class="flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-4 gap-y-1 mb-5">
                                         <Breadcrumbs navigation=nav_tree slug=current_slug.clone() title=data.title.clone() />
+                                        <div class="flex items-center flex-shrink-0 ml-auto">
                                         <crate::components::ReleaseSelector
                                             source_id=sel_source_id.clone()
                                             current_release=sel_current.clone()
                                             releases=sel_releases.clone()
                                             latest_release=sel_latest.clone()
                                         />
-                                        <Show when=can_edit>
+                                        <Show when=move || can_edit() || can_edit_upload()>
                                             <a
                                                 href=edit_href.clone()
-                                                class="btn btn-ghost btn-sm flex-shrink-0 gap-1.5 text-base-content/70 hover:text-primary"
-                                            >
-                                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                                        d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z">
-                                                    </path>
-                                                </svg>
-                                                "Edit"
-                                            </a>
-                                        </Show>
-                                        <Show when=can_edit_upload>
-                                            <a
-                                                href=upload_edit_href.clone()
                                                 class="btn btn-ghost btn-sm flex-shrink-0 gap-1.5 text-base-content/70 hover:text-primary"
                                             >
                                                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -545,7 +536,6 @@ pub fn DocPage() -> impl IntoView {
                                             </button>
                                         </Show>
                                         // Icon-only reader actions; the label shows as a tooltip.
-                                        <div class="flex items-center flex-shrink-0">
                                             <CopyLinkButton
                                                 label="Copy page link"
                                                 icon=LINK_ICON

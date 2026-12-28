@@ -310,6 +310,28 @@ Create 4 configs with `chunk_size_tokens` in `{128, 256, 384, 512}` and `chunk_o
 
 Create two configs that differ only by `embedding_model` and `embedding_dimensions`. Each config uses its own collection, derived from `name`, so there is no contamination between runs. Use the same query set for the comparison.
 
+### Check the Written Answers
+
+`rag-eval` can also write the answer to each question, with the prompt and the model of the chat, and have a second model check it:
+
+```sh
+cargo run --bin rag-eval --features rag-tools --no-default-features -- \
+    --queries eval/queries.jsonl --judge-model <model> --json-output answers.json
+```
+
+The judge runs on the provider of the chat model and sees the same documents. Choose a more capable model than the one that answers. Each question costs a chat turn and a call to the judge, so try a few questions first. For costs in credits, set the prices of both models under `[usage.pricing]`.
+
+| Result | Meaning |
+|---|---|
+| Answered, in part, wrongly declined | What happens to the questions that have an answer in the documentation |
+| Rightly declined | Share of the questions without an answer where the chat says so |
+| Supported statements (`faithfulness`) | Share of the facts in the answers that the documents say |
+| Citations (`cited`, `citation_precision`) | Share of the facts with a `[n]`, and share of those `[n]` that support the fact |
+| First text, whole answer | Median and 95th percentile of the time from the question, retrieval included |
+| Credits | Average cost of a chat turn, and total cost of the judge |
+
+The JSON report has each answer, the numbered documents it cites and the verdict on every statement. Read some of them before you trust the averages: the judge is a model too. It does not know the right answer, so an answer that is faithful to the wrong page passes. The retrieval metrics of the same question show that.
+
 ### Test Only New Queries
 
 Keep `eval/queries.jsonl` as the historical set and create `eval/queries-new.jsonl` for new cases. Then run:
@@ -344,7 +366,7 @@ The suite is small. With a good embedding model, almost every answer is among th
 
 ## 8. Current Limits
 
-- **Retrieval only, not answer quality.** The benchmark measures what the pipeline retrieves, not how good the final LLM answer is. Answer quality needs judge-based metrics such as faithfulness and answer relevance.
+- **`rag-bench` and CI measure retrieval only.** The quality of the written answers needs paid model calls: see [Check the Written Answers](#check-the-written-answers).
 - **Manual evaluation set.** There is no automatic query generation from documents. For large corpora, tools such as [RAGAS](https://github.com/explodinggradients/ragas) can complement this workflow.
 - **Determinism depends on the backend.** Embeddings are deterministic, but if your embedding backend is behind a load balancer with slightly different model instances, results can fluctuate. Run the benchmark twice if numbers look suspicious.
 
@@ -355,6 +377,7 @@ The suite is small. With a good embedding model, almost every answer is among th
 - Retrieval pipeline: `src/rag/retrieval.rs` (`RetrievalEngine`), with the query steps and the model's context in `src/rag/chat.rs` (`ChatService::retrieve_only`, `build_context`)
 - Document splitter: `src/rag/splitter.rs`
 - Scoring types and logic: `src/rag/eval.rs`
+- Check of the written answers: `src/rag/eval_answer.rs`
 - Pages and attachments of a suite: `src/rag/eval_corpus.rs`
 - `rag-eval` binary: `src/bin/rag_eval.rs`
 - `rag-bench` binary: `src/bin/rag_bench.rs`

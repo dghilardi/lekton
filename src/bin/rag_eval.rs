@@ -13,8 +13,12 @@
 //!
 //! ```sh
 //! cargo run --bin rag-eval --features ssr --no-default-features -- \
-//!     --queries eval/queries.jsonl [--top-k 10] [--json-output out.json]
+//!     --queries eval/queries.jsonl [--top-k 10] [--json-output out.json] \
+//!     [--judge-model <model>]
 //! ```
+//!
+//! `--judge-model` also writes the answer to each question, as the chat does,
+//! and has that model check it. This makes paid model calls.
 
 #[cfg(not(feature = "ssr"))]
 fn main() {
@@ -44,6 +48,8 @@ mod ssr {
     use lekton::rag::eval::{
         read_queries, Aggregate, Metrics, Profile, QueryReport, RagEvalContext,
     };
+    use lekton::rag::eval_answer::{AnswerAggregate, Judge};
+    use lekton::usage::{guard, pricing};
 
     #[derive(Parser)]
     #[command(
@@ -65,6 +71,11 @@ mod ssr {
         #[arg(long, value_enum, default_value_t = Profile::Chat)]
         profile: Profile,
 
+        /// Also write each answer and have this model check it against the
+        /// documents. Runs on the provider of the chat model.
+        #[arg(long)]
+        judge_model: Option<String>,
+
         /// Write a full JSON report to this path (optional).
         #[arg(short, long)]
         json_output: Option<PathBuf>,
@@ -77,6 +88,8 @@ mod ssr {
         queries: Vec<QueryReport>,
         #[serde(flatten)]
         aggregate: Aggregate,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        answers: Option<AnswerAggregate>,
     }
 
     fn metrics_line(m: &Metrics, k: usize) -> String {
@@ -84,6 +97,38 @@ mod ssr {
             "R@{k}={:>5.3}  MRR={:>5.3}  nDCG={:>5.3}",
             m.recall_at_k, m.mrr, m.ndcg_at_k
         )
+    }
+
+    fn print_answers(a: &AnswerAggregate) {
+        println!("\n─── written answers ───");
+        println!(
+            "answerable   {:.3} answered, {:.3} in part, {:.3} wrongly declined",
+            a.answered, a.partial, a.wrongly_declined
+        );
+        println!("unanswerable {:.3} rightly declined", a.rightly_declined);
+        println!(
+            "statements   {} in all, {:.3} supported by the documents",
+            a.statements, a.faithfulness
+        );
+        println!(
+            "citations    on {:.3} of the statements, {:.3} of them right",
+            a.cited, a.citation_precision
+        );
+        println!(
+            "first text   p50 {} ms, p95 {} ms",
+            a.first_text_ms_p50, a.first_text_ms_p95
+        );
+        println!(
+            "whole answer p50 {} ms, p95 {} ms",
+            a.total_ms_p50, a.total_ms_p95
+        );
+        println!(
+            "credits      {:.2} per answer on average, {:.1} for the judge in all",
+            a.mean_credits, a.judge_credits
+        );
+        if a.not_judged > 0 {
+            println!("not judged   {} answers", a.not_judged);
+        }
     }
 
     fn parse_top_k(value: &str) -> Result<usize, String> {
@@ -106,6 +151,9 @@ mod ssr {
             .init();
 
         let args = Args::parse();
+        if args.judge_model.is_some() && args.profile == Profile::Mcp {
+            return Err("--judge-model needs the chat profile: MCP writes no answer".into());
+        }
 
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
@@ -116,9 +164,22 @@ mod ssr {
                 args.top_k, config.rag.context_chunk_limit
             );
         }
-        let ctx = RagEvalContext::from_config(&config)
+        let mut ctx = RagEvalContext::from_config(&config)
             .await
             .map_err(|e| format!("RagEvalContext init failed: {e}"))?;
+        if let Some(model) = args.judge_model {
+            let prices = pricing::PriceList::new(config.usage.pricing.clone());
+            let chat = config.rag.resolve_chat().model;
+            prices.warn_about_unpriced(&[&chat, &config.rag.embedding_model, &model]);
+            pricing::install(prices);
+            // Spending is counted only under a ceiling. This one stops nothing.
+            let today = chrono::Utc::now().date_naive();
+            guard::install(guard::LlmGuard::new(0, f64::INFINITY, today));
+            let judge = Judge::new(&config.rag, model)
+                .await
+                .map_err(|e| format!("judge init failed: {e}"))?;
+            ctx = ctx.with_judge(judge);
+        }
 
         let mut queries = read_queries(&args.queries)?;
         if args.profile == Profile::Mcp {
@@ -136,13 +197,22 @@ mod ssr {
 
         let k = args.top_k;
         let mut reports: Vec<QueryReport> = Vec::with_capacity(queries.len());
+        // The questions done so far may have been paid for: a failure stops the
+        // run, but they are still reported.
+        let mut outcome = Ok(());
 
         for (idx, q) in queries.iter().enumerate() {
             let qid = q.id.clone().unwrap_or_else(|| format!("Q{:03}", idx + 1));
-            let report = ctx
-                .evaluate(qid.clone(), q, k, args.profile)
-                .await
-                .map_err(|e| format!("evaluation failed for {qid}: {e}"))?;
+            let report = match ctx.evaluate(qid.clone(), q, k, args.profile).await {
+                Ok(report) => report,
+                Err(e) => {
+                    outcome = Err(format!(
+                        "evaluation failed for {qid}, the report has only the {} queries before it: {e}",
+                        reports.len()
+                    ));
+                    break;
+                }
+            };
             if report.unanswerable {
                 let found = report.retrieved_context.len();
                 println!("{qid:<10} unanswerable, {found} passages");
@@ -177,12 +247,22 @@ mod ssr {
             aggregate.unanswerable_queries, aggregate.false_positive_rate
         );
 
+        let answers: Vec<_> = reports
+            .iter()
+            .filter_map(|r| Some((r.unanswerable, r.answer.as_ref()?)))
+            .collect();
+        let answers = (!answers.is_empty()).then(|| AnswerAggregate::of(&answers));
+        if let Some(a) = &answers {
+            print_answers(a);
+        }
+
         if let Some(path) = &args.json_output {
             let report = RunReport {
                 profile: args.profile,
                 top_k: args.top_k,
                 queries: reports,
                 aggregate,
+                answers,
             };
             let mut file = File::create(path)
                 .map_err(|e| format!("failed to create {}: {e}", path.display()))?;
@@ -192,6 +272,6 @@ mod ssr {
             eprintln!("rag-eval: wrote JSON report to {}", path.display());
         }
 
-        Ok(())
+        outcome
     }
 }

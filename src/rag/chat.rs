@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Instant};
 
 use async_openai::types::chat::{
     ChatCompletionRequestAssistantMessage, ChatCompletionRequestAssistantMessageContent,
@@ -809,10 +809,29 @@ impl ChatService {
         let (context, passages) = self.build_context(user_ctx, retrieval.post_rerank).await?;
         // Only what the model reads: a passage cut by the budget is no source.
         let sources = build_source_references(&passages);
+        let (prompt_chars, tokens) = self
+            .start_answer(&context, user_message, history, session_id)
+            .await?;
 
+        Ok(PreparedAnswer {
+            sources,
+            prompt_chars,
+            tokens,
+        })
+    }
+
+    /// Send the question and its context to the model. Returns the size of the
+    /// prompt and the answer as it arrives.
+    async fn start_answer(
+        &self,
+        context: &str,
+        user_message: &str,
+        history: &[ChatMessage],
+        session_id: &str,
+    ) -> Result<(usize, ChatCompletionResponseStream), AppError> {
         // 8. Render system prompt via Tera
         let mut tera_ctx = tera::Context::new();
-        tera_ctx.insert("context", &context);
+        tera_ctx.insert("context", context);
         tera_ctx.insert("question", user_message);
         let mut system_prompt = self
             .tera
@@ -902,11 +921,44 @@ impl ChatService {
                 ))
             })?;
 
-        Ok(PreparedAnswer {
-            sources,
+        Ok((prompt_chars, tokens))
+    }
+
+    /// The whole answer to a question whose context is already there, and when
+    /// its first text arrived. For evaluation: nothing is stored.
+    pub(super) async fn answer(
+        &self,
+        user_ctx: &UserContext,
+        context: &str,
+        question: &str,
+        history: &[ChatMessage],
+        session_id: &str,
+    ) -> Result<(String, Instant), AppError> {
+        let (prompt_chars, mut tokens) = self
+            .start_answer(context, question, history, session_id)
+            .await?;
+        let mut answer = AnswerAccumulator::default();
+        let mut first_text = None;
+        while let Some(chunk) = tokens.next().await {
+            let chunk = chunk.map_err(|e| {
+                AppError::Internal(format!("LLM stream error: {}", format_llm_error(&e)))
+            })?;
+            if !answer.push(&chunk).is_empty() {
+                first_text.get_or_insert_with(Instant::now);
+            }
+        }
+        usage::record_chat(
+            &user_ctx.usage_key(),
+            usage::LlmFeature::Chat,
+            &self.chat_model,
+            answer.usage.as_ref(),
             prompt_chars,
-            tokens,
-        })
+            answer.content.len(),
+        );
+        if !answer.status().is_complete() {
+            return Err(AppError::Internal("the answer was cut off".into()));
+        }
+        Ok((answer.content, first_text.unwrap_or_else(Instant::now)))
     }
 
     /// The context the model reads for the passages found, and the passages as

@@ -202,6 +202,16 @@ impl LlmGuard {
         !self.ceiling_reached_for(key, today)
     }
 
+    /// Credits everyone has spent today. Counted only with a daily ceiling.
+    pub fn total_spend(&self, today: NaiveDate) -> f64 {
+        let day = self.day.lock().expect("daily spend counter poisoned");
+        if day.date == today {
+            day.total
+        } else {
+            0.0
+        }
+    }
+
     /// Credits background work has spent today, ignoring everyone else.
     pub fn system_spend(&self, today: NaiveDate) -> f64 {
         let day = self.day.lock().expect("daily spend counter poisoned");
@@ -310,6 +320,15 @@ pub fn require_headroom(key: &UsageKey) -> Result<(), AppError> {
               Please try again tomorrow."
             .to_string(),
     }))
+}
+
+/// Credits everyone has spent today against the process-wide guard. `0.0`
+/// without one, or without a daily ceiling.
+pub fn total_spend_today() -> f64 {
+    GUARD
+        .get()
+        .map(|guard| guard.total_spend(chrono::Utc::now().date_naive()))
+        .unwrap_or_default()
 }
 
 /// Credits background work has spent today against the process-wide guard.

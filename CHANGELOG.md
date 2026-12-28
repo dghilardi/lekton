@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `rag-eval --judge-model <model>` also writes the answer to each question, as the chat does, and has a second model check it: how many facts the documents support, whether the citations are right, and whether the chat says so when the documentation has no answer. It also reports the time and cost of the answers.
+
 - `rag-bench` can measure retrieval as readers with different access levels, on pages and PDF or text attachments, and for the MCP search tool as well as for chat. Questions without an answer are scored apart. `--baseline` compares a run with an earlier one, and CI does so on a public set of 81 questions in English and Italian.
 
 ### Changed
@@ -25,6 +27,8 @@ All notable changes to this project will be documented in this file.
 - The English project site now includes a product tour and a searchable handbook. The public design guide reflects both layouts. The READMEs focus on getting started, the demo guides use current settings, and existing Italian links lead to the English site.
 
 ### Fixed
+
+- The usage credits, budgets and limits count the reasoning tokens of Vertex AI models, which Google bills as output. Before, they were left out, so models that reason looked cheaper than they are.
 
 - Badges and the table headers of a page keep upper and lower case as written. Before, they were all in capitals, so token scopes that differ only by case looked the same, and `basePath` read as "BASEPATH".
 

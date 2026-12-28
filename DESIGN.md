@@ -31,16 +31,26 @@ typography:
     lineHeight: 1.8
   website-display:
     fontFamily: "\"Plus Jakarta Sans\", \"Geist\", ui-sans-serif, system-ui, sans-serif"
-    fontSize: "clamp(2rem, 3.65vw, 3.65rem)"
-    fontWeight: 700
-    lineHeight: 1.12
-    letterSpacing: "-0.025em"
+    fontSize: "clamp(2.8rem, 6.65vw, 6rem)"
+    fontWeight: 800
+    lineHeight: 1.04
+    letterSpacing: "-0.04em"
   website-headline:
     fontFamily: "\"Plus Jakarta Sans\", \"Geist\", ui-sans-serif, system-ui, sans-serif"
-    fontSize: "1.75rem"
+    fontSize: "clamp(1.875rem, 3.4vw, 2.95rem)"
+    fontWeight: 800
+    lineHeight: 1.14
+    letterSpacing: "-0.04em"
+  handbook-title:
+    fontFamily: "\"Plus Jakarta Sans\", \"Geist\", ui-sans-serif, system-ui, sans-serif"
+    fontSize: "clamp(2rem, 3.2vw, 3rem)"
     fontWeight: 700
     lineHeight: 1.22
-    letterSpacing: "-0.025em"
+    letterSpacing: "-0.04em"
+  handbook-body:
+    fontFamily: "\"Plus Jakarta Sans\", \"Geist\", ui-sans-serif, system-ui, sans-serif"
+    fontSize: "1rem"
+    lineHeight: 1.8
   menu-label:
     fontFamily: "\"Plus Jakarta Sans\", \"Geist\", ui-sans-serif, system-ui, sans-serif"
     fontSize: "0.64rem"
@@ -64,39 +74,33 @@ components:
     backgroundColor: "{colors.light-primary}"
     textColor: "{colors.light-primary-content}"
     rounded: "{rounded.field}"
-    padding: "0.65rem 1.75rem"
+    padding: "0.8rem 1.25rem"
   website-button-primary-dark:
     backgroundColor: "{colors.dark-primary}"
     textColor: "{colors.dark-primary-content}"
     rounded: "{rounded.field}"
-    padding: "0.65rem 1.75rem"
-  website-button-secondary:
-    textColor: "{colors.light-base-content}"
-    rounded: "{rounded.field}"
-    padding: "0.65rem 1.75rem"
-  website-icon-button:
-    rounded: "{rounded.field}"
-    padding: "0.5rem"
-    width: "2.75rem"
-    height: "2.75rem"
+    padding: "0.8rem 1.25rem"
+  website-text-link:
+    textColor: "{colors.light-primary}"
+  website-story:
+    rounded: "{rounded.box}"
+    padding: "1.5rem"
   app-menu-item:
     rounded: "{rounded.selector}"
     padding: "0.45rem 0.625rem"
-  website-cli-chip:
+  handbook-current-page:
+    backgroundColor: "{colors.light-base-200}"
+    textColor: "{colors.light-primary}"
+    padding: "0.38rem 0.5rem 0.38rem 1rem"
+  handbook-search-input:
     backgroundColor: "{colors.light-base-200}"
     textColor: "{colors.light-base-content}"
-    typography: "{typography.code}"
     rounded: "{rounded.field}"
-    padding: "0.45rem 0.65rem"
-  website-production-note:
-    backgroundColor: "{colors.light-base-200}"
-    textColor: "{colors.light-base-content}"
+    padding: "0.75rem"
+  handbook-code-block:
+    typography: "{typography.code}"
     rounded: "{rounded.box}"
-    padding: "1.5rem 1.75rem"
-  website-code-block:
-    typography: "{typography.code}"
-    rounded: "{rounded.field}"
-    padding: "0.75rem 1rem"
+    padding: "1rem"
 ---
 # Design System: Lekton
 
@@ -104,7 +108,7 @@ components:
 
 **Creative North Star: "Existing Lekton default identity"**
 
-Lekton uses the existing portal identity: warm light surfaces, cool blue-slate dark surfaces, amber actions, and readable developer-oriented typography. The public website extends this identity with the minimal presentation approved on 2026-10-03. Its demo screenshots and illustrative MCP exchange keep the product understandable without inflated marketing claims.
+Lekton uses the existing portal identity: warm light surfaces, cool blue-slate dark surfaces, amber actions, and readable developer-oriented typography. The English showcase pairs an open book illustration with portal screenshots and an illustrative payments workflow. The Handbook carries the same identity into a searchable guide directory and step-by-step articles.
 
 `style/tailwind.css` is the implementation authority for default colors, font stacks, spacing, and radii. `website/theme.mjs` extracts the shared font, surface, primary, and radius tokens at build time; this document records their current values rather than creating an independent palette. Application installations can override their styles through `public/custom.css`.
 
@@ -126,7 +130,7 @@ The application retains slate-indigo in light and teal-blue in dark for secondar
 
 ### Tertiary
 
-The application’s accent pair is warm terracotta in light and copper in dark. The public website currently relies on primary and neutral roles.
+The application’s accent pair is warm terracotta in light and copper in dark. The showcase and Handbook use primary and neutral roles. Handbook code samples keep a dark slate surface and a warm copy control in both modes.
 
 ### Neutral
 
@@ -140,13 +144,17 @@ Plus Jakarta Sans is the shared interface and heading family; Fira Code distingu
 
 Application Markdown uses the `document-body` role, with headings in the same sans family and tighter tracking. Menu section labels are small, bold, spaced uppercase; interface badges follow a similar compact label treatment.
 
-The public website uses `website-display` for its opening heading and `website-headline` for section headings. Its body has a line height of (1.6), supporting copy often uses (0.875rem), and technical blocks use (0.8rem) with generous line height. These sizes describe this surface, not the application’s global heading scale. Website prose is constrained to roughly (65–75ch) where the implementation provides a reading measure.
+The showcase uses `website-display` for the opening line and `website-headline` for section titles. Both share the tracking of Handbook article titles and use a heavier weight. At 44rem and below, the opening size changes to `clamp(2.5rem, 13.2vw, 4.6rem)`. Introductory copy fits within 48ch.
+
+Handbook articles use `handbook-title` and `handbook-body`, with paragraphs and lists limited to 70ch. Section headings step down to 1.55rem and 1.15rem. Code samples use 0.8rem Fira Code at 1.65 line height.
 
 ## Layout
 
 The application’s established layout tokens are a sidebar width of (16rem), content maximum of (72rem), and header height of (3.75rem). Its shared spacing steps are captured in the frontmatter.
 
-**Public website:** the container caps at (83.75rem) with fluid side margins. Desktop opening content and portal preview use a (39% / 57%) split with a (4%) gap. Capability and setup sections use equal columns; thin separators organize the page. At (800px) and below, major sections stack in source order. At (620px) and below, navigation wraps onto a second header row and screenshot labels omit their icons. At (360px) and below, the repository → sync → portal workflow stacks vertically with downward arrows. Technical blocks scroll horizontally when needed. These are website-specific compositions.
+**Showcase.** The page takes 90% of the viewport up to 81rem. Opening copy and illustration occupy 46% and 52% with a 2% gap. The product tour pairs a 26% selector column with a 69% screenshot. Later sections split 44% and 50% with a 6% gap. Those later sections stack at 62rem. At 44rem the book moves below the opening copy and four horizontal choices sit above the screenshot. At 23rem header and action gaps shrink to 0.5rem.
+
+**Handbook.** The page takes 94% of the viewport up to 92rem. A 15rem topic list and 12rem outline flank a reading column capped at 52rem. The directory uses the space beside the topic list for groups of links. At 75rem the outline becomes an inline disclosure and topics narrow to 13rem. At 60rem topics also collapse and the page takes 90% of the viewport. At 43rem the example follows its explanation in reading order, replacing the desktop 1:2 split.
 
 ## Elevation & Depth
 
@@ -158,14 +166,15 @@ Controls use the established field radius, selector items use the selector radiu
 
 ## Components
 
-- **Primary and secondary actions:** small corners, compact semibold labels; primary actions pair theme-sensitive amber with its content color. Website secondary actions use an outline and a subtle tonal hover. Keyboard focus is an amber outline.
-- **Theme control:** a compact icon button cycles system → light → dark → system. Both surfaces use `lekton-theme` in local storage; system mode clears the saved override and follows the OS preference. The website switches its embedded preview together with the page.
-- **Navigation:** website links use plain text and amber hover; locale links remain ordinary URLs. Application menu items use compact padding and an amber-tinted active background, with `aria-current="page"` identifying selection.
-- **Fields:** application inputs, textareas, and selects retain the shared sans family and short border/shadow transitions. Native radio groups select a screenshot and a demo account on the website.
-- **Chips and badges:** the website’s CLI chip has a tonal surface, outline, and mono label. Application badges retain their compact uppercase typography and semantic variants.
-- **Containers:** the website portal frame is outlined; its production note is a quiet tonal group. Application cards retain their existing hover depth.
-- **Technical blocks:** website code has a mono language header, optional copy action, visible status feedback, and scrollable content. Long commands wrap on small screens.
-- **Disclosure rows:** native `details` and `summary` reveal capability or sync content; a small chevron rotates on expansion. Content remains accessible without JavaScript. Website transitions are disabled for reduced motion.
+- **Showcase actions.** The amber “Explore the product” link uses the field radius, a downward SVG arrow and a brighter hover. “Get started” uses a text link with a forward arrow and an underline on hover. Links and buttons show a 2px amber focus outline with a 3px offset.
+- **Theme control:** a compact icon button cycles system → light → dark → system. Both surfaces use `lekton-theme` in local storage; system mode clears the saved override and follows the OS preference. The website switches the gallery screenshots with the page theme.
+- **Navigation:** the public header links to Documentation and GitHub. Handbook topics and the page outline use an amber left rule for the current link. The current guide also has a tonal background. Application menu items use compact padding and an amber-tinted active background, with `aria-current="page"` identifying selection.
+- **Fields:** application inputs, textareas, and selects retain the shared sans family and short border/shadow transitions. The Handbook search field sits in a bordered dialog with a status line and links to matching sections. Ctrl or Command plus K opens it. An unavailable index leaves the topic links accessible.
+- **Chips and badges:** Application badges retain their compact uppercase typography and semantic variants.
+- **Containers:** the product tour frames each screenshot with a thin border and box radius. The five-step payments example uses a lightly tinted panel with an amber rule above the selected step. Application cards retain their existing hover depth.
+- **Product tour and walkthrough.** Native radio groups pair each label with its screenshot or scene. Keep the selected label amber and show keyboard focus on its visible text. The gallery can open a larger view in a dialog.
+- **Handbook examples.** A filename or language and a Copy button sit above the code. Long standalone blocks scroll horizontally. Split examples wrap code alongside the explanation.
+- **Static reading.** Topic groups use native disclosures. Article links, guide pagination and the tour choices work without scripts. The showcase scrolls smoothly unless reduced motion is requested. The Handbook uses immediate scrolling.
 
 ## Do's and Don'ts
 
@@ -174,7 +183,7 @@ Controls use the established field radius, selector items use the selector radiu
 - **Do** inherit default theme tokens from `style/tailwind.css` and regenerate the website theme at build time.
 - **Do** use the same Plus Jakarta Sans and Fira Code font stacks across application and public website.
 - **Do** retain visible keyboard focus, responsive reading order, and reduced-motion support on the website.
-- **Do** distinguish the portal screenshots and simulated MCP responses from the running application.
+- **Do** distinguish the portal screenshots and illustrative payments workflow from the running application.
 
 ### Don't:
 

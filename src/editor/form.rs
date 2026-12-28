@@ -14,11 +14,12 @@ pub struct FieldErrors {
     pub slug: Option<String>,
     pub title: Option<String>,
     pub access_level: Option<String>,
+    pub parent: Option<String>,
 }
 
 impl FieldErrors {
     pub fn is_empty(&self) -> bool {
-        self.slug.is_none() && self.title.is_none() && self.access_level.is_none()
+        self.first_invalid_id().is_none()
     }
 
     /// The first invalid field in form order, to move focus to.
@@ -27,6 +28,7 @@ impl FieldErrors {
             (SLUG_ID, &self.slug),
             (TITLE_ID, &self.title),
             (ACCESS_LEVEL_ID, &self.access_level),
+            (PARENT_ID, &self.parent),
         ]
         .into_iter()
         .find(|(_, error)| error.is_some())
@@ -55,6 +57,8 @@ pub fn validate(fields: &EditorFields) -> FieldErrors {
             .trim()
             .is_empty()
             .then(|| "Choose who can read this page.".into()),
+        // Needs the navigation: see `parent_error`.
+        parent: None,
     }
 }
 

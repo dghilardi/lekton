@@ -10,7 +10,17 @@ All notable changes to this project will be documented in this file.
 
 - `rag-bench` can measure retrieval as readers with different access levels, on pages and PDF or text attachments, and for the MCP search tool as well as for chat. Questions without an answer are scored apart. `--baseline` compares a run with an earlier one, and CI does so on a public set of 81 questions in English and Italian.
 
+- The Schema Registry has a search field that filters the schemas by name while typing.
+
 ### Changed
+
+- The Audit Log shows users by name and email in place of their internal ID, also in past events, and can be searched by email. The ID remains for accounts that no longer exist.
+
+- The page of a schema lists its versions from the newest. The row of badges that repeated the version selector is gone.
+
+- **Parent** in the editor and in the document upload form is a text field that suggests pages by title or path, in place of a list of every page. A path that does not exist is refused before saving.
+
+- **Nav Ordering** opens with the main sections only: each one opens to show what is inside it. **Save Order** stays in view at the bottom.
 
 - **Index Management** asks before a full re-index starts.
 
@@ -29,6 +39,8 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - The usage credits, budgets and limits count the reasoning tokens of Vertex AI models, which Google bills as output. Before, they were left out, so models that reason looked cheaper than they are.
+
+- A field with an error that is off screen is no longer hidden under the page header when a refused save moves to it.
 
 - Badges and the table headers of a page keep upper and lower case as written. Before, they were all in capitals, so token scopes that differ only by case looked the same, and `basePath` read as "BASEPATH".
 

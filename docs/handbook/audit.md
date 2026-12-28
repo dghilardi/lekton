@@ -3,11 +3,13 @@
 Open **Audit Log** in the account menu as a Super Admin or global Auditor.
 The timeline shows role changes, user access assignments, access level
 operations, feedback, source metadata and credential changes in UTC. Search
-by exact actor ID, target user ID or request ID. Select **Sources** to see
+by the email or exact ID of the actor or target user, or by exact request ID.
+Users are shown by their current name and email; the ID is shown when the
+account no longer exists. Select **Sources** to see
 metadata saves and deletions, and tokens allowed or no longer allowed to
 publish a source, without exposing repository URLs or contacts.
 Select **Credentials** to see PAT and service token changes and refusals; the
-target user ID finds the PATs of one owner. Events never show token values,
+target user finds the PATs of one owner. Events never show token values,
 names or scopes.
 Select **Access levels** to search the catalog by exact level name.
 

@@ -6,8 +6,9 @@ use crate::db::audit_repository::{
 };
 use crate::db::auth_models::UserAccess;
 use crate::db::role_repository::Assignments;
-use crate::server::audit::list_audit;
+use crate::server::audit::{list_audit, AuditLog};
 use leptos::prelude::*;
+use std::collections::HashMap;
 
 fn grants(title: &'static str, data: Assignments) -> impl IntoView {
     view! {
@@ -149,7 +150,12 @@ fn archived_names(details: &AuditDetails) -> Option<(Vec<String>, usize)> {
     (!names.is_empty()).then_some((names, others))
 }
 
-fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoView {
+fn entry(
+    event: AuditRecord,
+    people: &HashMap<String, String>,
+    inspect: impl Fn(String) + 'static,
+) -> impl IntoView {
+    let person = |id: String| people.get(&id).cloned().unwrap_or(id);
     let (outcome, badge) = match event.outcome {
         Outcome::Denied => ("Denied", "badge-error"),
         Outcome::Rejected => ("Rejected", "badge-error"),
@@ -165,7 +171,7 @@ fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoVie
             change,
         } => (
             "Role assignment",
-            format!("User {target_user_id}"),
+            format!("User {}", person(target_user_id)),
             change.map(|c| {
                 view! {
                     {grants("Before", c.before)}
@@ -179,7 +185,7 @@ fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoVie
             change,
         } => (
             "User access",
-            format!("User {target_user_id}"),
+            format!("User {}", person(target_user_id)),
             change.map(|c| {
                 view! {
                     {access("Before", c.before)}
@@ -238,7 +244,7 @@ fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoVie
                 None => format!("{kind} · no ID recorded"),
             };
             let target = match target_user_id {
-                Some(owner) => format!("{target} · Owner {owner}"),
+                Some(owner) => format!("{target} · Owner {}", person(owner)),
                 None => target,
             };
             (
@@ -306,6 +312,8 @@ fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoVie
         }
     };
     let id = event.request_id.clone();
+    let actor_id = event.actor_id.clone();
+    let actor = person(event.actor_id);
     view! {
         <li class="py-4 space-y-2 text-sm min-w-0">
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -317,8 +325,8 @@ fn entry(event: AuditRecord, inspect: impl Fn(String) + 'static) -> impl IntoVie
                 <span class="uppercase text-xs">{event.channel}</span>
             </div>
             <div class="grid sm:grid-cols-2 gap-2">
-                <p class="break-all">"Actor "{event.actor_id}</p>
-                <p class="break-all">{target}</p>
+                <p class="wrap-anywhere" title=actor_id>"Actor "{actor}</p>
+                <p class="wrap-anywhere">{target}</p>
             </div>
             <button type="button" class="link link-primary break-all text-left text-xs"
                 on:click=move |_| inspect(id.clone())>"Request "{event.request_id}</button>
@@ -427,11 +435,11 @@ pub fn AuditHistory() -> impl IntoView {
                     ev.prevent_default();
                     apply(filters.with_untracked(|f| f.kind));
                 }>
-                <label class="grid gap-1 min-w-0 text-sm">"Actor ID"
+                <label class="grid gap-1 min-w-0 text-sm">"Actor (email or ID)"
                     <input class="input input-sm w-full" bind:value=actor />
                 </label>
                 <label class="grid gap-1 min-w-0 text-sm">
-                    {move || if kind() == Some(AuditKind::Catalog) { "Level name" } else { "Target user ID" }}
+                    {move || if kind() == Some(AuditKind::Catalog) { "Level name" } else { "Target user (email or ID)" }}
                     <input class="input input-sm w-full" bind:value=target
                         disabled=move || matches!(kind(), Some(AuditKind::Feedback | AuditKind::Source | AuditKind::Publication)) />
                 </label>
@@ -450,13 +458,14 @@ pub fn AuditHistory() -> impl IntoView {
                     <p role="alert">"Could not load the audit log. Check your access and search again."</p>
                 }.into_any(),
                 Ok(data) => {
+                    let AuditLog { page: data, people } = data;
                     let next = data.next;
                     let last = next.is_none();
                     view! {
                         <div class="min-w-0">
                             {data.events.is_empty().then(|| view! { <p role="status">"No matching audit events."</p> })}
                             <ol aria-label="Audit events" class="divide-y divide-base-300">
-                                {data.events.into_iter().map(|event| entry(event, inspect)).collect_view()}
+                                {data.events.into_iter().map(|event| entry(event, &people, inspect)).collect_view()}
                             </ol>
                             <nav aria-label="Audit pages" class="flex items-center justify-between gap-2 pt-3">
                                 <button class="btn btn-sm" disabled=move || cursors.with(Vec::is_empty)
@@ -498,6 +507,7 @@ mod tests {
                 outcome,
                 details,
             },
+            &HashMap::from([("alice".into(), "Alice Doe (alice@example.com)".into())]),
             |_| {},
         )
         .to_html()
@@ -657,7 +667,8 @@ mod tests {
         );
         for text in [
             "Deactivate token",
-            "Personal token tok-7 · Owner alice",
+            "Personal token tok-7 · Owner Alice Doe (alice@example.com)",
+            "Actor <!>admin",
             "Applied",
         ] {
             assert!(html.contains(text), "{html}");

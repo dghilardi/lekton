@@ -12,18 +12,27 @@ fn holds(item: &NavItem, slug: &str) -> bool {
     item.slug == slug || item.children.iter().any(|child| holds(child, slug))
 }
 
+/// The entries from the top of the tree down to a page's own. For a page the
+/// tree leaves out, such as a hidden one, down to its closest listed folder.
+pub(crate) fn nav_path<'a>(items: &'a [NavItem], mut slug: &str) -> Vec<&'a NavItem> {
+    while !items.iter().any(|item| holds(item, slug)) {
+        let Some((folder, _)) = slug.rsplit_once('/') else {
+            return vec![];
+        };
+        slug = folder;
+    }
+    let next = |items: &'a [NavItem]| items.iter().find(|item| holds(item, slug));
+    std::iter::successors(next(items), |item| next(&item.children)).collect()
+}
+
 /// Index of the top-level section whose pages the sidebar lists: the one that
-/// holds the page in the tree, whatever its URL says. A page the tree leaves
-/// out, such as a hidden one, counts as part of its closest listed folder.
-/// `None` for a page with no section around it, or unknown.
-fn section_of(items: &[NavItem], mut slug: &str) -> Option<usize> {
-    let index = loop {
-        match items.iter().position(|item| holds(item, slug)) {
-            Some(index) => break index,
-            None => slug = slug.rsplit_once('/')?.0,
-        }
-    };
-    (!items[index].children.is_empty()).then_some(index)
+/// holds the page in the tree, whatever its URL says. `None` for a page with no
+/// section around it, or unknown.
+fn section_of(items: &[NavItem], slug: &str) -> Option<usize> {
+    let section = *nav_path(items, slug).first()?;
+    items
+        .iter()
+        .position(|item| !item.children.is_empty() && item.slug == section.slug)
 }
 
 /// Opens the groups around the current page's entry and brings it into view,
@@ -39,13 +48,19 @@ fn reveal_current_page() {
     while let Ok(Some(group)) = entry.closest("details:not([open])") {
         let _ = group.set_attribute("open", "");
     }
+    keep_in_view(&sidebar, &entry);
+}
+
+/// Scrolls `list`, and nothing around it, when `entry` is out of its view.
+#[cfg(feature = "hydrate")]
+pub(crate) fn keep_in_view(list: &web_sys::Element, entry: &web_sys::Element) {
     let (frame, row) = (
-        sidebar.get_bounding_client_rect(),
+        list.get_bounding_client_rect(),
         entry.get_bounding_client_rect(),
     );
     if row.top() < frame.top() || row.bottom() > frame.bottom() {
         let offset = row.top() - frame.top() - frame.height() / 2.0;
-        sidebar.set_scroll_top(sidebar.scroll_top() + offset as i32);
+        list.set_scroll_top(list.scroll_top() + offset as i32);
     }
 }
 
@@ -214,9 +229,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_sidebar_section_comes_from_the_tree_not_from_the_url() {
-        let items = [
+    fn tree() -> Vec<NavItem> {
+        vec![
             item(
                 "guides",
                 vec![item(
@@ -226,7 +240,12 @@ mod tests {
             ),
             item("specs", vec![item("guides/setup/protocol", vec![])]),
             item("faq", vec![]),
-        ];
+        ]
+    }
+
+    #[test]
+    fn the_sidebar_section_comes_from_the_tree_not_from_the_url() {
+        let items = tree();
         assert_eq!(section_of(&items, "guides"), Some(0));
         assert_eq!(section_of(&items, "guides/setup/linux"), Some(0));
         // Filed under Specs, with the address of a guide.
@@ -236,5 +255,26 @@ mod tests {
         assert_eq!(section_of(&items, "faq"), None);
         assert_eq!(section_of(&items, "nowhere/page"), None);
         assert_eq!(section_of(&items, ""), None);
+    }
+
+    #[test]
+    fn a_page_path_follows_the_tree_not_the_url() {
+        let items = tree();
+        let path = |slug| -> Vec<_> {
+            nav_path(&items, slug)
+                .iter()
+                .map(|entry| entry.slug.as_str())
+                .collect()
+        };
+        assert_eq!(
+            path("guides/setup/linux"),
+            ["guides", "guides/setup", "guides/setup/linux"]
+        );
+        assert_eq!(
+            path("guides/setup/protocol"),
+            ["specs", "guides/setup/protocol"]
+        );
+        assert_eq!(path("guides/setup/hidden/page"), ["guides", "guides/setup"]);
+        assert!(path("nowhere/page").is_empty());
     }
 }

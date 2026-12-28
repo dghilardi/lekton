@@ -41,18 +41,75 @@ test.describe('Section landing pages', () => {
     await expect(page.getByText('Section body.')).toBeVisible();
   });
 
-  test('a section without an index lists its pages under a heading, with no edit date', async ({ page, request }) => {
-    // Listings skip hidden pages; an internal one stays out of anonymous menus.
-    await ingest(request, 'api-docs/e2e-listing/first/page', 'Listed Page', null, { accessLevel: 'internal', isHidden: false });
+  test('a section without a page of its own lists what the sidebar does', async ({ page, request }) => {
+    // Listings skip hidden pages; internal ones stay out of anonymous menus.
+    const listed = { accessLevel: 'internal', isHidden: false };
+    await ingest(request, 'api-docs/e2e-listing/first/page', 'Listed Page', null, listed);
+    await ingest(request, 'api-docs/e2e-listing/second', 'Second Page', 'api-docs/e2e-listing', listed);
     expect((await page.request.post('/api/auth/login', { data: { username: 'admin', password: 'admin' } })).ok()).toBeTruthy();
 
-    await page.goto('/docs/api-docs/e2e-listing');
-    await expect(page.getByRole('heading', { level: 1, name: 'E2e Listing' })).toBeVisible();
-    await expect(page.getByText('1 page in this section.')).toBeVisible();
-    await expect(page.locator('main').getByRole('link', { name: /First/ })).toHaveAttribute('href', '/docs/api-docs/e2e-listing/first');
-    await expect(page.getByText('Last updated')).toHaveCount(0);
-    // Cards, not a bulleted list: the prose list styles must not reach them.
-    await expect(page.locator('main ul', { has: page.getByRole('link', { name: /First/ }) })).toHaveCSS('list-style-type', 'none');
+    const response = await page.goto('/docs/api-docs/e2e-listing');
+    expect(response?.status()).toBe(200);
+    await expect(page).toHaveTitle('E2e Listing · Docs · Lekton');
+    const main = page.locator('main');
+    await expect(main.getByRole('heading', { level: 1, name: 'E2e Listing' })).toHaveCSS('font-size', '30px');
+    await expect(main.getByText('1 section, 1 page', { exact: true })).toBeVisible();
+    await expect(main.getByRole('link').filter({ has: page.getByRole('heading') })).toHaveText([/Page\s*Second Page/, /Section\s*First/]);
+    await expect(main.getByRole('link', { name: /First/ })).toHaveAttribute('href', '/docs/api-docs/e2e-listing/first');
+    // There is no page to date or to edit.
+    await expect(main.getByText('Last updated')).toHaveCount(0);
+    await expect(main.getByRole('link', { name: 'Edit' })).toHaveCount(0);
+
+    await main.getByRole('link', { name: /First/ }).click();
+    await expect(main.getByRole('heading', { level: 1, name: 'First' })).toBeVisible();
+    await expect(page).toHaveTitle('First · Docs · Lekton');
+  });
+
+  test('a section whose own page is restricted is listed without its title', async ({ page, request }) => {
+    await ingest(request, 'api-docs/e2e-restricted', 'Secret Project', null, { accessLevel: 'internal', isHidden: false });
+    await ingest(request, 'api-docs/e2e-restricted/open', 'Open Page', null, { accessLevel: 'loggeduser', isHidden: false });
+    expect((await page.request.post('/api/auth/login', { data: { username: 'demo', password: 'demo' } })).ok()).toBeTruthy();
+
+    await page.goto('/docs/api-docs/e2e-restricted');
+    await expect(page.locator('main').getByRole('heading')).toHaveText(['E2e Restricted', 'Open Page']);
+    expect(await page.content()).not.toContain('Secret Project');
+  });
+});
+
+test.describe('Breadcrumb', () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  test('it names the folders the sidebar files the page in', async ({ page, request }) => {
+    const listed = { accessLevel: 'internal', isHidden: false };
+    await ingest(request, 'architecture-overview/e2e-filed-elsewhere', 'Filed Elsewhere', 'api-docs', listed);
+    await ingest(request, 'api-docs/e2e-crumbs/hidden', 'Not in the Menu');
+    await ingest(request, 'api-docs/e2e-crumbs/listed', 'Listed', null, listed);
+    expect((await page.request.post('/api/auth/login', { data: { username: 'admin', password: 'admin' } })).ok()).toBeTruthy();
+    const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' });
+
+    await page.goto('/docs/architecture-overview/e2e-filed-elsewhere');
+    await expect(crumbs.getByRole('listitem')).toHaveText(['Home', 'API Documentation', 'Filed Elsewhere']);
+    await expect(crumbs.locator('[aria-current="page"]')).toHaveText('Filed Elsewhere');
+    await expect(crumbs.getByRole('link', { name: 'Home' })).toHaveAttribute('href', '/');
+
+    // A page left out of the menus belongs to its closest listed folder.
+    await page.goto('/docs/api-docs/e2e-crumbs/hidden');
+    await expect(crumbs.getByRole('listitem')).toHaveText(['Home', 'API Documentation', 'E2e Crumbs', 'Not in the Menu']);
+    await crumbs.getByRole('link', { name: 'E2e Crumbs' }).click();
+    await expect(page.locator('main').getByRole('heading', { level: 1, name: 'E2e Crumbs' })).toBeVisible();
+  });
+
+  test('long titles wrap instead of being cut, and a phone leaves them to the heading', async ({ page, request }) => {
+    const title = 'How to move a service from the old cluster to the new one without stopping it for the people who use it';
+    await ingest(request, 'e2e-long-title', title);
+    const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' });
+    for (const [width, visible] of [[700, true], [390, false]] as const) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto('/docs/e2e-long-title');
+      await expect(crumbs.getByRole('link', { name: 'Home' })).toBeVisible();
+      await expect(crumbs.getByText(title)).toBeVisible({ visible });
+      expect(await crumbs.evaluate(nav => nav.scrollWidth - nav.clientWidth)).toBe(0);
+    }
   });
 });
 

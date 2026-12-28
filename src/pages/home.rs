@@ -105,6 +105,8 @@ pub fn HomePage() -> impl IntoView {
     };
 
     view! {
+        // Not left to the default: a page visited before can still cover it.
+        <leptos_meta::Title text=crate::components::PORTAL_TITLE />
         <Suspense fallback=loading>
             {move || home_page.get().map(|page| match page {
                 Ok(Some(html)) => view! {

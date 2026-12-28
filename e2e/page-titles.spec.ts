@@ -34,6 +34,23 @@ test.describe('page titles', () => {
     }
   });
 
+  test('the title follows the reader from page to page', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/docs/getting-started');
+    await page.getByRole('navigation', { name: 'Section navigation' }).getByRole('link', { name: 'Architecture Overview' }).click();
+    await expect(page).toHaveTitle('Architecture Overview · Docs · Lekton');
+    await page.goBack();
+    await expect(page).toHaveTitle('Getting Started · Docs · Lekton');
+    await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Home' }).click();
+    await expect(page).toHaveTitle('Lekton — Internal Developer Portal');
+
+    await page.goto('/admin/tokens');
+    await page.getByRole('link', { name: 'Users', exact: true }).click();
+    await expect(page).toHaveTitle('User Management · Admin · Lekton');
+    await page.getByRole('link', { name: 'Lekton home' }).click();
+    await expect(page).toHaveTitle('Lekton — Internal Developer Portal');
+  });
+
   test('an existing editor page has its title in SSR and after hydration', async ({ page }, info) => {
     // Ingested fixtures are managed pages and intentionally cannot be edited.
     // Create a hand-authored page through the UI (server-function URLs are hashed).

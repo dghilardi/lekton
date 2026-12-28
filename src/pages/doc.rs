@@ -1,9 +1,9 @@
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::app::get_doc_html;
+use crate::app::{get_doc_html, NavItem};
 use crate::auth::refresh_client::with_auth_retry;
-use crate::components::MarkdownContent;
+use crate::components::{nav_path, pinned_doc_href, use_navigation, MarkdownContent};
 use crate::rendering::markdown::TocHeading;
 use crate::server::document_upload::archive_document;
 
@@ -102,56 +102,92 @@ pub struct DocPageData {
     pub latest_release: Option<String>,
 }
 
-/// Breadcrumbs component to show document hierarchy based on slug.
+/// Where a page sits, by the titles and the folders of the sidebar: its URL can
+/// say otherwise.
 #[component]
-fn Breadcrumbs(slug: String) -> impl IntoView {
-    let parts: Vec<&str> = slug.split('/').collect();
-
-    let breadcrumb_items: Vec<_> = parts
-        .iter()
-        .enumerate()
-        .map(|(idx, part)| {
-            let is_last = idx == parts.len() - 1;
-            let path = parts[..=idx].join("/");
-            let label = part
-                .split('-')
-                .map(|word| {
-                    let mut c = word.chars();
-                    match c.next() {
-                        None => String::new(),
-                        Some(first) => first.to_uppercase().collect::<String>() + c.as_str(),
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-
-            (path, label, is_last)
-        })
-        .collect();
-
+fn Breadcrumbs(
+    navigation: Resource<Result<Vec<NavItem>, ServerFnError>>,
+    slug: String,
+    title: String,
+) -> impl IntoView {
+    let folders = move || {
+        let items = navigation.get().and_then(Result::ok).unwrap_or_default();
+        nav_path(&items, &slug)
+            .into_iter()
+            .filter(|folder| folder.slug != slug)
+            .map(|folder| {
+                let href = pinned_doc_href(&format!("/docs/{}", folder.slug));
+                view! { <li><a href=href class="hover:underline">{folder.title.clone()}</a></li> }
+            })
+            .collect::<Vec<_>>()
+    };
     view! {
-        <div class="breadcrumbs text-sm">
-            <ul>
-                <li>
-                    <a href="/" class="hover:underline">"Docs"</a>
-                </li>
-                {breadcrumb_items.into_iter().map(|(path, label, is_last)| {
-                    if is_last {
-                        view! {
-                            <li>{label}</li>
-                        }.into_any()
+        <nav aria-label="Breadcrumb" class="breadcrumbs text-sm">
+            <ol class="flex-wrap whitespace-normal wrap-anywhere">
+                <li><a href="/" class="hover:underline">"Home"</a></li>
+                {folders}
+                // On a phone the heading right below says it.
+                <li aria-current="page" class="max-sm:hidden">{title}</li>
+            </ol>
+        </nav>
+    }
+}
+
+/// "3 sections, 12 pages": what a section holds, one level down.
+fn section_contents(entries: &[NavItem]) -> String {
+    let sections = entries.iter().filter(|e| !e.children.is_empty()).count();
+    [(sections, "section"), (entries.len() - sections, "page")]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, kind)| format!("{count} {kind}{}", if count == 1 { "" } else { "s" }))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Stands in for the page a section does not have: its entries, as the sidebar
+/// lists them.
+#[component]
+fn SectionPage(
+    navigation: Resource<Result<Vec<NavItem>, ServerFnError>>,
+    section: NavItem,
+) -> impl IntoView {
+    view! {
+        <div class="max-w-4xl">
+            <div class="flex items-center justify-between gap-4 mb-5">
+                <Breadcrumbs navigation slug=section.slug title=section.title.clone() />
+                <CopyLinkButton label="Copy page link" icon=LINK_ICON text=Callback::new(|()| page_url()) />
+            </div>
+            <header class="border-b border-base-200 pb-4 mb-6">
+                <h1 class="text-3xl font-bold mb-2 wrap-anywhere">{section.title}</h1>
+                <p class="text-sm text-base-content/70">{section_contents(&section.children)}</p>
+            </header>
+            <ul class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" role="list">
+                {section.children.into_iter().map(|entry| {
+                    let href = format!("/docs/{}", entry.slug);
+                    let (kind, icon) = if entry.children.is_empty() {
+                        ("Page", "M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z")
                     } else {
-                        let href = format!("/docs/{}", path);
-                        view! {
-                            <li>
-                                <a
-                                    href=move || crate::components::pinned_doc_href(&href)
-                                    class="hover:underline"
-                                >
-                                    {label}
-                                </a>
-                            </li>
-                        }.into_any()
+                        ("Section", "M3 7a2 2 0 012-2h4l2 2h6a2 2 0 012 2v7a2 2 0 01-2 2H5a2 2 0 01-2-2V7z")
+                    };
+                    view! {
+                        <li>
+                            <a
+                                href=move || pinned_doc_href(&href)
+                                class="group card h-full bg-base-100 shadow-sm border border-base-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-primary/30"
+                            >
+                                <div class="card-body flex-row items-start gap-3 p-5">
+                                    <div class="mt-0.5 rounded-lg bg-primary/10 p-2 text-primary" aria-hidden="true">
+                                        <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d=icon></path>
+                                        </svg>
+                                    </div>
+                                    <div class="min-w-0">
+                                        <p class="text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-base-content/70">{kind}</p>
+                                        <h2 class="mt-1 text-lg font-semibold leading-snug wrap-anywhere transition-colors group-hover:text-primary">{entry.title}</h2>
+                                    </div>
+                                </div>
+                            </a>
+                        </li>
                     }
                 }).collect::<Vec<_>>()}
             </ul>
@@ -159,38 +195,81 @@ fn Breadcrumbs(slug: String) -> impl IntoView {
     }
 }
 
-/// Table of Contents component for document navigation.
+/// Index of the heading being read: the last one that has scrolled up to the
+/// top of the page. `None` above the first.
+#[cfg(feature = "hydrate")]
+fn heading_in_view(ids: &[String]) -> Option<usize> {
+    // Just below where a link to a heading brings it.
+    const READING_LINE: f64 = 120.0;
+    let page = document().document_element()?;
+    let below = page.scroll_height() - page.client_height() - page.scroll_top();
+    // The last sections can be too short to ever reach the top.
+    let read = if page.scroll_top() > 0 && below <= 1 {
+        ids.len()
+    } else {
+        ids.partition_point(|id| {
+            document()
+                .get_element_by_id(id)
+                .is_some_and(|h| h.get_bounding_client_rect().top() < READING_LINE)
+        })
+    };
+    read.checked_sub(1)
+}
+
+/// Links to a page's headings, marking the one being read.
 #[component]
 fn TableOfContents(headings: Vec<TocHeading>) -> impl IntoView {
     if headings.is_empty() {
-        return view! {
-            <div></div>
-        }
-        .into_any();
+        return ().into_any();
+    }
+    let current = RwSignal::new(None::<usize>);
+    let list = NodeRef::<leptos::html::Nav>::new();
+    #[cfg(feature = "hydrate")]
+    {
+        let ids: Vec<_> = headings.iter().map(|h| h.id.clone()).collect();
+        let update = move || {
+            let index = heading_in_view(&ids);
+            if index == current.get_untracked() {
+                return;
+            }
+            current.set(index);
+            if let (Some(list), Some(index)) = (list.get_untracked(), index) {
+                if let Ok(Some(entry)) =
+                    list.query_selector(&format!("li:nth-child({})", index + 1))
+                {
+                    crate::components::keep_in_view(&list, &entry);
+                }
+            }
+        };
+        let on_scroll = window_event_listener(leptos::ev::scroll, {
+            let update = update.clone();
+            move |_| update()
+        });
+        Effect::new(move |_| update());
+        on_cleanup(move || on_scroll.remove());
     }
 
     view! {
-        <nav class="sticky top-20 hidden xl:block w-64 ml-8">
+        <nav
+            node_ref=list
+            aria-label="On this page"
+            class="sticky top-20 hidden xl:block w-64 ml-8 max-h-[calc(100vh-6rem)] overflow-y-auto"
+        >
             <div class="text-sm font-semibold mb-4">"On This Page"</div>
-            <ul class="space-y-2 text-sm">
-                {headings.into_iter().map(|heading| {
-                    let indent_class = if heading.level == 3 {
-                        "ml-4"
-                    } else {
-                        ""
-                    };
-                    let href = format!("#{}", heading.id);
-
-                    view! {
-                        <li class=indent_class>
-                            <a
-                                href=href
-                                class="text-base-content/70 hover:text-primary transition-colors"
-                            >
-                                {heading.text}
-                            </a>
-                        </li>
-                    }
+            <ul class="border-l border-base-300 text-sm">
+                {headings.into_iter().enumerate().map(|(index, heading)| view! {
+                    <li>
+                        <a
+                            href=format!("#{}", heading.id)
+                            aria-current=move || (current.get() == Some(index)).then_some("location")
+                            class=format!(
+                                "block -ml-px border-l-2 border-transparent py-1 pr-2 wrap-anywhere text-base-content/70 hover:text-primary transition-colors aria-[current]:border-primary aria-[current]:text-base-content {}",
+                                if heading.level == 3 { "pl-8" } else { "pl-4" },
+                            )
+                        >
+                            {heading.text}
+                        </a>
+                    </li>
                 }).collect::<Vec<_>>()}
             </ul>
         </nav>
@@ -292,31 +371,41 @@ pub fn DocPage() -> impl IntoView {
             .unwrap_or_default()
     };
 
+    // Each result keeps the slug it was read for: the URL changes first.
     let doc_resource = crate::components::reader_resource(
         move || (slug(), pins()),
-        |(slug, pins)| get_doc_html(slug, Some(pins)),
+        |(slug, pins)| async move {
+            get_doc_html(slug.clone(), Some(pins))
+                .await
+                .map(|page| (slug, page))
+        },
     );
 
+    let nav_tree = use_navigation();
+    // One `Title` for all the pages read here: leptos_meta 0.8 goes back to the
+    // first text of a title that is built again under a `Suspense`.
+    let tab_title = ArcRwSignal::new(String::new());
     let show_archive_confirm = RwSignal::new(false);
     let archiving = RwSignal::new(false);
     let archive_error = RwSignal::new(Option::<String>::None);
     let navigate = leptos_router::hooks::use_navigate();
 
     view! {
+        <leptos_meta::Title text={
+            let tab_title = tab_title.clone();
+            move || tab_title.get()
+        } />
         <Suspense fallback=move || view! {
             <div class="flex justify-center py-12">
                 <span class="loading loading-spinner loading-lg"></span>
             </div>
         }>
             {move || {
-                doc_resource.get().and_then(Result::ok).flatten().map(|data| view! {
-                    <leptos_meta::Title text=crate::components::page_title(&[&data.title, "Docs"]) />
-                })
-            }}
-            {move || {
+                let name_tab = |page: &str| tab_title.set(crate::components::page_title(&[page, "Docs"]));
+                name_tab("");
                 doc_resource.get().map(|result| match result {
-                    Ok(Some(data)) => {
-                        let current_slug = slug();
+                    Ok((current_slug, Some(data))) => {
+                        name_tab(&data.title);
                         let has_tags = !data.tags.is_empty();
                         let tags = data.tags.clone();
                         let current_user = use_context::<Signal<Option<crate::auth::models::AuthenticatedUser>>>();
@@ -408,7 +497,7 @@ pub fn DocPage() -> impl IntoView {
                                 <div class="flex-1 min-w-0 max-w-4xl">
                                     // Breadcrumb row + edit button — single meta strip
                                     <div class="flex items-center justify-between gap-4 mb-5">
-                                        <Breadcrumbs slug=current_slug.clone() />
+                                        <Breadcrumbs navigation=nav_tree slug=current_slug.clone() title=data.title.clone() />
                                         <crate::components::ReleaseSelector
                                             source_id=sel_source_id.clone()
                                             current_release=sel_current.clone()
@@ -495,27 +584,35 @@ pub fn DocPage() -> impl IntoView {
                                         </div>
                                     </div>
                                     {content}
-                                    // Generated section listings have no edit date.
-                                    <Show when={
-                                        let dated = !data.last_updated.is_empty();
-                                        move || dated
-                                    }>
-                                        <div class="divider mt-12"></div>
-                                        <div class="flex items-center gap-2 text-sm text-base-content/65 pb-4">
-                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                                    d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z">
-                                                </path>
-                                            </svg>
-                                            <span>"Last updated: " {data.last_updated.clone()}</span>
-                                        </div>
-                                    </Show>
+                                    <div class="divider mt-12"></div>
+                                    <div class="flex items-center gap-2 text-sm text-base-content/65 pb-4">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z">
+                                            </path>
+                                        </svg>
+                                        <span>"Last updated: " {data.last_updated}</span>
+                                    </div>
                                 </div>
                                 {toc}
                             </div>
                         }.into_any()
                     }
-                    Ok(None) => view! { <crate::pages::NotFoundState /> }.into_any(),
+                    // Nothing before the navigation: a not-found state built
+                    // meanwhile would leave its 404 on a section's page.
+                    Ok((slug, None)) => nav_tree.get().map(|items| match items {
+                        Ok(items) => match nav_path(&items, &slug).last() {
+                            Some(&section) if section.slug == slug && !section.children.is_empty() => {
+                                name_tab(&section.title);
+                                view! { <SectionPage navigation=nav_tree section=section.clone() /> }.into_any()
+                            }
+                            _ => {
+                                name_tab("Page not found");
+                                view! { <crate::pages::NotFoundState /> }.into_any()
+                            }
+                        },
+                        Err(e) => view! { <crate::components::ReaderErrorState error=e /> }.into_any(),
+                    }).into_any(),
                     Err(e) => {
                         view! {
                             <crate::components::ReaderErrorState error=e />
@@ -584,6 +681,26 @@ pub fn DocPage() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_section_counts_its_subsections_apart_from_its_pages() {
+        let entry = |children| NavItem {
+            slug: "entry".into(),
+            title: "Entry".into(),
+            parent_slug: None,
+            order: 0,
+            has_page: true,
+            children,
+        };
+        let page = || entry(vec![]);
+        let section = || entry(vec![page(), page()]);
+        assert_eq!(section_contents(&[page()]), "1 page");
+        assert_eq!(section_contents(&[section(), section()]), "2 sections");
+        assert_eq!(
+            section_contents(&[page(), section(), page()]),
+            "1 section, 2 pages"
+        );
+    }
 
     #[test]
     fn a_page_shows_its_title_unless_the_text_already_does() {

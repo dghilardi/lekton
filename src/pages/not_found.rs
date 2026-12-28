@@ -12,8 +12,8 @@ pub fn NotFound() -> impl IntoView {
 }
 
 /// The not-found state, with status 404 on server renders. Restricted pages
-/// read as missing too, so their existence does not leak; anonymous readers
-/// are offered sign-in, which returns them here.
+/// read as missing too, so their existence does not leak. Anonymous readers get
+/// sign-in first, which returns them here: it opens the links shared with them.
 #[component]
 pub fn NotFoundState() -> impl IntoView {
     #[cfg(feature = "ssr")]
@@ -28,15 +28,15 @@ pub fn NotFoundState() -> impl IntoView {
             kind=PageState::NotFound
             title="Page not found"
             message=move || if anonymous.get() {
-                "There is nothing at this address, or it is only visible after signing in."
+                "If you were sent this link, you may need to sign in to open it. Otherwise, check the address."
             } else {
                 "There is nothing at this address, or your account cannot see it."
             }
         >
-            <a href="/" class="btn btn-primary">"Go to home"</a>
             <Show when=move || anonymous.get()>
-                <a href=move || login_href.get() class="btn btn-ghost">"Sign in"</a>
+                <a href=move || login_href.get() class="btn btn-primary">"Sign in"</a>
             </Show>
+            <a href="/" class=move || if anonymous.get() { "btn btn-ghost" } else { "btn btn-primary" }>"Go to home"</a>
         </StatePanel>
     }
 }

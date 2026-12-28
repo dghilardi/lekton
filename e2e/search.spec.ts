@@ -71,7 +71,17 @@ test.describe('Search', () => {
     await expect(page.getByRole('status').filter({ hasText: /results? available/ })).toHaveText(/^(1 result|\d+ results) available$/);
   });
 
+  test('no results ask anonymous readers to sign in, and come back to the page', async ({ page }) => {
+    await page.goto('/docs/getting-started');
+    await openSearchModal(page);
+    await page.locator('input[placeholder*="Search"]').fill('zzqqxxnothing');
+    await expect(page.getByText('No pages match “zzqqxxnothing”.')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole('dialog').getByRole('link')).toHaveText('Sign in');
+    await expect(page.getByRole('dialog').getByRole('link')).toHaveAttribute('href', '/login?next=/docs/getting-started');
+  });
+
   test('no results explain what to try, without offering a disabled assistant', async ({ page }) => {
+    expect((await page.request.post('/api/auth/login', { data: { username: 'demo', password: 'demo' } })).ok()).toBeTruthy();
     await page.goto('/');
     await openSearchModal(page);
     await page.locator('input[placeholder*="Search"]').fill('zzqqxxnothing');

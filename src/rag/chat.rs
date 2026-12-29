@@ -25,9 +25,7 @@ use crate::rag::client::{bounded_step, format_llm_error};
 use crate::rag::hyde::HydeService;
 use crate::rag::provider::LlmProvider;
 use crate::rag::query_rewriter::QueryRewriter;
-use crate::rag::retrieval::{
-    preview_text, section_headings, RetrievalEngine, RetrievalMode, SearchText,
-};
+use crate::rag::retrieval::{preview_text, RetrievalEngine, RetrievalMode, SearchText};
 use crate::rag::vectorstore::{SearchFilter, SourceKind, VectorSearchResult};
 use crate::usage;
 use crate::usage::UsageKey;
@@ -1179,16 +1177,15 @@ fn build_source_references(
         let section_title = if is_attachment {
             result.source_page.map(|p| format!("p. {p}"))
         } else {
-            section_headings(&result.section_path, &result.section_anchor)
+            result
+                .section_path
                 .last()
                 .map(|heading| plain_text_line(heading))
                 .filter(|heading| !heading.is_empty())
         };
-        let section_anchor = if is_attachment || result.section_anchor.is_empty() {
-            None
-        } else {
-            Some(result.section_anchor.clone())
-        };
+        let section_anchor = Some(result.link_anchor())
+            .filter(|anchor| !is_attachment && !anchor.is_empty())
+            .map(str::to_string);
         sources.push(SourceReference {
             document_slug: result.document_slug.clone(),
             document_title: result.document_title.clone(),
@@ -1206,7 +1203,7 @@ fn build_source_references(
 }
 
 /// The source a retrieved chunk is listed under: attachments by (key, page),
-/// documents by (slug, section).
+/// documents by (slug, section or H3 in it).
 fn source_key(result: &VectorSearchResult) -> (String, String) {
     if result.source_kind == SourceKind::Attachment {
         (
@@ -1217,7 +1214,10 @@ fn source_key(result: &VectorSearchResult) -> (String, String) {
                 .unwrap_or_default(),
         )
     } else {
-        (result.document_slug.clone(), result.section_anchor.clone())
+        (
+            result.document_slug.clone(),
+            result.link_anchor().to_string(),
+        )
     }
 }
 
@@ -1593,19 +1593,36 @@ mod tests {
     }
 
     #[test]
-    fn a_source_is_named_after_the_section_it_links_to() {
-        // Two subsections of one section are one source, with its title.
-        let passage = |subsection: &str| VectorSearchResult {
+    fn a_source_is_the_h3_a_passage_is_in_or_else_its_section() {
+        let passage = |subsection: Option<&str>| VectorSearchResult {
             document_slug: "docs/deploy".into(),
-            section_path: vec!["Deploy".into(), "Environments".into(), subsection.into()],
+            section_path: ["Deploy", "Environments"]
+                .into_iter()
+                .chain(subsection)
+                .map(str::to_string)
+                .collect(),
             section_anchor: "environments".into(),
-            chunk_text: subsection.into(),
+            subsection_anchor: subsection.map(str::to_lowercase),
             ..Default::default()
         };
-        let sources = build_source_references(&[passage("Staging"), passage("Production")]);
-        assert_eq!(sources.len(), 1);
-        assert_eq!(sources[0].section_title.as_deref(), Some("Environments"));
-        assert_eq!(sources[0].section_anchor.as_deref(), Some("environments"));
+        let sources = build_source_references(&[
+            passage(Some("Staging")),
+            passage(None),
+            passage(Some("Production")),
+            passage(Some("Staging")),
+        ]);
+        let links: Vec<_> = sources
+            .iter()
+            .map(|s| (s.section_title.as_deref(), s.section_anchor.as_deref()))
+            .collect();
+        assert_eq!(
+            links,
+            [
+                (Some("Staging"), Some("staging")),
+                (Some("Environments"), Some("environments")),
+                (Some("Production"), Some("production")),
+            ]
+        );
     }
 
     #[test]

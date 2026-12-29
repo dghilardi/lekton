@@ -16,7 +16,6 @@ use crate::rag::embedding::{EmbedPurpose, EmbeddingService};
 use crate::rag::hybrid::LexicalSearch;
 use crate::rag::reranker::Reranker;
 use crate::rag::vectorstore::{SearchFilter, SourceKind, VectorSearchResult, VectorStore};
-use crate::rendering::markdown::heading_id;
 use crate::search::attachment_search::AttachmentSearchService;
 use crate::search::client::SearchService;
 use crate::usage::UsageKey;
@@ -705,18 +704,6 @@ fn take_with_guarantee(
     result
 }
 
-/// The headings down to the section with `anchor`, which is the one that a
-/// passage links to and is expanded to. Its own path can go on to an H3.
-pub(super) fn section_headings<'a>(path: &'a [String], anchor: &str) -> &'a [String] {
-    if anchor.is_empty() {
-        return &[];
-    }
-    let section = path
-        .iter()
-        .rposition(|heading| heading_id(&format!("# {heading}")) == anchor);
-    &path[..section.map_or(path.len(), |i| i + 1)]
-}
-
 /// The `(slug, anchor)` of the section a hit can be expanded to. Attachment
 /// passages have none.
 fn parent_section(hit: &VectorSearchResult) -> Option<(String, String)> {
@@ -749,7 +736,11 @@ fn merge_parent_sections(
                     .collect::<Vec<_>>(),
             );
             hit.chunk_index = first.chunk_index;
-            hit.section_path = section_headings(&first.section_path, &hit.section_anchor).to_vec();
+            hit.section_path = first.section_path.clone();
+            if first.subsection_anchor.is_some() {
+                hit.section_path.pop();
+            }
+            hit.subsection_anchor = None;
             hit.document_title = first.document_title.clone();
             Some(hit)
         })
@@ -1021,14 +1012,23 @@ mod tests {
     }
 
     #[test]
-    fn a_passage_in_an_h3_links_to_the_section_above() {
-        let path = ["Deploy", "3. Environments {#env}", "Staging"].map(String::from);
-        assert_eq!(section_headings(&path, "env"), &path[..2]);
-        assert_eq!(section_headings(&path[..2], "env"), &path[..2]);
-        // Before the first H1 or H2 there is no section to name.
-        assert!(section_headings(&path[2..], "").is_empty());
-        // Indexed before the anchors were the ids of the page.
-        assert_eq!(section_headings(&path[..2], "old-anchor"), &path[..2]);
+    fn a_passage_expanded_to_its_section_no_longer_points_to_an_h3() {
+        let passage = |subsection: &str| VectorSearchResult {
+            document_slug: "docs/deploy".into(),
+            section_path: vec!["Deploy".into(), "Example".into(), subsection.into()],
+            // The second section of the page with this heading.
+            section_anchor: "example-1".into(),
+            subsection_anchor: Some(subsection.to_lowercase()),
+            chunk_text: subsection.into(),
+            ..Default::default()
+        };
+        let section = vec![passage("Staging"), passage("Production")];
+        let key = ("docs/deploy".to_string(), "example-1".to_string());
+        let expanded =
+            merge_parent_sections(vec![passage("Production")], HashMap::from([(key, section)]));
+        assert_eq!(expanded[0].chunk_text, "Staging\n\nProduction");
+        assert_eq!(expanded[0].section_path, ["Deploy", "Example"]);
+        assert_eq!(expanded[0].link_anchor(), "example-1");
     }
 
     /// Returns the purpose and the length of each text as its vector.

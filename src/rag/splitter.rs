@@ -3,7 +3,7 @@ use super::splitter_blocks::{
 };
 use super::splitter_mermaid::split_mermaid_block;
 use super::splitter_sections::{
-    join_fragments, merge_small_sections, split_into_sections, subsections, MIN_SECTION_CHARS,
+    join_fragments, merge_small_sections, split_into_sections, MIN_SECTION_CHARS,
 };
 use super::splitter_table::split_table_block;
 use text_splitter::{ChunkConfig, MarkdownSplitter};
@@ -25,6 +25,8 @@ pub struct SplitChunk {
     /// (e.g. `"storage-layer"`, or `"_flux"` for `## Flux {#_flux}`), so
     /// `/docs/{slug}#{anchor}` lands on the section.
     pub section_anchor: String,
+    /// The page id of the H3 that holds most of the chunk, if any.
+    pub subsection_anchor: Option<String>,
     /// Byte offset of this chunk's start in the original document.
     pub byte_offset: usize,
     /// Character offset of this chunk's start in the original document.
@@ -69,8 +71,6 @@ pub fn split_document(
     let mut chunks: Vec<SplitChunk> = Vec::new();
 
     for section in sections {
-        let section_anchor = section.anchor.clone();
-
         let split_regular = |segment: &str, base_offset: usize| -> Vec<(usize, String)> {
             let raw = splitter
                 .chunk_indices(segment)
@@ -129,10 +129,10 @@ pub fn split_document(
             safe.extend(split_regular(&section.text[cursor..], cursor));
         }
 
-        let subsections = subsections(&section.text);
         for (rel_offset, text) in join_fragments(safe) {
             let range = rel_offset..rel_offset + text.len();
-            let subsection = subsections.iter().find(|(below, _)| {
+            let subsection = section.subsections.iter().find(|subsection| {
+                let below = &subsection.range;
                 let shared = below
                     .end
                     .min(range.end)
@@ -140,7 +140,7 @@ pub fn split_document(
                 shared * 2 > text.len()
             });
             let mut section_path = section.heading_path.clone();
-            section_path.extend(subsection.map(|(_, title)| title.clone()));
+            section_path.extend(subsection.map(|subsection| subsection.title.clone()));
             let abs_byte_offset = section.byte_offset + rel_offset;
             // Compute char_offset from two known-safe slices instead of
             // content[..abs_byte_offset]: merged sections add a '\n' separator
@@ -151,7 +151,8 @@ pub fn split_document(
             chunks.push(SplitChunk {
                 text,
                 section_path,
-                section_anchor: section_anchor.clone(),
+                section_anchor: section.anchor.clone(),
+                subsection_anchor: subsection.map(|subsection| subsection.anchor.clone()),
                 byte_offset: abs_byte_offset,
                 char_offset,
                 chunk_index: chunks.len() as u32,
@@ -370,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn a_passage_names_the_h3_it_is_in_and_links_to_the_section_above() {
+    fn a_passage_has_the_h3_it_is_in_and_the_section_above() {
         let content = format!(
             "# Deploy\n\n## Environments\n\n{}\n\n### Staging\n\n{}\n\n### Production\n\n{}\n\n\
              ```sh\n### not a heading\n```\n\n## Rollback\n\n{}",
@@ -381,19 +382,26 @@ mod tests {
         );
         let html = crate::rendering::markdown::render_markdown(&content);
         let chunks = split_document(&content, TOKENS, OVERLAP);
-        for (topic, path, anchor) in [
-            ("shared", vec!["Deploy", "Environments"], "environments"),
+        for (topic, path, anchor, h3) in [
+            (
+                "shared",
+                vec!["Deploy", "Environments"],
+                "environments",
+                None,
+            ),
             (
                 "staging",
                 vec!["Deploy", "Environments", "Staging"],
                 "environments",
+                Some("staging"),
             ),
             (
                 "production",
                 vec!["Deploy", "Environments", "Production"],
                 "environments",
+                Some("production"),
             ),
-            ("previous", vec!["Deploy", "Rollback"], "rollback"),
+            ("previous", vec!["Deploy", "Rollback"], "rollback", None),
         ] {
             let about = format!("The {topic} cluster");
             let mostly = |c: &&SplitChunk| {
@@ -404,29 +412,60 @@ mod tests {
             for chunk in found {
                 assert_eq!(chunk.section_path, path);
                 assert_eq!(chunk.section_anchor, anchor);
-                assert!(html.contains(&format!("id=\"{anchor}\"")));
+                assert_eq!(chunk.subsection_anchor.as_deref(), h3);
+                for id in [Some(anchor), h3].into_iter().flatten() {
+                    assert!(html.contains(&format!("id=\"{id}\"")));
+                }
             }
         }
     }
 
     #[test]
-    fn h3_headings_with_the_same_text_stay_in_their_own_section() {
+    fn headings_with_the_same_text_have_the_ids_of_the_page() {
+        // The short sections are merged, which moves the text after them.
         let content = format!(
-            "# API\n\n## Create\n\n### Example\n\n{}\n\n## Delete\n\n### Example\n\n{}",
+            "# API\n\n## Create\n\nPOST.\n\n### Example\n\n{}\n\n## Delete\n\n### Example\n\n{}\n\n\
+             ## Notes\n\n### Example\n\nShort.\n\n## Create\n\n### Example\n\n{}",
             long_text("create"),
             long_text("delete"),
+            long_text("second"),
         );
+        let html = crate::rendering::markdown::render_markdown(&content);
         let chunks = split_document(&content, TOKENS, OVERLAP);
-        for (topic, section, anchor) in [
-            ("create", "Create", "create"),
-            ("delete", "Delete", "delete"),
+        for (topic, section, anchor, h3) in [
+            ("create", "Create", "create", "example"),
+            ("delete", "Delete", "delete", "example-1"),
+            ("second", "Create", "create-1", "example-3"),
         ] {
             let about = format!("The {topic} cluster");
             for chunk in chunks.iter().filter(|c| c.text.contains(&about)) {
                 assert_eq!(chunk.section_path, ["API", section, "Example"]);
                 assert_eq!(chunk.section_anchor, anchor);
+                assert_eq!(chunk.subsection_anchor.as_deref(), Some(h3));
+            }
+            for id in [anchor, h3] {
+                assert_eq!(html.matches(&format!("id=\"{id}\"")).count(), 1);
             }
         }
+    }
+
+    #[test]
+    fn a_heading_that_the_page_shows_as_text_still_names_its_passages() {
+        // The tag holds the line below it, as CommonMark reads it.
+        let content = format!(
+            "# Tips\n\n## Build\n\n<hr></hr>\n### Errors\n\n{}\n\n<hr></hr>\n## Release\n\n{}",
+            long_text("build"),
+            long_text("release"),
+        );
+        let chunks = split_document(&content, TOKENS, OVERLAP);
+        let first = |topic: &str| {
+            let about = format!("The {topic} cluster");
+            chunks.iter().find(|c| c.text.contains(&about)).unwrap()
+        };
+        assert_eq!(first("build").section_path, ["Tips", "Build", "Errors"]);
+        assert_eq!(first("build").subsection_anchor.as_deref(), Some("build"));
+        assert_eq!(first("release").section_path, ["Tips", "Release"]);
+        assert_eq!(first("release").section_anchor, "release");
     }
 
     #[test]

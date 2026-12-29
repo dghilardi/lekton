@@ -16,6 +16,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- The sources of a chat answer, and the results of the MCP document search, point to the level 3 heading that a passage is under, in place of the start of the longer section around it. Two subsections of one section are two sources. It applies to pages indexed from now on: re-index to have it on all of them.
+
 - Qdrant has a payload index on every field that searches filter by, now also on access levels and drafts, and a new collection has them before the first page is indexed. Chat and MCP searches by readers with limited access are faster. Existing collections get the missing indexes at the next start.
 
 - With Vertex AI, up to 8 passages are embedded at the same time, so a re-index takes a fraction of the time. Before, they were sent one by one.

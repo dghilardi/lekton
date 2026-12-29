@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use crate::db::chat_models::plain_text_line;
-use crate::rendering::markdown::heading_id;
+use crate::rendering::markdown::{markdown_headings, slugify};
 
 /// Minimum section size in characters; sections smaller than this are merged forward
 /// into the next section to avoid producing tiny retrieval units.
@@ -9,13 +9,39 @@ use crate::rendering::markdown::heading_id;
 /// empty chunks.
 pub(in crate::rag) const MIN_SECTION_CHARS: usize = 128;
 
+#[derive(Default)]
 pub(in crate::rag) struct RawSection {
     pub(in crate::rag) byte_offset: usize,
     pub(in crate::rag) heading_path: Vec<String>,
-    /// Page id of the deepest heading (see [`heading_id`]); empty before the
-    /// first heading.
+    /// Page id of the deepest heading; empty before the first heading.
     pub(in crate::rag) anchor: String,
     pub(in crate::rag) text: String,
+    /// The H3 headings in the text. They describe a passage but do not split the
+    /// section.
+    pub(in crate::rag) subsections: Vec<Subsection>,
+}
+
+pub(in crate::rag) struct Subsection {
+    /// Its part of the section's text, down to the next heading of its level or
+    /// above.
+    pub(in crate::rag) range: Range<usize>,
+    pub(in crate::rag) title: String,
+    /// Page id of the heading, or of the section when the page has none for it.
+    pub(in crate::rag) anchor: String,
+}
+
+impl RawSection {
+    /// Add the text of the section that follows, with its subsections.
+    fn append(&mut self, next: RawSection) {
+        self.text.push('\n');
+        let shift = self.text.len();
+        self.text.push_str(&next.text);
+        self.subsections
+            .extend(next.subsections.into_iter().map(|subsection| Subsection {
+                range: subsection.range.start + shift..subsection.range.end + shift,
+                ..subsection
+            }));
+    }
 }
 
 /// Detect a heading line. Returns `(level, heading_text)` or `None`.
@@ -34,90 +60,57 @@ fn parse_heading(line: &str) -> Option<(u8, &str)> {
 /// Lines inside code blocks (e.g. `# comment` in a shell fence) are ignored.
 pub(in crate::rag) fn split_into_sections(content: &str) -> Vec<RawSection> {
     let code_blocks = super::splitter_blocks::code_block_ranges(content);
+    let mut page_headings = markdown_headings(content).into_iter().peekable();
     let mut sections: Vec<RawSection> = Vec::new();
-    let mut current_byte_offset = 0usize;
-    let mut current_text = String::new();
+    let mut current = RawSection::default();
     let mut current_h1: Option<String> = None;
-    let mut current_heading_path: Vec<String> = Vec::new();
-    let mut current_anchor = String::new();
-    let mut line_byte_offset = 0usize;
+    let mut line_start = 0usize;
 
     for line in content.split_inclusive('\n') {
-        let trimmed = line.trim_end_matches(['\n', '\r']);
-        let in_code_block = code_blocks
-            .iter()
-            .any(|block| block.contains(&line_byte_offset));
-
-        if !in_code_block {
-            if let Some((level @ 1..=2, heading_text)) = parse_heading(trimmed) {
-                if !current_text.trim().is_empty() || !sections.is_empty() {
-                    sections.push(RawSection {
-                        byte_offset: current_byte_offset,
-                        heading_path: current_heading_path.clone(),
-                        anchor: current_anchor.clone(),
-                        text: std::mem::take(&mut current_text),
-                    });
-                }
-                current_byte_offset = line_byte_offset;
-                current_text = line.to_string();
-                current_anchor = heading_id(trimmed);
+        let line_end = line_start + line.len();
+        // The page shows a heading right after an HTML tag as text, without an id.
+        // It still says what the text below is about.
+        let page_id = page_headings
+            .next_if(|(start, _)| *start < line_end)
+            .map(|(_, heading)| heading.id);
+        let heading = parse_heading(line)
+            .filter(|_| !code_blocks.iter().any(|block| block.contains(&line_start)));
+        match heading {
+            Some((level @ 1..=2, title)) => {
                 if level == 1 {
-                    current_h1 = Some(heading_text.to_string());
-                    current_heading_path = vec![heading_text.to_string()];
-                } else {
-                    current_heading_path = if let Some(ref h1) = current_h1 {
-                        vec![h1.clone(), heading_text.to_string()]
-                    } else {
-                        vec![heading_text.to_string()]
-                    };
+                    current_h1 = Some(title.to_string());
                 }
-                line_byte_offset += line.len();
-                continue;
+                let parent = current_h1.clone().filter(|_| level == 2);
+                let next = RawSection {
+                    byte_offset: line_start,
+                    heading_path: parent.into_iter().chain([title.to_string()]).collect(),
+                    anchor: page_id.unwrap_or_else(|| slugify(title)),
+                    ..Default::default()
+                };
+                let previous = std::mem::replace(&mut current, next);
+                if !previous.text.trim().is_empty() || !sections.is_empty() {
+                    sections.push(previous);
+                }
             }
+            Some((3, title)) => current.subsections.push(Subsection {
+                range: current.text.len()..current.text.len(),
+                title: title.to_string(),
+                anchor: page_id.unwrap_or_else(|| current.anchor.clone()),
+            }),
+            _ => {}
         }
-
-        current_text.push_str(line);
-        line_byte_offset += line.len();
+        current.text.push_str(line);
+        if let Some(open) = current.subsections.last_mut() {
+            open.range.end = current.text.len();
+        }
+        line_start = line_end;
     }
 
-    if !current_text.trim().is_empty() {
-        sections.push(RawSection {
-            byte_offset: current_byte_offset,
-            heading_path: current_heading_path,
-            anchor: current_anchor,
-            text: current_text,
-        });
+    if !current.text.trim().is_empty() {
+        sections.push(current);
     }
 
     sections
-}
-
-/// The H3 headings of a section, each with the range of the text below it, down
-/// to the next heading of its level or above.
-///
-/// They describe a passage but do not split the section, and it keeps the anchor
-/// of its H1 or H2: headings such as `### Example` repeat in a page, with the
-/// same id each time.
-pub(in crate::rag) fn subsections(section: &str) -> Vec<(Range<usize>, String)> {
-    let code_blocks = super::splitter_blocks::code_block_ranges(section);
-    let mut found: Vec<(Range<usize>, String)> = Vec::new();
-    let mut open = false;
-    let mut offset = 0;
-    for line in section.split_inclusive('\n') {
-        if let Some((level @ 1..=3, title)) = parse_heading(line) {
-            if !code_blocks.iter().any(|block| block.contains(&offset)) {
-                if let Some((range, _)) = found.last_mut().filter(|_| open) {
-                    range.end = offset;
-                }
-                open = level == 3;
-                if open {
-                    found.push((offset..section.len(), title.to_string()));
-                }
-            }
-        }
-        offset += line.len();
-    }
-    found
 }
 
 /// Text below which a chunk only takes a place in the results, such as a heading
@@ -174,21 +167,16 @@ pub(in crate::rag) fn merge_small_sections(
 ) -> Vec<RawSection> {
     let mut result: Vec<RawSection> = Vec::new();
     let mut carry: Option<RawSection> = None;
-    let mut byte_offset_override: Option<usize> = None;
 
-    for section in sections {
-        let text = match carry.take() {
-            Some(c) => {
-                byte_offset_override = Some(c.byte_offset);
-                format!("{}\n{}", c.text, section.text)
+    for mut section in sections {
+        let merged = match carry.take() {
+            Some(mut small) => {
+                small.heading_path = std::mem::take(&mut section.heading_path);
+                small.anchor = std::mem::take(&mut section.anchor);
+                small.append(section);
+                small
             }
-            None => section.text,
-        };
-        let merged = RawSection {
-            byte_offset: byte_offset_override.take().unwrap_or(section.byte_offset),
-            heading_path: section.heading_path,
-            anchor: section.anchor,
-            text,
+            None => section,
         };
 
         if merged.text.len() < min_chars {
@@ -198,12 +186,10 @@ pub(in crate::rag) fn merge_small_sections(
         }
     }
 
-    if let Some(c) = carry {
-        if let Some(last) = result.last_mut() {
-            last.text.push('\n');
-            last.text.push_str(&c.text);
-        } else {
-            result.push(c);
+    if let Some(small) = carry {
+        match result.last_mut() {
+            Some(last) => last.append(small),
+            None => result.push(small),
         }
     }
 

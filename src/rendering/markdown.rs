@@ -155,20 +155,6 @@ pub(crate) fn markdown_headings(body: &str) -> Vec<(usize, TocHeading)> {
         .collect()
 }
 
-/// The `id` a page gets for a Markdown heading line (`## Title {#id}`): its
-/// explicit id attribute, or the slug [`render_markdown`] derives from the
-/// rendered text.
-pub fn heading_id(heading_line: &str) -> String {
-    let html = add_heading_ids_simple(&render_events(Parser::new_ext(
-        heading_line,
-        MARKDOWN_OPTIONS,
-    )));
-    html.split_once(" id=\"")
-        .and_then(|(_, rest)| rest.split_once('"'))
-        .map(|(id, _)| id.to_string())
-        .unwrap_or_else(|| slugify(&strip_html_tags(&html)))
-}
-
 /// Render Markdown to HTML that is safe by construction, for the browser
 /// (chat answers): raw HTML in the source is shown as text, link and image
 /// targets are limited to web, mail and in-page addresses, and heading
@@ -491,7 +477,7 @@ pub fn extract_headings(html: &str) -> Vec<TocHeading> {
 }
 
 /// Convert text to a URL-safe slug for anchor IDs.
-fn slugify(text: &str) -> String {
+pub(crate) fn slugify(text: &str) -> String {
     text.to_lowercase()
         .chars()
         .map(|c| {
@@ -694,25 +680,6 @@ mod tests {
         for (_, id) in expected {
             assert_eq!(html.matches(&format!("id=\"{id}\"")).count(), 1, "{id}");
         }
-    }
-
-    #[test]
-    fn heading_id_matches_the_rendered_page() {
-        for line in [
-            "## 3. Development flux {#_development_flux}",
-            "## Storage Layer",
-            "### API (v2)",
-            "## Use `cargo fmt` & **clippy**",
-            "# Branches per release",
-        ] {
-            let id = heading_id(line);
-            assert!(
-                render_markdown(line).contains(&format!("id=\"{id}\"")),
-                "{line:?} -> {id}"
-            );
-        }
-        assert_eq!(heading_id("## 3. Flux {#_flux}"), "_flux");
-        assert_eq!(heading_id("# Code Guidelines"), "code-guidelines");
     }
 
     const HOSTILE: &[&str] = &[

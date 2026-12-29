@@ -267,6 +267,7 @@ impl RagService for DefaultRagService {
                         chunk_text: chunk.text,
                         section_path: chunk.section_path,
                         section_anchor: chunk.section_anchor,
+                        subsection_anchor: chunk.subsection_anchor,
                         document_slug: slug.to_string(),
                         document_title: title.to_string(),
                         source_kind: super::vectorstore::SourceKind::Document,
@@ -389,6 +390,7 @@ impl RagService for DefaultRagService {
                         chunk_index: idx,
                         section_path: Vec::new(),
                         section_anchor: String::new(),
+                        subsection_anchor: None,
                         // An attachment may be referenced by documents from
                         // several sources and releases, so neither is a property
                         // of the attachment itself.

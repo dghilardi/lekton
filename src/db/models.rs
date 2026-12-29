@@ -410,6 +410,8 @@ pub struct Asset {
 /// The request payload for the ingest API.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IngestRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<super::provenance::ProvenanceUpdate>,
     /// Service authentication token.
     pub service_token: String,
     /// The slug path for the document.
@@ -457,6 +459,22 @@ pub struct IngestRequest {
     /// the upload plan. `None` targets the source's unversioned bucket.
     #[serde(default)]
     pub release: Option<String>,
+}
+
+#[cfg(feature = "ssr")]
+impl IngestRequest {
+    pub(crate) fn validate_provenance(&self) -> Result<(), crate::error::AppError> {
+        if let Some(super::provenance::ProvenanceUpdate::Replace { attribution }) = &self.provenance
+        {
+            if self.source_id.trim().is_empty() || self.source_path.trim().is_empty() {
+                return Err(crate::error::AppError::BadRequest(
+                    "Attribution requires a source and path".into(),
+                ));
+            }
+            attribution.validate(&self.content)?;
+        }
+        Ok(())
+    }
 }
 
 /// The response from a successful ingest operation.

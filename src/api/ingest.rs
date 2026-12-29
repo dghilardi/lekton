@@ -12,6 +12,10 @@ use crate::db::document_revision_repository::DocumentRevisionRepository;
 #[cfg(feature = "ssr")]
 use crate::db::models::{Document, DocumentReference};
 #[cfg(feature = "ssr")]
+use crate::db::provenance::{
+    DocumentProvenance, ProvenanceFingerprint, ProvenanceKey, ProvenanceUpdate,
+};
+#[cfg(feature = "ssr")]
 use crate::db::repository::DocumentRepository;
 #[cfg(feature = "ssr")]
 use crate::db::service_token_repository::ServiceTokenRepository;
@@ -173,6 +177,13 @@ pub(crate) async fn process_authorized_ingest(
         crate::auth::token_service::TokenService::hash_token(&request.content)
     );
 
+    request.validate_provenance()?;
+    let provenance_key = ProvenanceKey {
+        source_id: request.source_id.clone(),
+        source_path: request.source_path.clone(),
+        release: request.release.clone(),
+    };
+
     // Compute metadata hash (sent by CLI alongside content_hash; stored separately
     // so that metadata-only changes can be detected during sync without requiring
     // a full content re-upload).
@@ -315,12 +326,19 @@ pub(crate) async fn process_authorized_ingest(
         && old_s3_key_before_rename.is_none()
         && !old_doc_needs_reindex
     {
+        let changed =
+            apply_provenance(ctx.repo, provenance_key, &new_hash, request.provenance).await?;
         return Ok(ProcessIngestOutcome {
             response: IngestResponse {
-                message: "Document unchanged".to_string(),
+                message: if changed {
+                    "Attribution updated"
+                } else {
+                    "Document unchanged"
+                }
+                .into(),
                 slug: request.slug,
                 s3_key,
-                changed: false,
+                changed,
                 indexed: true,
             },
             assets_to_recompute: vec![],
@@ -356,6 +374,16 @@ pub(crate) async fn process_authorized_ingest(
             .put_object(&s3_key, request.content.into_bytes())
             .await?;
     }
+
+    // A replacement is published only after the new body is stored.
+    let clear_old = (source_path_changed || source_id_changed)
+        || (content_changed && request.provenance.is_none());
+    if let Some(old) = old_doc.as_ref().filter(|_| clear_old) {
+        if let (Some(key), Some(hash)) = (ProvenanceKey::for_document(old), old_hash.as_deref()) {
+            ctx.repo.clear_provenance(&key, Some(hash)).await?;
+        }
+    }
+    apply_provenance(ctx.repo, provenance_key, &new_hash, request.provenance).await?;
 
     // 9. Build the document. `needs_reindex` is set below from the indexing outcome.
     //
@@ -582,6 +610,38 @@ pub(crate) fn compute_metadata_hash(input: MetadataHashInput<'_>) -> String {
         "sha256:{}",
         crate::auth::token_service::TokenService::hash_token(&canonical)
     )
+}
+
+#[cfg(feature = "ssr")]
+async fn apply_provenance(
+    repo: &dyn DocumentRepository,
+    key: ProvenanceKey,
+    content_hash: &str,
+    update: Option<ProvenanceUpdate>,
+) -> Result<bool, AppError> {
+    match update {
+        None => Ok(false),
+        Some(ProvenanceUpdate::Clear) => repo.clear_provenance(&key, None).await,
+        Some(ProvenanceUpdate::Replace { attribution }) => {
+            let digest = attribution.digest()?;
+            if repo.find_provenance(&key).await?.is_some_and(|existing| {
+                existing.fingerprint.content_hash == content_hash
+                    && existing.fingerprint.digest == digest
+            }) {
+                return Ok(false);
+            }
+            repo.store_provenance(&DocumentProvenance {
+                key,
+                fingerprint: ProvenanceFingerprint {
+                    content_hash: content_hash.into(),
+                    digest,
+                },
+                attribution,
+            })
+            .await?;
+            Ok(true)
+        }
+    }
 }
 
 #[cfg(feature = "ssr")]
@@ -1184,6 +1244,7 @@ mod tests {
 
     fn make_request(token: &str, slug: &str) -> IngestRequest {
         IngestRequest {
+            provenance: None,
             service_token: token.to_string(),
             source_path: format!("{slug}.md"),
             source_id: "test-source-id".to_string(),

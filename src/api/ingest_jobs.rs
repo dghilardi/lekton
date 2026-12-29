@@ -68,6 +68,8 @@ pub async fn submit(
         .ingest_queue
         .as_ref()
         .ok_or_else(|| AppError::Internal("Import queue unavailable".into()))?;
+    request.validate_provenance()?;
+
     let job = queue
         .enqueue(
             state.storage_client.as_ref(),

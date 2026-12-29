@@ -1164,6 +1164,7 @@ async fn sync_release_as(
             service_token: token.to_string(),
             source_id: source_id.to_string(),
             documents: vec![lekton::api::sync::SyncDocumentEntry {
+                provenance: None,
                 source_path: format!("{slug}.md"),
                 slug: slug.to_string(),
                 content_hash: "sha-new".to_string(),

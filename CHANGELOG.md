@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- The document import API can store line-level source attribution for each version of a document.
+
 ## [0.49.0] 2026-12-29
 
 ### Added

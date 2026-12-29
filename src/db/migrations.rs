@@ -155,6 +155,24 @@ mod inner {
                 "ghilardi.davide@gmail.com",
                 add_source_tokens_index,
             )
+            .register(
+                "030_add_document_provenance_index",
+                "ghilardi.davide@gmail.com",
+                add_document_provenance_index,
+            )
+    }
+
+    async fn add_document_provenance_index(db: Database) -> Result<(), mongodb::error::Error> {
+        use mongodb::{options::IndexOptions, IndexModel};
+        db.collection::<bson::Document>("document_provenance")
+            .create_index(
+                IndexModel::builder()
+                    .keys(bson::doc! { "source_id": 1, "release": 1, "source_path": 1 })
+                    .options(IndexOptions::builder().unique(true).build())
+                    .build(),
+            )
+            .await?;
+        Ok(())
     }
 
     /// Two tokens publishing a new source at once must not both be bound.

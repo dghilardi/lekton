@@ -493,6 +493,22 @@ wait for success before finalizing/promoting releases and fail the build on job
 failure or the CLI's overall deadline. Sources with pending imports cannot start
 an archiving sync, finalize or promote a release.
 
+**Source attribution.** On each document, `POST /api/v1/sync` accepts
+`provenance: {"mode":"replace","digest":"…"}` or `{"mode":"clear"}`.
+`POST /api/v1/ingest` takes the same operation, with an `attribution`
+object in place of the digest for `replace`. The object carries the source
+(`{"type":"git","revision":"…"}`), author display names, changes
+(`{"revision":"…","author":0}`), and line spans
+(`{"from":1,"to":4,"change":0}`). Author and change references are zero-based
+array indices. Spans use one-based Markdown body lines and an exclusive end.
+The digest is unpadded base64url SHA-256 of the UTF-8 compact JSON array
+`["git", authors, changes, spans]`, using the field order above.
+
+The map is stored per source ID, source path, and release, and is tied to
+the ingested Markdown hash. An omitted operation leaves matching attribution
+in place. Replacing only the map does not create an editorial revision or
+reindex the document.
+
 **B. Web Editor (GUI)**
 
 * **Technology:** **Tiptap** (via `leptos-tiptap`) or **Milkdown**.

@@ -20,6 +20,7 @@ pub mod navigation_order_repository;
 pub mod prompt_models;
 pub mod prompt_repository;
 pub mod prompt_version_repository;
+pub mod provenance;
 pub mod release_repository;
 pub mod repository;
 pub mod role_repository;

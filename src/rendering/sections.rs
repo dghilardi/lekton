@@ -1,11 +1,9 @@
 //! The sections of a stored document, for readers that want one part of it.
 
-use pulldown_cmark::{Event, Parser, Tag};
 use rmcp::schemars;
 
 use super::markdown::{
-    add_heading_ids_simple, html_headings, is_html_body, render_events, TocHeading,
-    MARKDOWN_OPTIONS,
+    add_heading_ids_simple, html_headings, is_html_body, markdown_headings, TocHeading,
 };
 
 /// A document split at its headings. Each has the id it has on the page, which
@@ -35,20 +33,12 @@ impl Sections {
             let headings = html_headings(&content).collect();
             return Self { content, headings };
         }
-        let headings = Parser::new_ext(&body, MARKDOWN_OPTIONS)
-            .into_offset_iter()
-            .filter(|(event, _)| matches!(event, Event::Start(Tag::Heading { .. })))
+        let headings = markdown_headings(&body)
+            .into_iter()
             // Not inside a list or a quote: cutting there would break it.
-            .filter(|(_, range)| {
-                let line = body[..range.start].rsplit('\n').next().unwrap_or_default();
+            .filter(|(start, _)| {
+                let line = body[..*start].rsplit('\n').next().unwrap_or_default();
                 line.trim().is_empty()
-            })
-            .filter_map(|(_, range)| {
-                let start = range.start;
-                let source = Parser::new_ext(&body[range], MARKDOWN_OPTIONS);
-                let html = add_heading_ids_simple(&render_events(source));
-                let (_, heading) = html_headings(&html).next()?;
-                Some((start, heading))
             })
             .collect();
         Self {
@@ -74,9 +64,6 @@ impl Sections {
     /// usually the page title, so it gives only the text before the next level
     /// 1 or 2 heading, as search indexes it. An empty anchor is the text before
     /// the first heading.
-    ///
-    /// Headings with the same text share an anchor: all their sections are
-    /// returned.
     pub fn section(&self, anchor: &str) -> Option<String> {
         if anchor.is_empty() {
             let end = self
@@ -86,28 +73,17 @@ impl Sections {
             let intro = self.content[..end].trim();
             return (!intro.is_empty()).then(|| intro.to_string());
         }
-        let mut found: Vec<&str> = Vec::new();
-        let mut covered = 0;
-        for (i, (start, heading)) in self.headings.iter().enumerate() {
-            // A subsection of the same name is already in its parent's text.
-            if heading.id == anchor && *start >= covered {
-                found.push(self.text(i));
-                covered = self.end(i);
-            }
-        }
-        (!found.is_empty()).then(|| found.join("\n\n"))
+        let index = self.headings.iter().position(|(_, h)| h.id == anchor)?;
+        Some(self.text(index).to_string())
     }
 
     fn text(&self, index: usize) -> &str {
-        self.content[self.headings[index].0..self.end(index)].trim_end()
-    }
-
-    fn end(&self, index: usize) -> usize {
-        let closing_level = self.headings[index].1.level.max(2);
-        self.headings[index + 1..]
+        let (start, heading) = &self.headings[index];
+        let end = self.headings[index + 1..]
             .iter()
-            .find(|(_, next)| next.level <= closing_level)
-            .map_or(self.content.len(), |(start, _)| *start)
+            .find(|(_, next)| next.level <= heading.level.max(2))
+            .map_or(self.content.len(), |(start, _)| *start);
+        self.content[*start..end].trim_end()
     }
 }
 
@@ -140,7 +116,7 @@ mod tests {
                 entry(2, "Setup", "prep"),
                 entry(3, "Example", "example"),
                 entry(2, "Use lekton", "use-lekton"),
-                entry(3, "Example", "example"),
+                entry(3, "Example", "example-1"),
             ]
         );
     }
@@ -155,24 +131,13 @@ mod tests {
         assert!(section("prep").starts_with("## Setup {#prep}\n\nInstall."));
         assert!(section("prep").contains("# not a heading"));
         assert!(section("prep").ends_with("### Example\n\nOne."));
-        // Two headings with one anchor: neither is hidden by the other.
-        assert_eq!(
-            section("example"),
-            "### Example\n\nOne.\n\n### Example\n\nTwo."
-        );
+        // Two headings with the same text: neither is hidden by the other.
+        assert_eq!(section("example"), "### Example\n\nOne.");
+        assert_eq!(section("example-1"), "### Example\n\nTwo.");
         assert_eq!(page.section("missing"), None);
-        for entry in page.outline().iter().filter(|e| e.title != "Example") {
+        for entry in page.outline() {
             assert_eq!(entry.chars, section(&entry.section_anchor).chars().count());
         }
-    }
-
-    #[test]
-    fn a_nested_heading_with_its_parents_anchor_is_not_repeated() {
-        let page = Sections::parse("## Setup\n\nA.\n\n### Setup\n\nB.\n".into());
-        assert_eq!(
-            page.section("setup").unwrap(),
-            "## Setup\n\nA.\n\n### Setup\n\nB."
-        );
     }
 
     #[test]

@@ -1,3 +1,6 @@
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+
 use ammonia::Builder;
 use pulldown_cmark::{html, BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
@@ -113,18 +116,43 @@ pub fn is_html_body(raw: &str) -> bool {
         .any(may_hold_markdown)
 }
 
-/// The `id` a page gets for a Markdown heading line (`## Title {#id}`): its
-/// explicit id attribute, or the slug [`render_markdown`] derives from the
-/// rendered text.
-pub fn heading_id(heading_line: &str) -> String {
-    let html = add_heading_ids_simple(&render_events(Parser::new_ext(
-        heading_line,
-        MARKDOWN_OPTIONS,
-    )));
-    html.split_once(" id=\"")
-        .and_then(|(_, rest)| rest.split_once('"'))
-        .map(|(id, _)| id.to_string())
-        .unwrap_or_else(|| slugify(&strip_html_tags(&html)))
+/// The headings of a Markdown page with the ids they have on the rendered page,
+/// each with the byte offset where it starts. Those written as HTML are left
+/// out, but they count when repeated ids are numbered.
+#[cfg(feature = "ssr")]
+pub(crate) fn markdown_headings(body: &str) -> Vec<(usize, TocHeading)> {
+    const OFFSET: &str = "data-offset";
+    let events = Parser::new_ext(body, MARKDOWN_OPTIONS)
+        .into_offset_iter()
+        .map(|(event, range)| match event {
+            Event::Start(Tag::Heading {
+                level,
+                id,
+                classes,
+                mut attrs,
+            }) => {
+                let offset = range.start.to_string().into();
+                attrs.insert(0, (OFFSET.into(), Some(offset)));
+                Event::Start(Tag::Heading {
+                    level,
+                    id,
+                    classes,
+                    attrs,
+                })
+            }
+            // Only the parser says where a heading is, not the page.
+            Event::Html(html) => Event::Html(html.replace(OFFSET, "").into()),
+            Event::InlineHtml(html) => Event::InlineHtml(html.replace(OFFSET, "").into()),
+            other => other,
+        });
+    let html = add_heading_ids_simple(&render_events(events));
+    html_headings(&html)
+        .filter_map(|(start, heading)| {
+            let (tag, _) = html[start..].split_once('>')?;
+            let (_, value) = tag.split_once(&format!(" {OFFSET}=\""))?;
+            Some((value.split_once('"')?.0.parse().ok()?, heading))
+        })
+        .collect()
 }
 
 /// Render Markdown to HTML that is safe by construction, for the browser
@@ -323,50 +351,81 @@ pub(crate) fn escape_html(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// Simple post-processing to add IDs to heading tags.
+/// Give each heading of a page an id that no other has: its explicit one
+/// (`{#id}`), or the slug of its text. An id that repeats is numbered in page
+/// order (`example`, `example-1`), so a link to the first keeps working when the
+/// page gets a second.
+///
+/// H1 included: some sources use `#` for their sections, and chat citations link
+/// to those anchors.
 pub(crate) fn add_heading_ids_simple(html: &str) -> String {
-    // Add an id attribute based on text content. H1 included: some sources use
-    // `#` for their sections, and chat citations link to those anchors.
-    let mut result = html.to_string();
-
-    for level in 1..=6 {
-        let pattern = format!("<h{}>", level);
-        let closing = format!("</h{}>", level);
-
-        let mut new_result = String::new();
-        let mut last_end = 0;
-
-        while let Some(start) = result[last_end..].find(&pattern) {
-            let abs_start = last_end + start;
-            let content_start = abs_start + pattern.len();
-
-            // Find the closing tag
-            if let Some(end_pos) = result[content_start..].find(&closing) {
-                let abs_end = content_start + end_pos;
-                let heading_text = &result[content_start..abs_end];
-
-                // Strip any HTML tags from the heading text
-                let clean_text = strip_html_tags(heading_text);
-                let id = slugify(&clean_text);
-
-                // Add everything up to this heading
-                new_result.push_str(&result[last_end..abs_start]);
-                // Add heading with ID
-                new_result.push_str(&format!("<h{} id=\"{}\">", level, id));
-                new_result.push_str(heading_text);
-                new_result.push_str(&closing);
-
-                last_end = abs_end + closing.len();
-            } else {
-                break;
-            }
-        }
-
-        // Add the rest
-        new_result.push_str(&result[last_end..]);
-        result = new_result;
+    struct Heading<'a> {
+        /// Where the attributes are, in `html`.
+        attributes: Range<usize>,
+        /// The attributes without the id.
+        others: [&'a str; 2],
+        id: String,
+        explicit: bool,
     }
+    let headings: Vec<Heading> = html
+        .match_indices("<h")
+        .filter_map(|(tag, _)| {
+            let start = tag + 3;
+            let level = html.get(tag + 2..start)?;
+            let (attributes, rest) = html[start..].split_once('>')?;
+            let is_heading = matches!(level, "1" | "2" | "3" | "4" | "5" | "6")
+                && (attributes.is_empty() || attributes.starts_with(char::is_whitespace));
+            if !is_heading {
+                return None;
+            }
+            let (others, id, explicit) = match attributes.split_once(" id=") {
+                Some((before, value)) => {
+                    let (id, after) = value.strip_prefix('"')?.split_once('"')?;
+                    ([before, after], id.to_string(), true)
+                }
+                None => {
+                    let (text, _) = rest.split_once(&format!("</h{level}>"))?;
+                    ([attributes, ""], slugify(&strip_html_tags(text)), false)
+                }
+            };
+            Some(Heading {
+                attributes: start..start + attributes.len(),
+                others,
+                // A text of symbols only has no slug.
+                id: if id.is_empty() { "section".into() } else { id },
+                explicit,
+            })
+        })
+        .collect();
 
+    let explicit: HashSet<&str> = headings
+        .iter()
+        .filter(|heading| heading.explicit)
+        .map(|heading| heading.id.as_str())
+        .collect();
+    let wanted: HashSet<&str> = headings.iter().map(|heading| heading.id.as_str()).collect();
+    let mut unused = wanted.clone();
+    let mut last_number: HashMap<&str, usize> = HashMap::new();
+    let mut result = String::with_capacity(html.len());
+    let mut copied = 0;
+    for heading in &headings {
+        let id = heading.id.as_str();
+        result.push_str(&html[copied..heading.attributes.start]);
+        result.push_str(&format!(" id=\"{id}"));
+        if (!heading.explicit && explicit.contains(id)) || !unused.remove(id) {
+            let number = last_number.entry(id).or_default();
+            // Not the id of a heading that is called `Example 1`.
+            *number += 1;
+            while wanted.contains(format!("{id}-{number}").as_str()) {
+                *number += 1;
+            }
+            result.push_str(&format!("-{number}"));
+        }
+        result.push('"');
+        result.extend(heading.others);
+        copied = heading.attributes.end;
+    }
+    result.push_str(&html[copied..]);
     result
 }
 
@@ -418,7 +477,7 @@ pub fn extract_headings(html: &str) -> Vec<TocHeading> {
 }
 
 /// Convert text to a URL-safe slug for anchor IDs.
-fn slugify(text: &str) -> String {
+pub(crate) fn slugify(text: &str) -> String {
     text.to_lowercase()
         .chars()
         .map(|c| {
@@ -568,22 +627,59 @@ mod tests {
     use super::*;
 
     #[test]
-    fn heading_id_matches_the_rendered_page() {
-        for line in [
-            "## 3. Development flux {#_development_flux}",
-            "## Storage Layer",
-            "### API (v2)",
-            "## Use `cargo fmt` & **clippy**",
-            "# Branches per release",
-        ] {
-            let id = heading_id(line);
-            assert!(
-                render_markdown(line).contains(&format!("id=\"{id}\"")),
-                "{line:?} -> {id}"
-            );
+    fn every_heading_has_an_id_of_its_own() {
+        let ids = |markdown: &str| -> Vec<String> {
+            html_headings(&render_markdown(markdown))
+                .map(|(_, heading)| heading.id)
+                .collect()
+        };
+        assert_eq!(
+            ids("## Create\n\n### Example\n\n## Delete\n\n### Example\n\n#### `Example`"),
+            ["create", "example", "delete", "example-1", "example-2"]
+        );
+        // The number is not the id of another heading, before or after it.
+        assert_eq!(
+            ids("# Step\n\n# Step\n\n# Step 1\n\n# Step"),
+            ["step", "step-2", "step-1", "step-3"]
+        );
+        // An explicit id stays where the author put it, unless it is there twice.
+        assert_eq!(
+            ids("## Setup\n\n## Prepare {#setup}\n\n## Again {#setup}\n\n## 3. Flux {#_flux}"),
+            ["setup-1", "setup", "setup-2", "_flux"]
+        );
+        // As do headings written as HTML, with other attributes, or in symbols.
+        assert_eq!(
+            ids("<h2>Setup</h2>\n\n## Setup\n\n## Notes {.wide}\n\n<h3 class=\"x\" id=\"end\">End</h3>\n\n## ???"),
+            ["setup", "setup-1", "notes", "end", "section"]
+        );
+        // Not a heading.
+        assert_eq!(
+            add_heading_ids_simple("<hr><header>x</header>"),
+            "<hr><header>x</header>"
+        );
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn markdown_headings_are_found_with_the_ids_of_the_page() {
+        let page = "<h3>Example</h3>\n\n## Create\n\n```sh\n# no\n```\n\n<!--\n## No\n-->\n\n\
+            ### Example\n\n- # In a list\n\n<h2 data-offset=\"999\">Raw</h2>\n\nÈ\n\nTitle\n===\n\n### Example {.wide}\n";
+        let found: Vec<_> = markdown_headings(page)
+            .into_iter()
+            .map(|(start, heading)| (page[start..].lines().next().unwrap(), heading.id))
+            .collect();
+        let expected = [
+            ("## Create", "create"),
+            ("### Example", "example-1"),
+            ("# In a list", "in-a-list"),
+            ("Title", "title"),
+            ("### Example {.wide}", "example-2"),
+        ];
+        assert_eq!(found, expected.map(|(line, id)| (line, id.to_string())));
+        let html = render_markdown(page);
+        for (_, id) in expected {
+            assert_eq!(html.matches(&format!("id=\"{id}\"")).count(), 1, "{id}");
         }
-        assert_eq!(heading_id("## 3. Flux {#_flux}"), "_flux");
-        assert_eq!(heading_id("# Code Guidelines"), "code-guidelines");
     }
 
     const HOSTILE: &[&str] = &[

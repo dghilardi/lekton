@@ -62,8 +62,11 @@ pub struct ChunkPayload {
     pub chunk_index: u32,
     /// Heading hierarchy above this chunk (e.g. `["Architecture", "Storage Layer"]`).
     pub section_path: Vec<String>,
-    /// URL-safe anchor for the deepest heading (e.g. `"storage-layer"`).
+    /// URL-safe anchor for the H1 or H2 section (e.g. `"storage-layer"`).
     pub section_anchor: String,
+    /// The same for the H3 that holds most of the chunk, the last of
+    /// `section_path`. `None` when there is none.
+    pub subsection_anchor: Option<String>,
     /// The import source owning the document (`None` for documents with no
     /// source, and for attachment chunks).
     pub source_id: Option<String>,
@@ -94,6 +97,9 @@ pub struct VectorSearchResult {
     pub chunk_index: u32,
     pub section_path: Vec<String>,
     pub section_anchor: String,
+    /// See [`ChunkPayload::subsection_anchor`]. Also `None` for pages indexed
+    /// before it was stored.
+    pub subsection_anchor: Option<String>,
     /// Similarity score from the vector store. A reranker leaves it untouched.
     pub score: f32,
     /// Relevance score from the reranker (`None` when none ranked this hit).
@@ -107,6 +113,16 @@ pub struct VectorSearchResult {
     pub attachment_key: Option<String>,
     /// 1-based page number within the attachment (`None` for document hits).
     pub source_page: Option<u32>,
+}
+
+impl VectorSearchResult {
+    /// The id on the page of the last heading of `section_path`, for links.
+    /// Empty before the first heading, and for attachments.
+    pub fn link_anchor(&self) -> &str {
+        self.subsection_anchor
+            .as_deref()
+            .unwrap_or(&self.section_anchor)
+    }
 }
 
 /// Narrows a search on top of the caller's visibility, which always applies.
@@ -431,6 +447,11 @@ impl QdrantVectorStore {
                     .and_then(|v| v.as_str())
                     .cloned()
                     .unwrap_or_default();
+                let subsection_anchor = scored
+                    .payload
+                    .get("subsection_anchor")
+                    .and_then(|v| v.as_str())
+                    .cloned();
                 let section_path = scored
                     .payload
                     .get("section_path")
@@ -467,6 +488,7 @@ impl QdrantVectorStore {
                     chunk_index,
                     section_path,
                     section_anchor,
+                    subsection_anchor,
                     score: scored.score,
                     rerank_score: None,
                     fusion_score: None,
@@ -608,6 +630,9 @@ impl VectorStore for QdrantVectorStore {
                 }
                 payload.insert("chunk_index", p.payload.chunk_index as i64);
                 payload.insert("section_anchor", p.payload.section_anchor);
+                if let Some(anchor) = p.payload.subsection_anchor {
+                    payload.insert("subsection_anchor", anchor);
+                }
                 let tag_values: Vec<qdrant_client::qdrant::Value> =
                     p.payload.tags.into_iter().map(|t| t.into()).collect();
                 payload.insert(
@@ -899,6 +924,11 @@ impl VectorStore for QdrantVectorStore {
                     .and_then(|v| v.as_integer())
                     .map(|n| n as u32)
                     .unwrap_or_default();
+                let subsection_anchor = point
+                    .payload
+                    .get("subsection_anchor")
+                    .and_then(|v| v.as_str())
+                    .cloned();
                 let section_path = point
                     .payload
                     .get("section_path")
@@ -919,6 +949,7 @@ impl VectorStore for QdrantVectorStore {
                     chunk_index,
                     section_path,
                     section_anchor: section_anchor.to_string(),
+                    subsection_anchor,
                     score: 0.0,
                     ..Default::default()
                 }

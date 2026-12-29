@@ -476,7 +476,8 @@ struct DocumentHit {
     /// Pages only: the headings above the passage.
     #[serde(skip_serializing_if = "Option::is_none")]
     section_path: Option<Vec<String>>,
-    /// Pages only: the level 1 or 2 section, for `read_document_section`.
+    /// Pages only: the last heading of `section_path`, for
+    /// `read_document_section`.
     #[serde(skip_serializing_if = "Option::is_none")]
     section_anchor: Option<String>,
     /// Files only.
@@ -494,6 +495,7 @@ impl DocumentHit {
     fn new(hit: VectorSearchResult, linked_from: &HashMap<String, Vec<String>>) -> Self {
         let page = hit.source_kind == SourceKind::Document;
         let resource_uri = page.then(|| document_resource_uri(&hit.document_slug));
+        let section_anchor = page.then(|| hit.link_anchor().to_string());
         let linking_pages = hit
             .attachment_key
             .as_ref()
@@ -511,7 +513,7 @@ impl DocumentHit {
                 .map(|uri| format!("Resource available at {uri}")),
             resource_uri,
             section_path: page.then_some(hit.section_path),
-            section_anchor: page.then_some(hit.section_anchor),
+            section_anchor,
             attachment_key: hit.attachment_key.filter(|_| !page),
             source_page: hit.source_page.filter(|_| !page),
         }
@@ -1491,7 +1493,7 @@ impl LektonMcpServer {
     #[tool(
         name = "read_document_section",
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Returns one section of a document with its subsections, by the `section_anchor` of get_document_outline or search_documents. A level 1 heading is usually the page title: it gives only the text before the first level 2 heading. If several headings share the anchor, all their sections are returned."
+        description = "Returns one section of a document with its subsections, by the `section_anchor` of get_document_outline or search_documents. A level 1 heading is usually the page title: it gives only the text before the first level 2 heading."
     )]
     async fn read_document_section(
         &self,

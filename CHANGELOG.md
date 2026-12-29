@@ -16,6 +16,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- The sources of a chat answer, and the results of the MCP document search, point to the level 3 heading that a passage is under, in place of the start of the longer section around it. Two subsections of one section are two sources. It applies to pages indexed from now on: re-index to have it on all of them.
+
 - Qdrant has a payload index on every field that searches filter by, now also on access levels and drafts, and a new collection has them before the first page is indexed. Chat and MCP searches by readers with limited access are faster. Existing collections get the missing indexes at the next start.
 
 - With Vertex AI, up to 8 passages are embedded at the same time, so a re-index takes a fraction of the time. Before, they were sent one by one.
@@ -52,9 +54,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Headings with the same text in a page, such as several **Example**, each have their own address: `#example`, `#example-1`. Before, links from **On This Page** and from chat always opened the first one, and MCP returned all of them together. The first keeps its address, and explicit ones (`{#id}`) do not change.
+
 - Chat and MCP searches no longer miss some of the closest passages. Qdrant looks for them by approximation, and with its default setting it could skip the right page, more often for readers with limited access. Each search takes about 10 ms more.
 
-- Pages are split better for chat and semantic search, from the next re-index. A heading no longer becomes a passage of its own, with no text: it stays with the text, table or diagram below it. Passages know the level 3 heading they are in, so that **Staging** and **Production** under one section can be told apart. Large code blocks no longer repeat lines or lose line breaks, and those over 1,024 tokens are split, because embedding models read only the beginning of a longer text.
+- Pages are split better for chat and semantic search, from the next re-index. A heading no longer becomes a passage of its own, with no text: it stays with the text, table or diagram below it. Passages know the level 3 heading they are in, so that **Staging** and **Production** under one section can be told apart. A comment in indented code is no longer taken for a heading. Large code blocks no longer repeat lines or lose line breaks, and those over 1,024 tokens are split, because embedding models read only the beginning of a longer text.
 
 - Pages are indexed as documents on Vertex AI, as Google recommends, and only questions are embedded as questions. Before, `gemini-embedding-001` treated every page as a question. Line breaks and indentation of code and tables now reach the embedding model. **Re-index after the upgrade**: until then, pages saved after it rank a little higher than the others. The re-index computes every vector again, and the old embedding cache can then be deleted from **Data Maintenance**.
 

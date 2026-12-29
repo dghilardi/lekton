@@ -38,6 +38,7 @@ fn point(
             chunk_index: index,
             section_path: vec!["Troubleshooting".into()],
             section_anchor: "troubleshooting".into(),
+            subsection_anchor: None,
             source_id: None,
             release: None,
         },

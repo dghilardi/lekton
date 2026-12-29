@@ -64,6 +64,7 @@ fn passage(id: u128, slug: &str, text: &str, vector: [f32; 2]) -> VectorPoint {
             chunk_index: id as u32,
             section_path: vec!["Troubleshooting".into()],
             section_anchor: "troubleshooting".into(),
+            subsection_anchor: None,
             source_id: None,
             release: None,
         },
@@ -201,6 +202,8 @@ async fn portal() -> Portal {
         "ERR_4711 means low pressure",
         [-1.0, 0.0],
     );
+    errors.payload.section_path.push("Codes".into());
+    errors.payload.subsection_anchor = Some("codes".into());
     // Closer to every query than the passage with the code.
     let text = "Codes are printed on the display";
     let mut display = passage(31, "guide/errors", text, [-0.9, 0.1]);
@@ -353,8 +356,10 @@ async fn search_documents_runs_the_chat_pipeline_and_returns_usable_references()
     assert_eq!(page["source_kind"], "document");
     assert_eq!(page["doc_slug"], "guide/errors");
     assert_eq!(page["resource_uri"], "lekton://docs/guide/errors");
-    assert_eq!(page["section_path"], json!(["Troubleshooting"]));
-    assert_eq!(page["section_anchor"], "troubleshooting");
+    assert_eq!(page["section_path"], json!(["Troubleshooting", "Codes"]));
+    assert_eq!(page["section_anchor"], "codes");
+    // Not in a subsection, or indexed before they were stored.
+    assert_eq!(hits[1]["section_anchor"], "troubleshooting");
     assert!(page["score"].as_f64().unwrap() < 0.0);
     assert!((page["rerank_score"].as_f64().unwrap() - 0.9).abs() < 1e-6);
 
@@ -480,6 +485,7 @@ async fn search_documents_narrows_by_filter_mode_and_section_within_the_callers_
         .await
         .unwrap();
     assert_eq!(texts(&section), [format!("{CODE}\n\n{DISPLAY}")]);
+    assert_eq!(section[0]["section_path"], json!(["Troubleshooting"]));
     assert_eq!(section[0]["section_anchor"], "troubleshooting");
 
     // What cannot be answered is an error the caller can act on.

@@ -73,8 +73,11 @@ pub(in crate::rag) fn split_into_sections(content: &str) -> Vec<RawSection> {
         let page_id = page_headings
             .next_if(|(start, _)| *start < line_end)
             .map(|(_, heading)| heading.id);
-        let heading = parse_heading(line)
-            .filter(|_| !code_blocks.iter().any(|block| block.contains(&line_start)));
+        // The range of an indented block starts after the spaces of its first line.
+        let in_code = code_blocks
+            .iter()
+            .any(|block| block.start < line_end && line_start < block.end);
+        let heading = parse_heading(line).filter(|_| !in_code);
         match heading {
             Some((level @ 1..=2, title)) => {
                 if level == 1 {

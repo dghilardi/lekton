@@ -527,7 +527,7 @@ mod tests {
     }
 
     #[test]
-    fn comment_lines_in_any_fenced_code_block_never_become_headings() {
+    fn comment_lines_in_any_code_block_never_become_headings() {
         let body = "Real content about the development flow. ".repeat(5);
         let fences = [
             "```gitattributes\n# denote all files that are truly binary\n*.png binary\n```",
@@ -535,6 +535,7 @@ mod tests {
             "~~~~ shell\n# long tilde fence\n~~~\n# still code\n~~~~",
             "````md\n```\n# nested backticks\n```\n# still code\n````",
             "1. Configure git:\n\n   ```\n   # indented in a list\n   ```",
+            "    # indented code\n    ## its second line",
         ];
         for fence in fences {
             let content = format!(

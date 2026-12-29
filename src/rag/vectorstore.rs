@@ -2,7 +2,8 @@ use async_trait::async_trait;
 use qdrant_client::qdrant::{
     Condition, CreateCollectionBuilder, CreateFieldIndexCollectionBuilder, DeletePointsBuilder,
     Distance, FieldType, Filter, KeywordIndexParamsBuilder, PointStruct, ScrollPointsBuilder,
-    SearchPointsBuilder, SetPayloadPointsBuilder, UpsertPointsBuilder, VectorParamsBuilder,
+    SearchParamsBuilder, SearchPointsBuilder, SetPayloadPointsBuilder, UpsertPointsBuilder,
+    VectorParamsBuilder,
 };
 use qdrant_client::{Payload, Qdrant};
 
@@ -276,6 +277,24 @@ pub fn is_dimension_mismatch(error: &AppError) -> bool {
     error.to_string().contains(DIMENSION_MISMATCH)
 }
 
+/// How many candidates Qdrant keeps while it walks the graph. With its default of
+/// 100, searches in 20,000 real passages lost a fifth of the 50 best ones for
+/// some readers with limited access.
+const HNSW_EF: u64 = 512;
+
+/// The payload fields that searches filter by. Readers' levels and drafts are in
+/// almost every search, the others in lookups inside a document or a file and in
+/// the filters of MCP callers.
+const PAYLOAD_INDEXES: [(&str, FieldType); 7] = [
+    ("access_levels", FieldType::Keyword),
+    ("is_draft", FieldType::Bool),
+    ("document_slug", FieldType::Keyword),
+    ("attachment_key", FieldType::Keyword),
+    ("tags", FieldType::Keyword),
+    ("source_id", FieldType::Keyword),
+    ("source_kind", FieldType::Keyword),
+];
+
 pub struct QdrantVectorStore {
     client: Qdrant,
     collection: String,
@@ -297,6 +316,33 @@ impl QdrantVectorStore {
             return Err(AppError::Internal("qdrant_url is required for RAG".into()));
         }
         Self::new(&config.qdrant_url, config.qdrant_collection.clone())
+    }
+
+    /// Create the payload indexes and wait until they are ready. Creating one
+    /// that exists is a no-op.
+    async fn ensure_payload_indexes(&self) -> Result<(), AppError> {
+        let mut failed = Vec::new();
+        for (field, kind) in PAYLOAD_INDEXES {
+            let mut index =
+                CreateFieldIndexCollectionBuilder::new(&self.collection, field, kind).wait(true);
+            if kind == FieldType::Keyword {
+                // Only slugs are searched by how they start.
+                let prefix = field == "document_slug";
+                index =
+                    index.field_index_params(KeywordIndexParamsBuilder::default().prefix(prefix));
+            }
+            if let Err(e) = self.client.create_field_index(index).await {
+                failed.push(format!("{field} ({e})"));
+            }
+        }
+        if failed.is_empty() {
+            return Ok(());
+        }
+        Err(AppError::Internal(format!(
+            "could not create the Qdrant payload indexes of '{}': {}",
+            self.collection,
+            failed.join(", ")
+        )))
     }
 
     fn visibility_conditions(
@@ -332,10 +378,10 @@ impl QdrantVectorStore {
         limit: usize,
         filter: Filter,
     ) -> Result<Vec<VectorSearchResult>, AppError> {
-        let mut builder =
-            SearchPointsBuilder::new(&self.collection, vector, limit as u64).with_payload(true);
-
-        builder = builder.filter(filter);
+        let builder = SearchPointsBuilder::new(&self.collection, vector, limit as u64)
+            .params(SearchParamsBuilder::default().hnsw_ef(HNSW_EF))
+            .with_payload(true)
+            .filter(filter);
 
         let response = self
             .client
@@ -474,7 +520,8 @@ impl VectorStore for QdrantVectorStore {
                 dimensions,
                 "created Qdrant collection"
             );
-            return Ok(());
+            // Before the first passage: Qdrant uses them to build the graph.
+            return self.ensure_payload_indexes().await;
         }
 
         // An existing collection keeps the vector size it was created with;
@@ -508,36 +555,10 @@ impl VectorStore for QdrantVectorStore {
             )));
         }
 
-        // Hybrid passage lookups search inside a single document or attachment,
-        // and MCP callers can filter by the other fields. Without a payload
-        // index, such a selective filter can make HNSW return fewer passages
-        // than exist. Creating an existing index is a no-op.
-        for (field, prefix) in [
-            ("document_slug", true),
-            ("attachment_key", false),
-            ("tags", false),
-            ("source_id", false),
-            ("source_kind", false),
-        ] {
-            let params = KeywordIndexParamsBuilder::default().prefix(prefix);
-            if let Err(e) = self
-                .client
-                .create_field_index(
-                    CreateFieldIndexCollectionBuilder::new(
-                        &self.collection,
-                        field,
-                        FieldType::Keyword,
-                    )
-                    .field_index_params(params),
-                )
-                .await
-            {
-                tracing::warn!(
-                    collection = %self.collection,
-                    error = %e,
-                    "could not create the {field} payload index"
-                );
-            }
+        // The passages are all there and access is checked without the indexes
+        // too: a slower search is better than none.
+        if let Err(e) = self.ensure_payload_indexes().await {
+            tracing::error!("{e} — searches with a filter are slower until the next start");
         }
 
         Ok(())

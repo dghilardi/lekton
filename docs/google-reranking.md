@@ -129,11 +129,15 @@ document and attachment filters; a Meilisearch hit alone grants no access.
 Discovery and passage lookup each have a 5-second deadline, so the lexical
 branch adds at most about 10 seconds to a turn. Failures and timeouts retain the
 other retrieval results; an unavailable lexical branch falls back to vector
-retrieval. Startup creates Qdrant keyword payload indexes on `document_slug` and
-`attachment_key` (a no-op when they exist) so these searches inside one document
-or file stay complete on large collections. The MCP filters use the same kind of
-index on `tags`, `source_id` and `source_kind`. Filtering by `slug_prefix` needs
-Qdrant 1.19 or later.
+retrieval.
+
+**Payload indexes:** startup creates one for each field that searches filter by:
+`access_levels`, `is_draft`, `document_slug`, `attachment_key`, `tags`,
+`source_id` and `source_kind`. It waits for them, and does nothing when they
+exist. If one cannot be created on a new collection, RAG stays off, as with any
+other error in creating it. On an existing collection Lekton logs an error and
+goes on: access levels and drafts are still enforced, but searches are slower.
+Filtering by `slug_prefix` needs Qdrant 1.19 or later.
 
 Lexical document rank and within-document passage relevance form one passage
 ranking (round-robin first passages across documents before second/third).

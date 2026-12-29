@@ -16,6 +16,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Qdrant has a payload index on every field that searches filter by, now also on access levels and drafts, and a new collection has them before the first page is indexed. Chat and MCP searches by readers with limited access are faster. Existing collections get the missing indexes at the next start.
+
 - With Vertex AI, up to 8 passages are embedded at the same time, so a re-index takes a fraction of the time. Before, they were sent one by one.
 
 - The header, and the menu on phones, mark the section being visited.
@@ -49,6 +51,8 @@ All notable changes to this project will be documented in this file.
 - The English project site now includes a product tour and a searchable handbook. The public design guide reflects both layouts. The READMEs focus on getting started, the demo guides use current settings, and existing Italian links lead to the English site.
 
 ### Fixed
+
+- Chat and MCP searches no longer miss some of the closest passages. Qdrant looks for them by approximation, and with its default setting it could skip the right page, more often for readers with limited access. Each search takes about 10 ms more.
 
 - Pages are split better for chat and semantic search, from the next re-index. A heading no longer becomes a passage of its own, with no text: it stays with the text, table or diagram below it. Passages know the level 3 heading they are in, so that **Staging** and **Production** under one section can be told apart. Large code blocks no longer repeat lines or lose line breaks, and those over 1,024 tokens are split, because embedding models read only the beginning of a longer text.
 

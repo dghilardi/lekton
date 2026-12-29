@@ -1491,7 +1491,7 @@ impl LektonMcpServer {
     #[tool(
         name = "read_document_section",
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Returns one section of a document with its subsections, by the `section_anchor` of get_document_outline or search_documents. A level 1 heading is usually the page title: it gives only the text before the first level 2 heading. If several headings share the anchor, all their sections are returned."
+        description = "Returns one section of a document with its subsections, by the `section_anchor` of get_document_outline or search_documents. A level 1 heading is usually the page title: it gives only the text before the first level 2 heading."
     )]
     async fn read_document_section(
         &self,

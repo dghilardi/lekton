@@ -52,6 +52,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Headings with the same text in a page, such as several **Example**, each have their own address: `#example`, `#example-1`. Before, links from **On This Page** and from chat always opened the first one, and MCP returned all of them together. The first keeps its address, and explicit ones (`{#id}`) do not change.
+
 - Chat and MCP searches no longer miss some of the closest passages. Qdrant looks for them by approximation, and with its default setting it could skip the right page, more often for readers with limited access. Each search takes about 10 ms more.
 
 - Pages are split better for chat and semantic search, from the next re-index. A heading no longer becomes a passage of its own, with no text: it stays with the text, table or diagram below it. Passages know the level 3 heading they are in, so that **Staging** and **Production** under one section can be told apart. Large code blocks no longer repeat lines or lose line breaks, and those over 1,024 tokens are split, because embedding models read only the beginning of a longer text.

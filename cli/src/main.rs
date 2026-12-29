@@ -9,6 +9,7 @@ mod history;
 mod http;
 mod ingest;
 mod models;
+mod provenance;
 mod scan;
 mod slug;
 
@@ -151,7 +152,6 @@ async fn main() -> Result<()> {
         eprintln!("Scanning {}", root.display());
     }
 
-    let history = history::select(&config.history, &root)?;
     let max_scan = config.history.max_scan.unwrap_or(history::DEFAULT_MAX_SCAN);
     if max_scan == 0 {
         bail!("history.max_scan in .lekton.yml must be at least 1");
@@ -177,7 +177,10 @@ async fn main() -> Result<()> {
         );
     }
 
+    let history = history::select(&config.history, &path_root)?;
     let docs = scan_documents(&root, &path_root, &config, args.verbose)?;
+    let provenance =
+        history::collect_attribution(config.history.attribution, history.as_deref(), &docs);
     let prompts = scan_prompts(&root, &config)?;
     let schemas = scan_schemas(&root, &config)?;
 
@@ -207,6 +210,9 @@ async fn main() -> Result<()> {
         let sync_entries: Vec<SyncDocEntry> = docs
             .values()
             .map(|d| SyncDocEntry {
+                provenance: provenance
+                    .get(&d.source_path)
+                    .map(provenance::Update::check),
                 source_path: d.source_path.clone(),
                 slug: d.slug.clone(),
                 content_hash: d.content_hash.clone(),
@@ -619,6 +625,7 @@ async fn main() -> Result<()> {
         };
 
         let ingest_body = IngestRequest {
+            provenance: provenance.get(&doc.source_path).cloned(),
             service_token: token.clone(),
             source_path: doc.source_path.clone(),
             source_id: source_id.clone(),

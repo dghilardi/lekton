@@ -166,6 +166,7 @@ mod tests {
 
     fn request() -> IngestRequest {
         IngestRequest {
+            provenance: None,
             service_token: "test-secret".into(),
             source_path: "doc.md".into(),
             source_id: "source".into(),

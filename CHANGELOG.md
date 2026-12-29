@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.49.0] 2026-12-29
+
 ### Added
 
 - `rag.embedding_document_prefix` and `rag.embedding_query_prefix`, for embedding models that tell passages and questions apart by a prefix, such as `nomic-embed-text`. They are empty by default. Set both and re-index at once.

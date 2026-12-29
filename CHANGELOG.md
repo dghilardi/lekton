@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- The document import API can store line-level source attribution for each version of a document.
+- Git-synced docs can show contributors and open the commit for selected text when line attribution is enabled.
 
 ## [0.49.0] 2026-12-29
 

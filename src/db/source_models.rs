@@ -70,6 +70,36 @@ pub struct DocumentSource {
 }
 
 impl DocumentSource {
+    /// Build a commit link only for registered repositories on supported hosts.
+    #[cfg(feature = "ssr")]
+    pub(crate) fn source_commit_url(&self, revision: &str) -> Option<String> {
+        if !crate::db::provenance::is_git_revision(revision) {
+            return None;
+        }
+        let mut repo = url::Url::parse(self.repo_url.as_deref()?.trim()).ok()?;
+        if !matches!(repo.scheme(), "http" | "https")
+            || !repo.username().is_empty()
+            || repo.password().is_some()
+            || repo.port().is_some()
+        {
+            return None;
+        }
+        let segment = match repo.host_str()? {
+            "github.com" => "commit",
+            "gitlab.com" => "-/commit",
+            "bitbucket.org" => "commits",
+            _ => return None,
+        };
+        let path = repo.path().trim_end_matches('/').trim_end_matches(".git");
+        if path.split('/').filter(|part| !part.is_empty()).count() < 2 {
+            return None;
+        }
+        repo.set_path(&format!("{path}/{segment}/{revision}"));
+        repo.set_query(None);
+        repo.set_fragment(None);
+        Some(repo.into())
+    }
+
     /// Build a "view source" URL pointing at `source_path` on the source repo's
     /// mainline branch, when the repository host is a recognized provider.
     ///
@@ -135,6 +165,43 @@ mod tests {
             review_enabled: false,
             created_at: Utc::now(),
             updated_at: Utc::now(),
+        }
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn commit_links_require_exact_supported_hosts_and_a_valid_revision() {
+        let revision = "a".repeat(40);
+        for (url, suffix) in [
+            (
+                "https://github.com/org/repo.git",
+                "https://github.com/org/repo/commit",
+            ),
+            (
+                "https://gitlab.com/group/sub/repo",
+                "https://gitlab.com/group/sub/repo/-/commit",
+            ),
+            (
+                "https://bitbucket.org/org/repo/",
+                "https://bitbucket.org/org/repo/commits",
+            ),
+        ] {
+            let source = source(Some(url), None);
+            assert_eq!(
+                source.source_commit_url(&revision),
+                Some(format!("{suffix}/{revision}"))
+            );
+            assert!(source.source_commit_url("../main").is_none());
+        }
+        for url in [
+            "https://github.com.evil.example/org/repo",
+            "https://github.com@elsewhere.example/org/repo",
+            "https://user@github.com/org/repo",
+            "https://github.com/org",
+        ] {
+            assert!(source(Some(url), None)
+                .source_commit_url(&revision)
+                .is_none());
         }
     }
 

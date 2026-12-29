@@ -174,19 +174,66 @@ pub async fn get_doc_html(
     // For sync documents, offer a "view source" link when the source is
     // registered with a recognized provider repo URL. Absent registration or an
     // unknown host leaves this `None` and the page stays read-only.
-    let source_view_url = if is_sync_doc {
-        match (doc.source_id.as_deref(), doc.source_path.as_deref()) {
-            (Some(source_id), Some(source_path)) => state
+    let source = if is_sync_doc {
+        match doc.source_id.as_deref() {
+            Some(source_id) => state
                 .document_source_repo
                 .find_by_id(source_id)
                 .await
-                .map_err(|e| ServerFnError::new(e.to_string()))?
-                .and_then(|source| source.source_view_url(source_path)),
-            _ => None,
+                .map_err(|e| ServerFnError::new(e.to_string()))?,
+            None => None,
         }
     } else {
         None
     };
+    let source_view_url = source
+        .as_ref()
+        .and_then(|source| source.source_view_url(doc.source_path.as_deref()?));
+
+    // Match both the canonical metadata and the bytes being rendered. A job may
+    // have written a new S3 body before its MongoDB update, or vice versa.
+    let provenance = if is_sync_doc {
+        match crate::db::provenance::ProvenanceKey::for_document(&doc) {
+            Some(key) => match state.document_repo.find_provenance(&key).await {
+                Ok(record) => record.filter(|record| {
+                    let hash = record.fingerprint.content_hash.as_str();
+                    doc.content_hash.as_deref() == Some(hash)
+                        && crate::api::assets::compute_content_hash(raw.as_bytes()) == hash
+                }),
+                Err(error) => {
+                    tracing::warn!(slug = %doc.slug, %error, "Cannot load document attribution");
+                    None
+                }
+            },
+            None => None,
+        }
+    } else {
+        None
+    };
+    let changes = provenance
+        .as_ref()
+        .map(|record| {
+            let map = &record.attribution;
+            let used: std::collections::HashSet<_> =
+                map.spans.iter().map(|span| span.change).collect();
+            map.changes
+                .iter()
+                .enumerate()
+                .map(|(index, change)| {
+                    if !used.contains(&(index as u32)) {
+                        return None;
+                    }
+                    Some(crate::components::ContributorChange {
+                        author: map.authors.get(change.author as usize)?.clone(),
+                        revision: change.revision.clone(),
+                        url: source
+                            .as_ref()
+                            .and_then(|source| source.source_commit_url(&change.revision)),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
 
     // Body rendering diverges by provenance:
     // - Upload documents get a specialized PDF layout, so `html` holds only the
@@ -204,7 +251,9 @@ pub async fn get_doc_html(
             .next();
         (summary_html, Vec::new(), pdf_asset_key)
     } else {
-        use crate::rendering::link_transform::{build_siblings_map, render_web_html, LinkContext};
+        use crate::rendering::link_transform::{
+            build_siblings_map, render_web_html, render_web_html_with_attribution, LinkContext,
+        };
         // Relative links resolve against the documents of the same source,
         // scoped to this document's own release: a relative link inside 1.0.0
         // must resolve against 1.0.0's tree, not whichever release happens to
@@ -223,7 +272,12 @@ pub async fn get_doc_html(
             source_path: doc.source_path.as_deref(),
             siblings: &siblings,
         };
-        let html = render_web_html(&raw, &ctx);
+        let html = match provenance.as_ref() {
+            Some(record) if changes.iter().flatten().any(|change| change.url.is_some()) => {
+                render_web_html_with_attribution(&raw, &ctx, &record.attribution.spans)
+            }
+            _ => render_web_html(&raw, &ctx),
+        };
         let headings = extract_headings(&html);
         (html, headings, None)
     };
@@ -270,6 +324,7 @@ pub async fn get_doc_html(
         is_sync_doc,
         pdf_asset_key,
         source_view_url,
+        changes,
         source_id: doc.source_id,
         current_release: doc.release,
         releases,

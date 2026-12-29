@@ -3,7 +3,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::{get_doc_html, NavItem};
 use crate::auth::refresh_client::with_auth_retry;
-use crate::components::{nav_path, pinned_doc_href, use_navigation, MarkdownContent};
+use crate::components::{
+    nav_path, pinned_doc_href, use_navigation, AttributedMarkdown, ContributorChange,
+    DocumentContributors, MarkdownContent,
+};
 use crate::rendering::markdown::TocHeading;
 use crate::server::document_upload::archive_document;
 
@@ -87,6 +90,9 @@ pub struct DocPageData {
     /// `None` when the source is unregistered, has no repo URL, or the host is
     /// not a known provider. Shown to all users.
     pub source_view_url: Option<String>,
+    /// Indices match the source-change markers in the served HTML.
+    #[serde(default)]
+    pub changes: Vec<Option<ContributorChange>>,
     /// The import source owning this document, needed to build a release pin.
     /// `None` for documents with no source.
     pub source_id: Option<String>,
@@ -486,7 +492,11 @@ pub fn DocPage() -> impl IntoView {
                                 <article class="prose prose-lg max-w-none">
                                     {lacks_title(&data.title, &data.html, &data.headings)
                                         .then(|| view! { <h1>{data.title.clone()}</h1> })}
-                                    <MarkdownContent html=data.html />
+                                    {if data.changes.iter().flatten().any(|change| change.url.is_some()) {
+                                        view! { <AttributedMarkdown html=data.html changes=data.changes.clone() /> }.into_any()
+                                    } else {
+                                        view! { <MarkdownContent html=data.html /> }.into_any()
+                                    }}
                                 </article>
                             }.into_any()
                         };
@@ -535,6 +545,9 @@ pub fn DocPage() -> impl IntoView {
                                                 "Archive"
                                             </button>
                                         </Show>
+                                            {data.changes.iter().any(Option::is_some).then(|| view! {
+                                                <DocumentContributors changes=data.changes.clone() />
+                                            })}
                                         // Icon-only reader actions; the label shows as a tooltip.
                                             <CopyLinkButton
                                                 label="Copy page link"

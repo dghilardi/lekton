@@ -12,7 +12,7 @@ Open **Payment Service API** in the registry and select version 2.0.0. Look for 
 
 ## Publish a guide
 
-Follow [Publish your first guide from Git](https://dghilardi.github.io/lekton/docs/publish-from-git/) to add a retry policy. Give the import a stable source ID in `docs/.lekton.yml` and include `lekton-import: true` in the Markdown front matter.
+Follow [Publish your first guide from Git](https://d71.dev/lekton/docs/publish-from-git/) to add a retry policy. Give the import a stable source ID in `docs/.lekton.yml` and include `lekton-import: true` in the Markdown front matter.
 
 With `LEKTON_URL` and `LEKTON_TOKEN` set for your local demo, preview the changes, then publish.
 
@@ -27,7 +27,7 @@ Sign in as `admin` to read the new guide. In a separate private window sign in a
 
 ## Publish from CI
 
-Keep the service token in a CI secret and [run the CLI after review](https://dghilardi.github.io/lekton/docs/ci/). Use a personal token to [connect an MCP client](https://dghilardi.github.io/lekton/docs/mcp/).
+Keep the service token in a CI secret and [run the CLI after review](https://d71.dev/lekton/docs/ci/). Use a personal token to [connect an MCP client](https://d71.dev/lekton/docs/mcp/).
 
 ## Next Steps
 

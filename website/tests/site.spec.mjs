@@ -17,7 +17,7 @@ for (const theme of ['light', 'dark']) {
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     await expect(page.locator('h1')).toHaveText('Many repos.One portal.');
     await expect(page.locator('.opening img')).toHaveJSProperty('naturalWidth', 1536);
-    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', 'https://dghilardi.github.io/lekton/');
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', 'https://d71.dev/lekton/');
     await audit(page);
     expect(errors).toEqual([]);
   });

@@ -1,4 +1,4 @@
-export const defaultSiteUrl = 'https://dghilardi.github.io/lekton/';
+export const defaultSiteUrl = 'https://d71.dev/lekton/';
 
 export function normalizeSiteUrl(value = defaultSiteUrl) {
   const url = new URL(value);

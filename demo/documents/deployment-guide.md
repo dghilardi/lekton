@@ -40,7 +40,7 @@ docker compose ps
 
 ## Kubernetes Deployment
 
-These excerpts illustrate the topology. Replace the image placeholder with a pinned build, provide the `lekton-secrets` Secret and configure [production sign-in](https://dghilardi.github.io/lekton/docs/authentication/) and TLS before exposing the service.
+These excerpts illustrate the topology. Replace the image placeholder with a pinned build, provide the `lekton-secrets` Secret and configure [production sign-in](https://d71.dev/lekton/docs/authentication/) and TLS before exposing the service.
 
 ### Topology
 
@@ -128,7 +128,7 @@ Lekton exposes the following endpoints for monitoring:
 
 ## Upgrading
 
-1. Back up MongoDB and the bucket. Check the [upgrade guide](https://dghilardi.github.io/lekton/docs/production/#prepare-for-an-upgrade).
+1. Back up MongoDB and the bucket. Check the [upgrade guide](https://d71.dev/lekton/docs/production/#prepare-for-an-upgrade).
 2. Deploy the new server and its matching static assets together.
 3. Check `GET /health/ready`, a protected page and a test publication.
 

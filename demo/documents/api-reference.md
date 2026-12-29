@@ -72,7 +72,7 @@ curl -X POST http://localhost:3000/api/v1/ingest \
   }'
 ```
 
-A successful import returns the slug and storage key. For large imports, use the [long-polling workflow](https://dghilardi.github.io/lekton/docs/operations/#durable-document-imports). A queued job still needs to finish.
+A successful import returns the slug and storage key. For large imports, use the [long-polling workflow](https://d71.dev/lekton/docs/operations/#durable-document-imports). A queued job still needs to finish.
 
 ---
 
@@ -132,4 +132,4 @@ Clears the session cookie.
 
 ## Rate Limits
 
-Dynamic routes have a per-IP rate limit. AI calls also have a per-user limiter. Configure [trusted proxies and rate limits](https://dghilardi.github.io/lekton/docs/operations/#reverse-proxy-and-rate-limiting) before exposing the service.
+Dynamic routes have a per-IP rate limit. AI calls also have a per-user limiter. Configure [trusted proxies and rate limits](https://d71.dev/lekton/docs/operations/#reverse-proxy-and-rate-limiting) before exposing the service.

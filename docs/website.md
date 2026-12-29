@@ -1,7 +1,7 @@
 # Public project website
 
 The static English site in `website/` is published to GitHub Pages at
-[the project URL](https://dghilardi.github.io/lekton/). It runs independently
+[the project URL](https://d71.dev/lekton/). It runs independently
 of the portal. The former Italian entry point redirects to the English site.
 
 ## Build and preview

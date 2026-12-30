@@ -5,6 +5,10 @@ use ammonia::Builder;
 use pulldown_cmark::{html, BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 
+use crate::db::provenance::LineSpan;
+
+pub(crate) const SOURCE_CHANGE_ATTR: &str = "data-lekton-source-change";
+
 /// Represents a heading in the document for table of contents.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TocHeading {
@@ -38,7 +42,18 @@ pub fn render_markdown_with_sanitizer(
     raw: &str,
     customize: impl FnOnce(&mut Builder<'static>),
 ) -> String {
-    let html_output = body_to_html(raw);
+    render_markdown_with_line_spans(raw, None, customize)
+}
+
+pub(crate) fn render_markdown_with_line_spans(
+    raw: &str,
+    attribution: Option<(&[LineSpan], &str)>,
+    customize: impl FnOnce(&mut Builder<'static>),
+) -> String {
+    let html_output = match attribution {
+        Some((spans, stamp)) if !is_html_body(raw) => render_attributed_body(raw, spans, stamp),
+        _ => body_to_html(raw),
+    };
 
     #[cfg(feature = "ssr")]
     let html_output = apply_syntax_highlighting(&html_output);
@@ -88,6 +103,41 @@ fn body_to_html(raw: &str) -> String {
     } else {
         render_events(Parser::new_ext(raw, MARKDOWN_OPTIONS))
     }
+}
+
+/// Only events whose entire range belongs to one change get a marker.
+fn render_attributed_body(raw: &str, spans: &[LineSpan], stamp: &str) -> String {
+    let line_breaks: Vec<_> = raw.match_indices('\n').map(|(index, _)| index).collect();
+    let line = |byte| line_breaks.partition_point(|end| *end < byte) as u32 + 1;
+    let mut skipped = 0;
+    let events = Parser::new_ext(raw, MARKDOWN_OPTIONS)
+        .into_offset_iter()
+        .flat_map(|(event, range)| {
+            match &event {
+                Event::Start(Tag::CodeBlock(_) | Tag::Image { .. }) => skipped += 1,
+                Event::End(TagEnd::CodeBlock | TagEnd::Image) => skipped -= 1,
+                _ => {}
+            }
+            if skipped == 0 && matches!(event, Event::Text(_) | Event::Code(_)) && !range.is_empty()
+            {
+                let from = line(range.start);
+                let to = line(range.end - 1);
+                let index = spans.partition_point(|span| span.to <= from);
+                if let Some(span) = spans
+                    .get(index)
+                    .filter(|span| span.from <= from && to < span.to)
+                {
+                    let marker = format!("<span {SOURCE_CHANGE_ATTR}=\"{stamp}{}\">", span.change);
+                    return vec![
+                        Event::InlineHtml(marker.into()),
+                        event,
+                        Event::InlineHtml("</span>".into()),
+                    ];
+                }
+            }
+            vec![event]
+        });
+    render_events(events)
 }
 
 /// Whether a stored body is HTML, as the visual editor saves it, and not

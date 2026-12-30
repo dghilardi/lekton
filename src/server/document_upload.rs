@@ -268,6 +268,7 @@ async fn save_upload(
     let content = build_stub_markdown(&form.summary, &form.asset_key);
 
     let request = crate::db::models::IngestRequest {
+        provenance: None,
         service_token: String::new(),
         slug: slug.clone(),
         title: title.to_string(),

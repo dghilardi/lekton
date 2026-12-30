@@ -48,6 +48,9 @@ pub struct LektonConfig {
 /// `history` section of `.lekton.yml`.
 #[derive(Deserialize, Default)]
 pub struct HistoryConfig {
+    /// True gathers line attribution; false explicitly clears it on the next sync.
+    #[serde(default)]
+    pub attribution: Option<bool>,
     /// `git` or `none`. Omitted: git when available, otherwise none.
     #[serde(default)]
     pub provider: Option<HistoryProviderKind>,

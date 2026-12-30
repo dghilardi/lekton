@@ -99,6 +99,8 @@ pub struct FinalizeReleaseResponse {
 
 #[derive(Serialize)]
 pub struct SyncDocEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<crate::provenance::Check>,
     pub source_path: String,
     pub slug: String,
     pub content_hash: String,
@@ -176,6 +178,8 @@ pub struct SchemaSyncResponse {
 
 #[derive(Serialize)]
 pub struct IngestRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<crate::provenance::Update>,
     pub service_token: String,
     pub source_path: String,
     pub source_id: String,

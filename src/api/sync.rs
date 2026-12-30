@@ -13,6 +13,8 @@ use crate::search::client::SearchService;
 /// A single document entry in a sync request.
 #[derive(Debug, Clone, Deserialize)]
 pub struct SyncDocumentEntry {
+    #[serde(default)]
+    pub provenance: Option<crate::db::provenance::ProvenanceCheck>,
     /// Relative path of the source file within the repository (e.g. `docs/guides/intro.md`).
     /// Used as the stable document identity for migration lookup.
     pub source_path: String,
@@ -228,6 +230,17 @@ async fn process_authorized_sync(
         );
     }
 
+    let provenance = if request
+        .documents
+        .iter()
+        .any(|entry| entry.provenance.is_some())
+    {
+        repo.provenance_fingerprints(&request.source_id, request.release.as_deref())
+            .await?
+    } else {
+        HashMap::new()
+    };
+
     // 4. Compare — resolve actual_slug for each client entry
     let mut to_upload: Vec<SyncUploadEntry> = Vec::new();
     let mut unchanged = Vec::new();
@@ -303,7 +316,19 @@ async fn process_authorized_sync(
                 let source_path_ok =
                     server_source_path.as_deref() == Some(entry.source_path.as_str());
 
-                if content_ok && metadata_ok && source_path_ok && !needs_reindex {
+                use crate::db::provenance::ProvenanceCheck;
+                let fingerprint = provenance.get(&entry.source_path);
+                let provenance_ok = match &entry.provenance {
+                    None => true,
+                    Some(ProvenanceCheck::Clear) => fingerprint.is_none(),
+                    Some(ProvenanceCheck::Replace { digest }) => {
+                        fingerprint.is_some_and(|stored| {
+                            stored.digest == *digest && stored.content_hash == entry.content_hash
+                        })
+                    }
+                };
+
+                if content_ok && metadata_ok && source_path_ok && provenance_ok && !needs_reindex {
                     unchanged.push(entry.source_path.clone());
                 } else {
                     to_upload.push(SyncUploadEntry {
@@ -1109,6 +1134,7 @@ mod tests {
 
     fn entry(slug: &str, content_hash: &str) -> SyncDocumentEntry {
         SyncDocumentEntry {
+            provenance: None,
             source_path: format!("{slug}.md"),
             slug: slug.to_string(),
             content_hash: content_hash.to_string(),
@@ -1627,6 +1653,7 @@ mod tests {
             service_token: "legacy".to_string(),
             source_id: "test-source".to_string(),
             documents: vec![SyncDocumentEntry {
+                provenance: None,
                 source_path: "docs/a.md".to_string(),
                 slug: "docs/a".to_string(),
                 content_hash: "sha256:content".to_string(),
@@ -1672,6 +1699,7 @@ mod tests {
             service_token: "legacy".to_string(),
             source_id: "test-source".to_string(),
             documents: vec![SyncDocumentEntry {
+                provenance: None,
                 source_path: "docs/a.md".to_string(),
                 slug: "docs/a".to_string(),
                 content_hash: "sha256:content".to_string(),
@@ -1714,6 +1742,7 @@ mod tests {
             service_token: "legacy".to_string(),
             source_id: "test-source".to_string(),
             documents: vec![SyncDocumentEntry {
+                provenance: None,
                 source_path: "docs/a.md".to_string(),
                 slug: "docs/a".to_string(),
                 content_hash: "sha256:content".to_string(),
@@ -1798,6 +1827,7 @@ mod tests {
             service_token: "legacy".to_string(),
             source_id: "test-source".to_string(),
             documents: vec![SyncDocumentEntry {
+                provenance: None,
                 source_path: "docs/my-guide.md".to_string(),
                 slug: "docs/my-cool-guide".to_string(), // title-derived
                 content_hash: "sha256:content".to_string(),
@@ -1846,6 +1876,7 @@ mod tests {
             service_token: "legacy".to_string(),
             source_id: "test-source".to_string(),
             documents: vec![SyncDocumentEntry {
+                provenance: None,
                 source_path: "docs/my-guide.md".to_string(),
                 slug: "docs/my-cool-guide".to_string(), // new desired slug
                 content_hash: "sha256:content".to_string(),
@@ -1894,6 +1925,7 @@ mod tests {
             service_token: "legacy".to_string(),
             source_id: "test-source".to_string(),
             documents: vec![SyncDocumentEntry {
+                provenance: None,
                 source_path: "docs/my-guide.md".to_string(),
                 slug: "docs/my-guide".to_string(), // same as stored
                 content_hash: "sha256:content".to_string(),
@@ -1936,6 +1968,7 @@ mod tests {
             service_token: "legacy".to_string(),
             source_id: "test-source".to_string(),
             documents: vec![SyncDocumentEntry {
+                provenance: None,
                 source_path: "docs/old-name.md".to_string(),
                 slug: "docs/taken".to_string(), // conflict!
                 content_hash: "sha256:aaa".to_string(),

@@ -349,3 +349,135 @@ async fn access_level_enforcement() {
     assert!(admin_slugs.contains(&dev_slug.as_str()));
     assert!(admin_slugs.contains(&arch_slug.as_str()));
 }
+
+#[tokio::test]
+async fn reader_only_exposes_attribution_for_visible_matching_content() {
+    use axum::{routing::post, Router};
+    use lekton::db::provenance::{
+        Attribution, DocumentProvenance, LineSpan, ProvenanceFingerprint, ProvenanceKey,
+        ProvenanceSource, SourceChange,
+    };
+    use lekton::db::source_models::DocumentSource;
+    use lekton::pages::DocPageData;
+    use lekton::server::docs::GetDocHtml;
+    use leptos::{prelude::provide_context, server_fn::ServerFn};
+
+    let env = common::TestEnv::start().await;
+    lekton::db::migrations::build_plan()
+        .run(env.db.clone())
+        .await
+        .unwrap();
+    let slug = "provenance-reader";
+    env.ingest(&env.server(), slug, "Guide", "Check the rollout.", "public")
+        .await;
+    let original = env.repo.find_by_slug(slug).await.unwrap().unwrap();
+    let revision = "a".repeat(40);
+    let source_id = original.source_id.clone().unwrap();
+    env.document_source_repo
+        .upsert(DocumentSource {
+            id: source_id.clone(),
+            display_name: None,
+            repo_url: Some("https://github.com/org/docs".into()),
+            mainline_branch: None,
+            maintainers: vec![],
+            description: None,
+            review_enabled: false,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+    let record = DocumentProvenance {
+        key: ProvenanceKey {
+            source_id,
+            source_path: original.source_path.clone().unwrap(),
+            release: None,
+        },
+        fingerprint: ProvenanceFingerprint {
+            content_hash: original.content_hash.clone().unwrap(),
+            digest: "fixture".into(),
+        },
+        attribution: Attribution {
+            source: ProvenanceSource::Git {
+                revision: revision.clone(),
+            },
+            authors: vec!["Elena Rossi".into()],
+            changes: vec![SourceChange {
+                revision: revision.clone(),
+                author: 0,
+            }],
+            spans: vec![LineSpan {
+                from: 1,
+                to: 2,
+                change: 0,
+            }],
+        },
+    };
+    env.repo.store_provenance(&record).await.unwrap();
+
+    let mut pinned = original.clone();
+    pinned.release = Some("1.0".into());
+    pinned.is_latest = false;
+    env.repo.create_or_update(pinned).await.unwrap();
+    let mut previous = record;
+    previous.key.release = Some("1.0".into());
+    previous.attribution.authors = vec!["Marco Bianchi".into()];
+    env.repo.store_provenance(&previous).await.unwrap();
+    env.release_repo
+        .register(&previous.key.source_id, "1.0")
+        .await
+        .unwrap();
+
+    let mut state = env.app_state.clone();
+    state.features.doc_versioning = true;
+    let router = Router::new().route(
+        GetDocHtml::PATH,
+        post(move |request| {
+            let state = state.clone();
+            leptos_axum::handle_server_fns_with_context(
+                move || provide_context(state.clone()),
+                request,
+            )
+        }),
+    );
+    let server = axum_test::TestServer::builder().build(router);
+    let read = || server.post(GetDocHtml::PATH).form(&[("slug", slug)]);
+
+    let page = read().await.json::<Option<DocPageData>>().unwrap();
+    assert!(page.html.contains("data-lekton-source-change=\"0\""));
+    let change = page.changes[0].as_ref().unwrap();
+    assert_eq!(change.author, "Elena Rossi");
+    assert_eq!(
+        change.url.as_deref(),
+        Some(format!("https://github.com/org/docs/commit/{revision}").as_str())
+    );
+
+    let pinned = server
+        .post(GetDocHtml::PATH)
+        .content_type("application/x-www-form-urlencoded")
+        .text(format!("slug={slug}&pins[0]=test-source%3A1.0"))
+        .await;
+    pinned.assert_status_ok();
+    let pinned = pinned.json::<Option<DocPageData>>().unwrap();
+    assert_eq!(pinned.current_release.as_deref(), Some("1.0"));
+    assert_eq!(pinned.changes[0].as_ref().unwrap().author, "Marco Bianchi");
+
+    for (access_level, is_draft) in [("developer", false), ("public", true)] {
+        let mut hidden = original.clone();
+        hidden.access_level = access_level.into();
+        hidden.is_draft = is_draft;
+        env.repo.create_or_update(hidden).await.unwrap();
+        assert!(read().await.json::<Option<DocPageData>>().is_none());
+    }
+    env.repo.create_or_update(original.clone()).await.unwrap();
+
+    // A changed body can be visible while an import still updates MongoDB.
+    env.storage
+        .put_object(&original.s3_key, b"Another body.".to_vec())
+        .await
+        .unwrap();
+    let page = read().await.json::<Option<DocPageData>>().unwrap();
+    assert!(page.html.contains("Another body."));
+    assert!(!page.html.contains("data-lekton-source-change"));
+    assert!(page.changes.is_empty());
+}

@@ -51,6 +51,23 @@ lekton-sync --dry-run ./docs
 lekton-sync ./docs
 ```
 
+## Attribute Markdown lines to Git commits
+
+Enable attribution for this source in `.lekton.yml`.
+
+```yaml
+history:
+  attribution: true
+```
+
+Use a full Git checkout in CI. For GitHub Actions, set `fetch-depth: 0` on
+the checkout step. The CLI uses the checked-out commit and sends author
+display names, commit IDs, and line intervals for the imported Markdown body.
+A shallow checkout, untracked file, or locally edited body still syncs, with
+no new attribution for the affected pages. Set `history.attribution: false`
+and sync again to explicitly clear existing attribution for the imported
+documents in that release. An omitted setting leaves matching maps in place.
+
 [CLI reference and Docker images](https://d71.dev/lekton/docs/cli/) ·
 [Publish after a merge](https://d71.dev/lekton/docs/ci/) ·
 [AGPL-3.0-or-later](https://github.com/dghilardi/lekton/blob/main/LICENSE)

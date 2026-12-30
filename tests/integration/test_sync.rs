@@ -291,3 +291,91 @@ async fn sync_rejects_invalid_token() {
 
     response.assert_status_unauthorized();
 }
+
+#[tokio::test]
+async fn sync_and_ingest_update_attribution_without_a_new_document_revision() {
+    use lekton::db::provenance::ProvenanceKey;
+    use serde_json::json;
+
+    let env = common::TestEnv::start().await;
+    let server = env.server();
+    let slug = "provenance/guide";
+    let key = ProvenanceKey {
+        source_id: "test-source".into(),
+        source_path: "docs/provenance/guide.md".into(),
+        release: None,
+    };
+    env.ingest(&server, slug, "Doc", "# Same content", "public")
+        .await;
+    let original = env.repo.find_by_slug(slug).await.unwrap().unwrap();
+
+    let mut ingest = json!({
+        "service_token": "test-token", "source_id": key.source_id,
+        "source_path": key.source_path, "slug": slug, "title": "Doc",
+        "summary": original.summary, "access_level": "public", "service_owner": "test-team",
+        "content": "# Same content", "tags": ["test"],
+        "provenance": { "mode": "replace", "attribution": {
+            "source": { "type": "git", "revision": "a".repeat(40) }, "authors": ["Elena Rossi"],
+            "changes": [{ "revision": "b".repeat(40), "author": 0 }],
+            "spans": [{ "from": 1, "to": 2, "change": 0 }]
+        }}
+    });
+    let mut sync = json!({
+        "service_token": "test-token", "source_id": key.source_id,
+        "documents": [{ "slug": slug, "source_path": key.source_path,
+            "content_hash": original.content_hash,
+            "provenance": { "mode": "replace", "digest": "no-map-on-server-yet" }
+        }]
+    });
+    let response = server.post("/api/v1/sync").json(&sync).await;
+    response.assert_status_ok();
+    assert_eq!(
+        response.json::<serde_json::Value>()["to_upload"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    for expected_changed in [true, false] {
+        let response = server.post("/api/v1/ingest").json(&ingest).await;
+        response.assert_status_ok();
+        assert_eq!(
+            response.json::<serde_json::Value>()["changed"],
+            expected_changed
+        );
+    }
+    let record = env.repo.find_provenance(&key).await.unwrap().unwrap();
+    assert_eq!(record.attribution.authors, ["Elena Rossi"]);
+    sync["documents"][0]["provenance"]["digest"] = json!(record.fingerprint.digest);
+    let response = server.post("/api/v1/sync").json(&sync).await;
+    response.assert_status_ok();
+    assert_eq!(
+        response.json::<serde_json::Value>()["unchanged"],
+        json!([key.source_path])
+    );
+    let after = env.repo.find_by_slug(slug).await.unwrap().unwrap();
+    assert_eq!(original.last_updated, after.last_updated);
+    assert!(env
+        .document_revision_repo
+        .list_by_slug(slug)
+        .await
+        .unwrap()
+        .is_empty());
+
+    ingest.as_object_mut().unwrap().remove("provenance");
+    server
+        .post("/api/v1/ingest")
+        .json(&ingest)
+        .await
+        .assert_status_ok();
+    assert!(env.repo.find_provenance(&key).await.unwrap().is_some());
+
+    ingest["provenance"] = json!({ "mode": "clear" });
+    server
+        .post("/api/v1/ingest")
+        .json(&ingest)
+        .await
+        .assert_status_ok();
+    assert!(env.repo.find_provenance(&key).await.unwrap().is_none());
+}

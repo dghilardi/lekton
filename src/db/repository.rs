@@ -1,7 +1,9 @@
 use async_trait::async_trait;
 
 use crate::db::models::Document;
+use crate::db::provenance::{DocumentProvenance, ProvenanceFingerprint, ProvenanceKey};
 use crate::error::AppError;
+use std::collections::HashMap;
 
 /// A distinct import source discovered from the documents collection, together
 /// with how many documents carry that `source_id`.
@@ -95,6 +97,35 @@ pub fn resolve_by_release(
 /// This trait allows mocking the database layer in tests.
 #[async_trait]
 pub trait DocumentRepository: Send + Sync {
+    async fn find_provenance(
+        &self,
+        _key: &ProvenanceKey,
+    ) -> Result<Option<DocumentProvenance>, AppError> {
+        Ok(None)
+    }
+
+    async fn provenance_fingerprints(
+        &self,
+        _source_id: &str,
+        _release: Option<&str>,
+    ) -> Result<HashMap<String, ProvenanceFingerprint>, AppError> {
+        Ok(HashMap::new())
+    }
+
+    async fn store_provenance(&self, _record: &DocumentProvenance) -> Result<(), AppError> {
+        Err(AppError::Internal(
+            "Document provenance storage is unavailable".into(),
+        ))
+    }
+
+    async fn clear_provenance(
+        &self,
+        _key: &ProvenanceKey,
+        _expected_content_hash: Option<&str>,
+    ) -> Result<bool, AppError> {
+        Ok(false)
+    }
+
     /// Create a new document or update an existing one (matched by slug).
     async fn create_or_update(&self, doc: Document) -> Result<(), AppError>;
 
@@ -348,6 +379,7 @@ pub trait DocumentRepository: Send + Sync {
 #[cfg(feature = "ssr")]
 pub struct MongoDocumentRepository {
     collection: mongodb::Collection<Document>,
+    provenance: mongodb::Collection<DocumentProvenance>,
 }
 
 #[cfg(feature = "ssr")]
@@ -355,6 +387,7 @@ impl MongoDocumentRepository {
     pub fn new(db: &mongodb::Database) -> Self {
         Self {
             collection: db.collection("documents"),
+            provenance: db.collection("document_provenance"),
         }
     }
 }
@@ -362,6 +395,65 @@ impl MongoDocumentRepository {
 #[cfg(feature = "ssr")]
 #[async_trait]
 impl DocumentRepository for MongoDocumentRepository {
+    async fn find_provenance(
+        &self,
+        key: &ProvenanceKey,
+    ) -> Result<Option<DocumentProvenance>, AppError> {
+        Ok(self
+            .provenance
+            .find_one(bson::serialize_to_document(key)?)
+            .await?)
+    }
+
+    async fn provenance_fingerprints(
+        &self,
+        source_id: &str,
+        release: Option<&str>,
+    ) -> Result<HashMap<String, ProvenanceFingerprint>, AppError> {
+        use futures::TryStreamExt;
+        use serde::Deserialize;
+
+        #[derive(Deserialize)]
+        struct Entry {
+            source_path: String,
+            #[serde(flatten)]
+            fingerprint: ProvenanceFingerprint,
+        }
+
+        let entries = self
+            .provenance
+            .clone_with_type::<Entry>()
+            .find(bson::doc! { "source_id": source_id, "release": release })
+            .projection(bson::doc! { "source_path": 1, "content_hash": 1, "digest": 1 })
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?;
+        Ok(entries
+            .into_iter()
+            .map(|entry| (entry.source_path, entry.fingerprint))
+            .collect())
+    }
+
+    async fn store_provenance(&self, record: &DocumentProvenance) -> Result<(), AppError> {
+        self.provenance
+            .replace_one(bson::serialize_to_document(&record.key)?, record)
+            .upsert(true)
+            .await?;
+        Ok(())
+    }
+
+    async fn clear_provenance(
+        &self,
+        key: &ProvenanceKey,
+        expected_content_hash: Option<&str>,
+    ) -> Result<bool, AppError> {
+        let mut filter = bson::serialize_to_document(key)?;
+        if let Some(hash) = expected_content_hash {
+            filter.insert("content_hash", hash);
+        }
+        Ok(self.provenance.delete_one(filter).await?.deleted_count != 0)
+    }
+
     async fn create_or_update(&self, doc: Document) -> Result<(), AppError> {
         use mongodb::bson::{doc, Bson};
         use mongodb::options::ReplaceOptions;

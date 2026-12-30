@@ -1,0 +1,104 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit configuration tailored for Lekton:
+# - Low-noise ("chill") reviews focused on bugs, RBAC/security, and AGENTS.md rules
+# - Single review per PR (manual re-run via `@coderabbitai review`) to fit fast solo+AI
+#   workflows and stay within open-source rate limits
+# - Skips drafts, Dependabot PRs, lockfiles, and binary/static assets
+# - Disables sandbox Clippy because CI already runs Clippy for both `ssr` and `hydrate`
+
+language: "en-US"
+
+reviews:
+  profile: "chill"
+  request_changes_workflow: false
+  high_level_summary: true
+  collapse_walkthrough: true
+  sequence_diagrams: false
+  changed_files_summary: false
+  estimate_code_review_effort: false
+  poem: false
+  in_progress_fortune: false
+  review_status: true
+  enable_prompt_for_ai_agents: true
+
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: false
+    ignore_title_keywords:
+      - "WIP"
+      - "DO NOT MERGE"
+    ignore_usernames:
+      - "dependabot[bot]"
+      - "dependabot"
+
+  path_filters:
+    - "!Cargo.lock"
+    - "!package-lock.json"
+    - "!**/*.min.js"
+    - "!**/*.min.mjs"
+    - "!**/*.min.css"
+    - "!eval/attachments/**"
+    - "!eval/baseline/**"
+    - "!demo/assets/**"
+    - "!website/screens/**"
+    - "!website/**/*.png"
+    - "!website/**/*.webp"
+    - "!website/**/*.svg"
+
+  path_instructions:
+    - path: "src/{api,server}/**/*.rs"
+      instructions: |
+        - Verify RBAC enforcement: every new or modified endpoint and Leptos `#[server]`
+          function must enforce `AccessLevel` checks via the auth extractors/guards.
+        - Flag any new direct `std::env::var` calls in runtime code unless explicitly
+          justified; configuration belongs in `AppConfig` (`src/config.rs` + `config/default.toml`).
+        - Check strict typing at API boundaries and proper error mapping to `AppError`.
+    - path: "src/{pages,components,editor,schema}/**/*.rs"
+      instructions: |
+        - Client-side calls to authenticated `#[server]` functions must be wrapped with
+          `auth::refresh_client::with_auth_retry(...)`; flag ad hoc refresh/retry/redirect logic.
+        - Watch for Leptos SSR vs hydrate mismatches (`#[cfg(feature = "ssr")]` vs
+          `#[cfg(feature = "hydrate")]`), hydration panics, and unguarded browser-only APIs.
+        - Avoid nitpicks on idiomatic Leptos macros (`view!`, `#[component]`, `#[server]`).
+    - path: "src/{rag,search,mcp}/**/*.rs"
+      instructions: |
+        - Carefully verify that RBAC (`access_level`) and draft filters are always applied to
+          Qdrant, Meilisearch, and MCP queries so restricted or draft content cannot leak.
+        - Check for missing Qdrant payload indexes when adding new filtered fields.
+    - path: "src/db/**/*.rs"
+      instructions: |
+        - Keep database access behind repository traits (e.g., `DocumentRepository`) for
+          mock testability.
+        - When changing persisted MongoDB document fields or indexes, verify backward
+          compatibility and whether a migration in `src/db/migrations.rs` is needed.
+    - path: "cli/**/*.rs"
+      instructions: |
+        - Check `lekton-sync` CLI changes for backward compatibility with existing flags/config,
+          clear user-facing error messages, and safe handling of file/git paths.
+
+  tools:
+    # CI (.github/workflows/format.yml) already runs `cargo fmt --check` and
+    # `cargo clippy` for both `--features ssr` and `--features hydrate` (which
+    # also requires `npm ci` for build.rs). Skip sandbox Clippy to avoid false failures.
+    clippy:
+      enabled: false
+    # Keep lightweight static checks useful for workflows, scripts, and secrets.
+    actionlint:
+      enabled: true
+    gitleaks:
+      enabled: true
+    hadolint:
+      enabled: true
+    shellcheck:
+      enabled: true
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+  learnings:
+    scope: "local"
+
+chat:
+  art: false
+  auto_reply: true
